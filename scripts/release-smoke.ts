@@ -7,6 +7,8 @@ import { isolatedEnv, inspectStaged, type ReleaseManifest } from "./release.ts";
 
 const OUTPUT_BYTES = 2 * 1024 * 1024, PACKAGE_BYTES = 65_536;
 type ObjectValue = Record<string, unknown>;
+/** The one runtime dependency the package may carry (AGENTS.md, scripts/check-boundary.ts). */
+const PINNED = { name: "@staix/cli-output", version: "0.1.4" } as const;
 function object(value: unknown): value is ObjectValue { return value !== null && typeof value === "object" && !Array.isArray(value); }
 function requireValue(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`clean install smoke: ${message}; inspect the staged package and rebuild it`);
@@ -51,14 +53,23 @@ async function ok(step: string, command: string, args: string[], cwd: string, en
 export async function smokeStagedPackage(dir: string, root = process.cwd()): Promise<ReleaseManifest> {
   const { manifest: metadata, packed } = inspectStaged(dir, root);
   const deps = object(packed) && object(packed.dependencies) ? Object.entries(packed.dependencies) : [];
-  requireValue(deps.length === 1 && deps[0]?.[0] === "@staix/cli-output" && deps[0]?.[1] === "0.1.4", "atex ships exactly one runtime dependency, @staix/cli-output pinned to 0.1.4");
+  requireValue(deps.length === 1 && deps[0]?.[0] === PINNED.name && deps[0]?.[1] === PINNED.version, `atex ships exactly one runtime dependency, ${PINNED.name} pinned to ${PINNED.version}; set dependencies to {"${PINNED.name}": "${PINNED.version}"} in package.json and restage`);
   const work = realpathSync(mkdtempSync(join(realpathSync(tmpdir()), "atex-release-smoke-")));
   try {
     chmodSync(work, 0o700);
     const prefix = join(work, "prefix"), cwd = join(work, "cwd");
     mkdirSync(prefix, { mode: 0o700 }); mkdirSync(cwd, { mode: 0o700 });
     const baseEnv = isolatedEnv(work), env = { ...baseEnv, PATH: `${join(prefix, "bin")}${delimiter}${dirname(process.execPath)}${delimiter}${baseEnv.PATH ?? ""}` };
-    await ok("install", "npm", ["install", "-g", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", prefix, resolve(dir, "package.tgz")], cwd, env);
+    // The install stays offline with an empty cache: the pinned dependency comes from the lockfile-verified
+    // copy in node_modules (bun install --frozen-lockfile checked its integrity), packed here and installed beside atex.
+    const depRoot = join(root, "node_modules", ...PINNED.name.split("/"));
+    let depPkg: ObjectValue | undefined;
+    try { depPkg = json(readTextBounded(join(depRoot, "package.json"), PACKAGE_BYTES), "dependency package"); } catch { depPkg = undefined; }
+    requireValue(depPkg?.name === PINNED.name && depPkg.version === PINNED.version, `dependency ${PINNED.name}@${PINNED.version} is unavailable offline; run bun install --frozen-lockfile in the project root first`);
+    const depDir = join(work, "deps"); mkdirSync(depDir, { mode: 0o700 });
+    await ok("pack dependency", "npm", ["pack", "--ignore-scripts", "--pack-destination", depDir, depRoot], cwd, env);
+    const depTarball = join(depDir, `${PINNED.name.slice(1).replace("/", "-")}-${PINNED.version}.tgz`);
+    await ok("install", "npm", ["install", "-g", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", prefix, depTarball, resolve(dir, "package.tgz")], cwd, env);
     const privatePrefix = realpathSync(prefix), packageRoot = contained(privatePrefix, join(prefix, "lib", "node_modules", ...metadata.name.split("/")));
     const installed = json(readTextBounded(contained(privatePrefix, join(packageRoot, "package.json")), PACKAGE_BYTES), "package");
     requireValue(installed.name === metadata.name && installed.version === metadata.version, "installed package identity mismatch");

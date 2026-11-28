@@ -54,7 +54,7 @@ for (const file of reports) {
         case "next": report.next(operation.command); break;
         case "table": report.table(operation.head, operation.rows, operation.flexible, operation.options); break;
         case "summary": report.summary(operation.counts); break;
-        default: throw new Error(`Unknown operation: ${operation.op}`);
+        default: throw new Error(`fixture report/${file}: unknown operation ${operation.op}; the installed @staix/cli-output fixtures are newer than this runner: add the operation here or keep the pin at 0.1.4`);
       }
     }
     expect(report.render(false)).toEqual(fixture.plain); expect(report.render(true)).toEqual(fixture.colored);

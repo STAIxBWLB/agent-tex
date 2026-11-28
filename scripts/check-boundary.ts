@@ -36,6 +36,6 @@ function inspect(dir: string) {
   }
 }
 inspect(join(root, "src"));
-for (const [name, version] of Object.entries(deps)) if (!allowed.has(name)) errors.push(`runtime dependency ${name}@${version}: only exact-pinned @staix/* packages are allowed`);
+for (const [name, version] of Object.entries(deps)) if (!allowed.has(name)) errors.push(`runtime dependency ${name}@${version}: only exact-pinned @staix/* packages are allowed; pin an exact x.y.z version of an @staix/* package (no range or tag) or remove it, then run bun install`);
 if (errors.length) { console.error(errors.join("\n")); process.exit(1); }
 console.log("boundary: ok");
