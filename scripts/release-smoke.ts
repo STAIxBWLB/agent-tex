@@ -50,7 +50,8 @@ async function ok(step: string, command: string, args: string[], cwd: string, en
 /** Install only a verified tarball into a private prefix, offline, and exercise read-only commands. */
 export async function smokeStagedPackage(dir: string, root = process.cwd()): Promise<ReleaseManifest> {
   const { manifest: metadata, packed } = inspectStaged(dir, root);
-  requireValue(object(packed) && (packed.dependencies === undefined || (object(packed.dependencies) && Object.keys(packed.dependencies).length === 0)), "atex ships with no runtime dependencies");
+  const deps = object(packed) && object(packed.dependencies) ? Object.entries(packed.dependencies) : [];
+  requireValue(deps.length === 1 && deps[0]?.[0] === "@staix/cli-output" && deps[0]?.[1] === "0.1.4", "atex ships exactly one runtime dependency, @staix/cli-output pinned to 0.1.4");
   const work = realpathSync(mkdtempSync(join(realpathSync(tmpdir()), "atex-release-smoke-")));
   try {
     chmodSync(work, 0o700);
