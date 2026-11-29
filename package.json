@@ -34,5 +34,8 @@
     "release:tag": "bun scripts/release-tag.ts tag",
     "release:stage": "bun scripts/release.ts stage",
     "release:smoke": "bun scripts/release-smoke.ts"
+  },
+  "dependencies": {
+    "@staix/cli-output": "0.1.4"
   }
 }
