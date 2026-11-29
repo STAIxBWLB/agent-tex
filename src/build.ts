@@ -7,11 +7,12 @@ import { ConfigError, loadConfig, type Config } from "./config.ts";
 import { dockerArgv, runContainer, volumeName, type Runner } from "./executor/docker.ts";
 import { RUNTIMES } from "./env.ts";
 import { imageRef, IMAGE, type ImagePin } from "./image.ts";
+import { renderBuild, renderError, type OutputStream } from "./output.ts";
 import { ProtocolError, readOutput, type Job, type Result } from "./protocol.ts";
 import { scan, SnapshotError, stream } from "./snapshot.ts";
 
 export interface BuildOptions { cwd: string; main?: string; out?: string; fresh?: boolean; json?: boolean; env?: Record<string, string | undefined>; now?: number }
-export interface BuildIo { out: (text: string) => void; err: (text: string) => void; image?: ImagePin; run?: Runner; cli?: string }
+export interface BuildIo { out: (text: string) => void; err: (text: string) => void; image?: ImagePin; run?: Runner; cli?: string; stdout?: OutputStream; stderr?: OutputStream; json?: boolean }
 
 export interface Receipt {
   v: 1; tool: "atex"; id: string; sourceTreeSha256: string; image: string; engine: string; dateEpoch: number;
@@ -125,15 +126,20 @@ function lock(root: string): (() => void) | null {
 
 function removeTemporary(file: string, io: BuildIo): void {
   try { rmSync(file, { force: true }); }
-  catch (error) { io.err(`atex build: could not remove temporary file ${file} (${errno(error)})\n  next: remove it after checking permissions\n`); }
+  catch (error) { reportError(io, `could not remove temporary file ${file} (${errno(error)})`, "remove it after checking permissions"); }
+}
+
+function reportError(io: BuildIo, message: string, next: string): void {
+  io.err(io.json ? `atex build: ${message}\n  next: ${next}\n` : renderError(message, next, io.stderr, "atex build"));
 }
 
 function fail(io: BuildIo, code: number, message: string, next: string): number {
-  io.err(`atex build: ${message}\n  next: ${next}\n`);
+  reportError(io, message, next);
   return code;
 }
 
 export async function build(opts: BuildOptions, io: BuildIo): Promise<number> {
+  io = { ...io, json: opts.json };
   let cfg: Config;
   let snap;
   try {
@@ -154,7 +160,7 @@ export async function build(opts: BuildOptions, io: BuildIo): Promise<number> {
     return await run(cfg, snap, cli, dir, opts, io);
   } finally {
     try { release(); }
-    catch (error) { io.err(`atex build: could not release the project lock (${errno(error)})\n  next: retry after checking the project directory\n`); }
+    catch (error) { reportError(io, `could not release the project lock (${errno(error)})`, "retry after checking the project directory"); }
   }
 }
 
@@ -229,6 +235,6 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, cli: string, dir:
   }
   commit.finish();
   if (opts.json) io.out(`${JSON.stringify({ v: 1, status: "ok", receipt: r, outputs: cfg.outputs, steps: result.steps })}\n`);
-  else io.out(`${cfg.outputs.map((o, i) => `atex build: ${o} (${r.outputs[i]!.pages ?? "?"} pages)`).join("\n")}\n  receipt ${r.id}\n`);
+  else io.out(renderBuild(cfg.outputs, r.outputs.map(output => output.pages), r.id, io.stdout));
   return 0;
 }

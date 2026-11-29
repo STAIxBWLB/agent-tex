@@ -105,16 +105,17 @@ test("a failed pull keeps a corrective next step", async () => {
 test("cli: env check --json exits 3 when the runtime is missing, usage errors exit 2", async () => {
   let out = "";
   let err = "";
-  const io = { out: (t: string) => { out += t; }, err: (t: string) => { err += t; }, exec: fake({}) };
+  const io = { out: (t: string) => { out += t; }, err: (t: string) => { err += t; }, stdout: { env: { LANG: "C.UTF-8" } }, stderr: { env: { LANG: "C.UTF-8" } }, exec: fake({}) };
   expect(await main(["env", "check", "--json"], io)).toBe(3);
   expect(JSON.parse(out).status).toBe("runtime-missing");
   expect(await main(["compile"], io)).toBe(2);
   expect(await main(["build", "--out", "--fresh"], io)).toBe(2);
   expect(await main(["build", "--out"], io)).toBe(2);
-  expect(err).toContain("next: atex --help");
+  expect(err).toContain("→ atex --help");
   expect(await main(["--help"], io)).toBe(0);
   out = "";
   const ready = { ...io, image: PINNED, exec: fake({ "docker info": { code: 0, stdout: DOCKER_INFO }, "docker image": { code: 0, stdout: "{}" } }) };
   expect(await main(["env", "check"], ready)).toBe(0);
-  expect(out).toContain("atex env: ready");
+  expect(out).toContain("atex env check")
+  expect(out).toContain("✓  ready");
 });
