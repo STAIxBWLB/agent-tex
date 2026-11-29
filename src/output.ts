@@ -1,0 +1,101 @@
+import { Report, asciiMarkers, errorSpans, paint, resolveColor, streamEnv, streamWidth } from "@staix/cli-output";
+import type { EnvReport } from "./env.ts";
+
+export interface OutputStream {
+  isTTY?: boolean;
+  columns?: number;
+  env?: Readonly<Record<string, string | undefined>>;
+  color?: string;
+}
+
+function settings(stream: OutputStream) {
+  const env = stream.env ?? process.env;
+  const tty = stream.isTTY === true;
+  return {
+    tty,
+    color: resolveColor(stream.color, streamEnv(tty, env), "atex") === true,
+    ascii: asciiMarkers(env),
+    columns: streamWidth(tty, stream.columns, env),
+  };
+}
+
+export function render(report: Report, stream: OutputStream): string {
+  return report.render(settings(stream).color).join("\n") + "\n";
+}
+
+function reportFor(stream: OutputStream, maxWidth?: number): Report {
+  const { columns, ascii } = settings(stream);
+  return new Report(maxWidth === undefined ? columns : Math.min(columns ?? maxWidth, maxWidth), ascii);
+}
+
+export function renderError(what: string, next: string, stream: OutputStream = {}, tool = "atex"): string {
+  const { tty, ascii, columns, color } = settings(stream);
+  return errorSpans(tool, what, "", { tty, ascii, next }, columns)
+    .map(line => paint(line, color)).join("\n") + "\n";
+}
+
+export function colorError(flag: string | undefined): Error | undefined {
+  const result = resolveColor(flag, { isTTY: false }, "atex");
+  return result instanceof Error ? result : undefined;
+}
+
+export function renderEnv(value: EnvReport, stream: OutputStream, command: "check" | "pull"): string {
+  const rt = value.runtime;
+  const report = reportFor(stream)
+    .header("atex", `env ${command}`)
+    .bullet(value.status === "ready" ? "ok" : "fail", value.status)
+    .kv([
+      ["runtime", rt ? `${rt.cli} ${rt.version}${rt.arch ? ` (${rt.arch})` : ""}` : "missing"],
+      ["image", `${value.image.ref}${value.image.present ? ` present${value.image.arch ? ` (${value.image.arch})` : ""}` : " not present"}`],
+      ["detail", value.detail],
+    ], 2, { omitEmpty: true });
+  if (value.next) report.next(value.next);
+  return render(report, stream);
+}
+
+export function renderBuild(outputs: string[], pages: readonly (number | null)[], id: string, stream: OutputStream = {}): string {
+  const report = reportFor(stream).header("atex", "build");
+  outputs.forEach((path, index) => report.bullet("ok", `${path} (${pages[index] ?? "?"} pages)`));
+  return render(report.kv([["receipt", id]]), stream);
+}
+
+const COMMANDS = {
+  build: {
+    usage: "atex build [MAIN] [--out PATH] [--fresh] [--json]",
+    summary: "Build a PDF in the pinned container",
+    flags: [["--out PATH", "Write the PDF to a file or directory"], ["--fresh", "Reset the build cache"], ["--json", "Emit a machine-readable result"]],
+    example: "atex build paper.tex --out build",
+  },
+  "env check": {
+    usage: "atex env check [--json]",
+    summary: "Check the container runtime and pinned image",
+    flags: [["--json", "Emit a machine-readable report"]],
+    example: "atex env check --json",
+  },
+  "env pull": {
+    usage: "atex env pull [--json]",
+    summary: "Pull the pinned container image",
+    flags: [["--json", "Emit a machine-readable report"]],
+    example: "atex env pull",
+  },
+} as const;
+
+export function renderHelp(command: string, stream: OutputStream): string | undefined {
+  const report = reportFor(stream, 80);
+  if (command === "env") return render(report.header("atex", "env").section("Commands").kv([
+    ["atex env check", COMMANDS["env check"].summary], ["atex env pull", COMMANDS["env pull"].summary],
+  ], 2, { colon: false }), stream);
+  if (command) {
+    if (!Object.hasOwn(COMMANDS, command)) return undefined;
+    const spec = COMMANDS[command as keyof typeof COMMANDS];
+    return render(report.section("Usage").note(spec.usage, "value").note(spec.summary)
+      .section("Flags").kv([...spec.flags, ["--color=MODE", "Use auto, always or never"]], 2, { colon: false })
+      .section("Example").note(spec.example, "value"), stream);
+  }
+  return render(report.header("atex", "<command> [--color=auto|always|never]").section("Commands").kv([
+    ...Object.entries(COMMANDS).map(([name, spec]) => [`atex ${name}`, spec.summary] as const),
+    ["atex --version", "Print the atex version"],
+  ], 2, { colon: false }).note("Run 'atex help <command>' for usage and examples.")
+    .note("Exit codes: 0 ok, 1 document problem, 2 usage or config error,")
+    .note("3 environment problem, 75 build in progress."), stream);
+}

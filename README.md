@@ -25,6 +25,10 @@ atex --version
 
 Exit codes: 0 ok, 1 document problem (no PDF changes), 2 usage or config error, 3 environment problem, 75 another build of the same project is running.
 
+## Output
+
+Human output uses the shared CLI output standard. Use `atex help build`, `atex help env check`, or `atex help env pull` for options and examples. Colors follow the output stream and environment. Use `--color=auto|always|never` to override detection or `NO_COLOR=1` to disable automatic color. Use `--json` for machine-readable output.
+
 ## Building
 
 `atex build` copies the project into the container as a tar stream, runs latexmk there, and writes back only the PDF. Intermediates stay in a per-project cache volume, so an unchanged rebuild is fast; `--fresh` starts that cache over. A failed build leaves an existing PDF untouched. The last log, result and receipt go to `$XDG_STATE_HOME/atex/projects/<id>/last/` (default `~/.local/state`).
