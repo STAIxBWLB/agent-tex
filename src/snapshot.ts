@@ -48,33 +48,44 @@ export function excluded(rel: string, isDir: boolean, list: Rule[]): boolean {
 export interface Entry { name: string; path: string; size: number; dev: number; ino: number }
 export interface Snapshot { entries: Entry[]; bytes: number }
 
+function inspectPath<T>(path: string, inspect: () => T, operation: string): T {
+  try { return inspect(); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
+    throw new SnapshotError(`cannot ${operation} ${path} (${code})`, "check its permissions and that it still exists, then rerun atex build");
+  }
+}
+
+const canonical = (path: string) => inspectPath(path, () => realpathSync(path), "resolve");
+
 /** Walk the root and the extras. Fails before any container starts on caps, escaping links or special files. */
 export function scan(cfg: Config): Snapshot {
   const ignore = join(cfg.root, ".atexignore");
   const outputs = cfg.outputs.map(o => relative(cfg.root, o)).filter(r => !r.startsWith("..")).map(r => `/${r.split(sep).join("/")}`);
   const list = rules([...DEFAULTS, ...outputs, ...(existsSync(ignore) ? readBounded(ignore, 64 << 10, ".atexignore").split("\n") : []), ...cfg.snapshot.exclude]);
-  const allowed = [cfg.root, ...cfg.snapshot.extra.map(e => e.path)].map(p => realpathSync(p));
+  const allowed = [cfg.root, ...cfg.snapshot.extra.map(e => e.path)].map(canonical);
   const entries: Entry[] = [];
   let bytes = 0;
   const shrink = "exclude large or generated files (.atexignore or [snapshot] exclude), or raise [snapshot] maxBytes/maxFiles";
 
   const walk = (base: string, dir: string, prefix: string, seen: Set<string>) => {
-    for (const d of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    for (const d of inspectPath(dir, () => readdirSync(dir, { withFileTypes: true }), "list").sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const abs = join(dir, d.name);
       const rel = relative(base, abs).split(sep).join("/");
       let st: Stats | undefined;
-      try { st = statSync(abs); } catch { /* broken link, reported below unless excluded */ }
+      let statError: string | undefined;
+      try { st = statSync(abs); } catch (error) { statError = (error as NodeJS.ErrnoException).code; }
       if (excluded(rel, st?.isDirectory() ?? false, list)) continue;
-      if (lstatSync(abs).isSymbolicLink()) {
-        if (!st) throw new SnapshotError(`${prefix}${rel} is a broken symlink`, "remove the link or point it at a file in the project");
-        const real = realpathSync(abs);
+      if (inspectPath(abs, () => lstatSync(abs), "inspect").isSymbolicLink()) {
+        if (statError === "ENOENT") throw new SnapshotError(`${prefix}${rel} is a broken symlink`, "remove the link or point it at a file in the project");
+        const real = canonical(abs);
         if (!allowed.some(a => real === a || real.startsWith(a + sep))) {
           throw new SnapshotError(`${prefix}${rel} links outside the project`, "copy the file into the project or add its directory to [snapshot] extra");
         }
       }
-      if (!st) throw new SnapshotError(`${prefix}${rel} cannot be read`, "check the file's permissions");
+      if (!st) throw new SnapshotError(`${prefix}${rel} cannot be read (${statError ?? "unknown error"})`, "check the file's permissions");
       // A permitted link must not reach a secret: check the canonical target's own path components too.
-      const real = realpathSync(abs);
+      const real = canonical(abs);
       const home = allowed.find(a => real === a || real.startsWith(a + sep));
       if (!home) throw new SnapshotError(`${prefix}${rel} resolves outside the project`, "copy the file into the project or add its directory to [snapshot] extra");
       if (real !== home && secret(relative(home, real).split(sep).join("/"))) continue;
@@ -91,10 +102,10 @@ export function scan(cfg: Config): Snapshot {
       }
     }
   };
-  walk(cfg.root, cfg.root, "src/", new Set([realpathSync(cfg.root)]));
+  walk(cfg.root, cfg.root, "src/", new Set([allowed[0]!]));
   for (const e of cfg.snapshot.extra) {
     // An extra root is a chosen directory, but it must not itself be (or sit inside) a secret location.
-    const real = realpathSync(e.path);
+    const real = canonical(e.path);
     if (real.split(sep).some(part => part && secret(part))) {
       throw new SnapshotError(`[snapshot] extra ${e.as} lies inside a secret location`, "point extra at a directory outside .git, .env* and key folders");
     }

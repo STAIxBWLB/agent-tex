@@ -193,9 +193,9 @@ function checkResult(value: unknown, names: string[]): Result {
   for (const o of r.omitted as Record<string, unknown>[]) {
     if (typeof o?.path !== "string" || !Number.isInteger(o.bytes) || !Number.isInteger(o.cap) || typeof o.next !== "string" || o.next.length > 512) fail("malformed omitted record");
   }
-  // ok means every step succeeded; failed means a step failed or an artifact was omitted, and lists no PDF.
+  // A successful latexmk step can still leave no PDF. The runner reports that as a failed build.
   if (r.status === "ok" && (!steps.length || steps.some(st => st.exitCode !== 0))) fail("status ok with a failed or missing step");
-  if (r.status === "failed" && ((r.outputs as unknown[]).length || (!steps.some(st => st.exitCode !== 0) && !(r.omitted as unknown[]).length))) fail("status failed is inconsistent with its steps and outputs");
+  if (r.status === "failed" && ((r.outputs as unknown[]).length || (!steps.length && !(r.omitted as unknown[]).length))) fail("status failed is inconsistent with its steps and outputs");
   const paths = new Set(names.map(n => `out/${n}.pdf`));
   for (const o of r.outputs as unknown[]) {
     const out = o as Record<string, unknown>;

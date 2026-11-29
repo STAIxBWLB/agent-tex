@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { build, receipt } from "../src/build.ts";
@@ -151,20 +151,49 @@ test("a second build of the same project while one runs is deferred with exit 75
 
 const stateOf = (root: string) => join(env(root).XDG_STATE_HOME, "atex", "projects", createHash("sha256").update(root).digest("hex").slice(0, 16));
 
-test("a lock left by a dead build is reported, not taken over", async () => {
+test("interrupting a build releases the project lock without a lockfile", async () => {
   const root = project({ "paper.tex": DOC });
-  const dead = Bun.spawnSync(["true"]).pid;
-  const id = createHash("sha256").update(root).digest("hex").slice(0, 16);
-  const lock = join("/tmp", `atex-build-${process.getuid?.() ?? 0}-${id}.lock`);
-  writeFileSync(lock, String(dead), { flag: "wx" });
-  try {
-    const { io: second, log } = io(fake(job => ok(job)));
-    expect(await build({ cwd: root, env: env(root) }, second)).toBe(75);
-    expect(log.err).toContain("did not finish");
-    expect(log.err).toContain(`remove ${lock}`);
-  } finally {
-    unlinkSync(lock);
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    const child = Bun.spawn([process.execPath, "-e", `
+      import { build } from ${JSON.stringify(new URL("../src/build.ts", import.meta.url).href)};
+      await build({ cwd: process.argv[1], env: JSON.parse(process.argv[2]) }, {
+        cli: "docker", out: console.log, err: console.error,
+        run: async () => { console.log("ready"); await Bun.sleep(10000); throw new Error("timeout"); }
+      });
+    `, root, JSON.stringify(env(root))], { stdout: "pipe", stderr: "inherit" });
+    const reader = child.stdout.getReader();
+    try {
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("ready\n");
+      expect(await build({ cwd: root, env: env(root) }, io(fake(ok)).io)).toBe(75);
+    } finally {
+      reader.releaseLock();
+      child.kill(signal);
+      await child.exited;
+    }
+    expect(await build({ cwd: root, env: env(root) }, io(fake(ok)).io)).toBe(0);
   }
+});
+
+test.skipIf(process.getuid?.() === 0)("an unreadable snapshot directory exits 2 before starting the container", async () => {
+  const root = project({ "paper.tex": DOC, "fig/image.png": "png" });
+  const dir = join(root, "fig");
+  const run = fake(ok);
+  const { io: good, log } = io(run);
+  chmodSync(dir, 0);
+  try {
+    expect(await build({ cwd: root, env: env(root) }, good)).toBe(2);
+    expect(run.calls).toBe(0);
+    expect(log.err).toContain(`${dir} (EACCES)`);
+    expect(log.err).toContain("check its permissions");
+  } finally { chmodSync(dir, 0o700); }
+});
+
+test("latexmk without a PDF is a document failure even when the step exits zero", async () => {
+  const root = project({ "paper.tex": DOC, "paper.pdf": "%PDF old" });
+  const result = { v: 1, status: "failed", steps: [{ name: "latexmk", exitCode: 0, seconds: 1, upToDate: false }], outputs: [], omitted: [] };
+  const { io: bad } = io(fake(() => tar([["result.json", enc.encode(JSON.stringify(result))]]), 1));
+  expect(await build({ cwd: root, env: env(root) }, bad)).toBe(1);
+  expect(readFileSync(join(root, "paper.pdf"), "latin1")).toBe("%PDF old");
 });
 
 test("a receipt that cannot be written rolls the PDFs back", async () => {

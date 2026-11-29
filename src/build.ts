@@ -1,6 +1,7 @@
 // atex build (issue #3): config → snapshot → container → validated output → PDFs, state and receipt.
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dlopen, FFIType, read } from "bun:ffi";
 import { basename, dirname, join } from "node:path";
 import { ConfigError, loadConfig, type Config } from "./config.ts";
 import { dockerArgv, runContainer, volumeName, type Runner } from "./executor/docker.ts";
@@ -94,34 +95,32 @@ function restored(cause: string, lost: string[]): string {
   return lost.length ? `${cause}; could not restore ${lost.join(", ")}` : `${cause}; the previous PDFs were restored`;
 }
 
-/**
- * One build per project at a time: the cache volume holds one mutable source tree. Returns a release, or the
- * holder's pid when busy. A lock left by a build that died is not taken over automatically (no safe primitive for
- * that here); the message names the file to remove.
- */
-function lock(file: string): { release: () => void } | { holder: string; file: string } {
+/** Lock the existing project directory inode. The kernel releases it on close or process exit. */
+function lock(root: string): (() => void) | null {
+  const darwin = process.platform === "darwin";
+  if (!darwin && process.platform !== "linux") throw new Error("directory locking requires macOS or Linux");
+  const lib = dlopen(darwin ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
+    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+    ...(darwin
+      ? { __error: { args: [], returns: FFIType.ptr } as const }
+      : { __errno_location: { args: [], returns: FFIType.ptr } as const }),
+  });
   try {
-    writeFileSync(file, String(process.pid), { flag: "wx", mode: 0o600 });
-    return { release: () => rmSync(file, { force: true }) };
-  } catch (error) {
-    if (errno(error) !== "EEXIST") throw error;
-  }
-  let holder = "unknown";
-  try {
-    const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const fd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY);
     try {
-      if (fstatSync(fd).isFile()) {
-        const buf = Buffer.alloc(16);
-        const text = buf.subarray(0, readSync(fd, buf, 0, 16, 0)).toString("utf8");
-        if (/^[1-9][0-9]{0,9}$/.test(text) && Number(text) <= 0x7fffffff) holder = text;
-      }
-    } finally { closeSync(fd); }
-  } catch { /* unreadable lock record: report it as unknown */ }
-  return { holder, file };
-}
-
-function alive(pid: string): boolean {
-  try { process.kill(Number(pid), 0); return true; } catch (error) { return errno(error) === "EPERM"; }
+      if (lib.symbols.flock(fd, 2 | 4) === 0) return () => closeSync(fd); // LOCK_EX | LOCK_NB
+      const errnoAddress = "__error" in lib.symbols ? lib.symbols.__error() : lib.symbols.__errno_location();
+      const code = errnoAddress ? read.i32(errnoAddress) : undefined;
+      if (code !== (darwin ? 35 : 11)) throw new Error(`flock failed (errno ${code ?? "unknown"})`);
+    } catch (error) {
+      closeSync(fd);
+      throw error;
+    }
+    closeSync(fd);
+    return null;
+  } finally {
+    lib.close();
+  }
 }
 
 function removeTemporary(file: string, io: BuildIo): void {
@@ -147,19 +146,15 @@ export async function build(opts: BuildOptions, io: BuildIo): Promise<number> {
   const cli = io.cli ?? findCli();
   if (!cli) return fail(io, 3, `none of ${RUNTIMES.join(", ")} is installed`, "atex env check");
   const dir = join(cfg.stateDir, "projects", projectId(cfg.root));
-  let held;
-  try { held = lock(join("/tmp", `atex-build-${process.getuid?.() ?? 0}-${projectId(realpathSync(cfg.root))}.lock`)); }
-  catch (error) { return fail(io, 3, `could not acquire the build lock (${errno(error)})`, "check that /tmp is writable and the project directory still exists"); }
-  if ("holder" in held) {
-    return held.holder !== "unknown" && alive(held.holder)
-      ? fail(io, 75, `another atex build of this project is running (pid ${held.holder})`, "wait for it to finish, then rerun atex build")
-      : fail(io, 75, `a previous atex build of this project did not finish (lock ${held.file}, pid ${held.holder})`, `if no atex build is running, remove ${held.file} and rerun`);
-  }
+  let release;
+  try { release = lock(cfg.root); }
+  catch (error) { return fail(io, 3, `could not acquire the build lock (${error instanceof Error ? error.message : errno(error)})`, "check project directory permissions and filesystem support for flock"); }
+  if (!release) return fail(io, 75, "another atex build of this project is running", "wait for it to finish, then rerun atex build");
   try {
     return await run(cfg, snap, cli, dir, opts, io);
   } finally {
-    try { held.release(); }
-    catch (error) { io.err(`atex build: could not release the project lock (${errno(error)})\n  next: retry after checking /tmp permissions and the lock status\n`); }
+    try { release(); }
+    catch (error) { io.err(`atex build: could not release the project lock (${errno(error)})\n  next: retry after checking the project directory\n`); }
   }
 }
 
