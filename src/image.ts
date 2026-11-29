@@ -2,8 +2,8 @@
 // `${repo}:${tag}`; the image workflow fails when it differs from the registry.
 export const IMAGE = {
   repo: "ghcr.io/staixbwlb/agent-tex",
-  tag: "2026.2",
-  digest: "sha256:5ff4bdb27e976f81f0c6462e2cc1af28217cac8af5260152c53b3f13a49c5e30",
+  tag: "2026.3",
+  digest: "sha256:03bb277a69de545f6417d796d003d85a96d2c5e87fb674d3cef4b02944d54ddd",
 } as const;
 
 export type ImagePin = { repo: string; tag: string; digest: string };

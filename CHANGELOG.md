@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Standardize human output for build, environment commands, help, and usage errors with `@staix/cli-output`. Help includes command examples, and color follows each output stream (#20).
+- Environment image `2026.3`, pinned in `src/image.ts`: `atex-run` builds only a `main` sent in the current snapshot and drops the cached sources when it refuses an input (#3).
 
 ## [0.1.0] - 2026-11-26
 
