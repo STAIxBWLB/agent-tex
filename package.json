@@ -37,6 +37,6 @@
     "release:smoke": "bun scripts/release-smoke.ts"
   },
   "dependencies": {
-    "@staix/cli-output": "0.1.4"
+    "@staix/cli-output": "0.1.5"
   }
 }
