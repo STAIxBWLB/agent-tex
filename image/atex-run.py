@@ -33,7 +33,7 @@ SRC = os.path.join(WORK, "src")
 EXT = os.path.join(WORK, "ext")
 MANIFEST = os.path.join(WORK, "sources.json")
 ENGINES = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}
-JOB_KEYS = {"v", "main", "engine", "variants", "dateEpoch", "shellEscape", "latexmkrc", "fresh", "check", "render"}
+JOB_KEYS = {"v", "main", "engine", "variants", "dateEpoch", "shellEscape", "latexmkrc", "fresh", "check", "render", "beamer"}
 COMPARE_KEYS = {"v", "mode"}
 COMPARE_INPUTS = ("cmp/a.pdf", "cmp/b.pdf")
 RENDER_PAGES_MAX = 20
@@ -48,7 +48,7 @@ INPUT_ENTRIES_MAX = 10_000
 # Raw stdin budget, enforced before tarfile parses anything: member data plus generous header room per entry.
 HEADER_ROOM = 8 << 10
 # Output caps per artifact; an oversize artifact is omitted and listed in result.json.
-OUTPUT_MAX = {"pdf": 512 << 20, "log": 64 << 20, "fls": 16 << 20, "txt": 16 << 20, "html": 64 << 20, "aux": 16 << 20, "png": 32 << 20}
+OUTPUT_MAX = {"pdf": 512 << 20, "log": 64 << 20, "fls": 16 << 20, "txt": 16 << 20, "html": 64 << 20, "aux": 16 << 20, "nav": 16 << 20, "png": 32 << 20}
 PROTOCOL = "send the tar stream atex builds (stream protocol v1, issue #3)"
 SHRINK = "exclude large or generated files from the snapshot ([snapshot] exclude in atex.toml)"
 OVERSIZE_NEXT = {
@@ -58,6 +58,7 @@ OVERSIZE_NEXT = {
     "txt": "reduce the number of pages or fonts in the PDF",
     "html": "reduce the amount of text in the PDF",
     "aux": "reduce the number of labels and references",
+    "nav": "split the deck into smaller projects",
     "png": "render fewer pages or use a lower --dpi",
 }
 
@@ -196,12 +197,17 @@ def check_job(job):
         raise InputError("job.dateEpoch must be a non-negative integer")
     render = job.get("render")
     if render is not None:
-        ints = isinstance(render, dict) and set(render) == {"first", "last", "dpi", "sheet"} and all(
+        ints = isinstance(render, dict) and {"first", "last", "dpi", "sheet"} <= set(render) <= {"first", "last", "dpi", "sheet", "frames"} and all(
             isinstance(render[k], int) and not isinstance(render[k], bool) for k in ("first", "last", "dpi"))
         if not ints or not isinstance(render["sheet"], bool) or not (1 <= render["first"] <= render["last"]) \
                 or render["last"] - render["first"] >= RENDER_PAGES_MAX or not (30 <= render["dpi"] <= 300):
             raise InputError(f"job.render needs first <= last (at most {RENDER_PAGES_MAX} pages), dpi 30-300 and sheet true or false")
-    for key in ("latexmkrc", "fresh", "check"):
+        if "frames" in render:
+            frames = render["frames"]
+            if not job.get("beamer") or not isinstance(frames, list) or not (1 <= len(frames) <= RENDER_PAGES_MAX) or any(
+                    type(n) is not int or not (1 <= n <= 99999) for n in frames) or len(set(frames)) != len(frames):
+                raise InputError("job.render.frames needs up to 20 distinct positive Beamer frame numbers")
+    for key in ("latexmkrc", "fresh", "check", "beamer"):
         if not isinstance(job.get(key, False), bool):
             raise InputError(f"job.{key} must be true or false")
     variants = job.get("variants", [])
@@ -209,11 +215,13 @@ def check_job(job):
         raise InputError("job.variants must be a list of at most 16 variants")
     names = set()
     for v in variants:
-        ok = isinstance(v, dict) and set(v) <= {"name", "classOptions"} and isinstance(v.get("name"), str) and NAME.match(v["name"])
+        ok = isinstance(v, dict) and set(v) <= {"name", "classOptions", "beamerNotes"} and isinstance(v.get("name"), str) and NAME.match(v["name"])
         opts = v.get("classOptions", []) if isinstance(v, dict) else None
         if not ok or not isinstance(opts, list) or not all(isinstance(o, str) and OPTION.match(o) for o in opts) or v["name"] in names:
             raise InputError("job.variants entries need a distinct plain name and plain classOptions",
                              "use names and options made of letters, digits, . _ - and =")
+        if "beamerNotes" in v and (not job.get("beamer") or v["beamerNotes"] not in ("second-screen", "only")):
+            raise InputError("job variant has an invalid Beamer notes mode")
         names.add(v["name"])
 
 
@@ -302,7 +310,7 @@ def scratch(*parts):
     return path
 
 
-def run_checks(tar, built, cwd, main_tex, env, result):
+def run_checks(tar, built, cwd, main_tex, env, result, beamer=False):
     """Raw outputs for atex check; the host parses them. Tool failures leave an empty or missing file, never a failed build."""
     shutil.rmtree(os.path.join(WORK, "atex-out"), ignore_errors=True)
     for index, (name, _, pdf) in enumerate(built):
@@ -311,6 +319,8 @@ def run_checks(tar, built, cwd, main_tex, env, result):
             (f"check/{name}.pdffonts.txt", ["pdffonts", pdf]),
             (f"check/{name}.bbox.html", ["pdftotext", "-q", "-bbox", pdf, "-"]),
         ]
+        if beamer:
+            outputs.append((f"check/{name}.text.txt", ["pdftotext", "-q", "-enc", "UTF-8", pdf, "-"]))
         if index == 0:  # the variants share their sources
             outputs.append((f"check/{name}.chktex.txt", ["chktex", "-q", "-I", "-f", "%f:%l:%c:%n:%m\n", posixpath.basename(main_tex)]))
         for entry, cmd in outputs:
@@ -323,29 +333,86 @@ def run_checks(tar, built, cwd, main_tex, env, result):
             add_file(tar, f"aux/{name}.aux", aux, result)
 
 
-def run_render(tar, built, render, env, result):
+def wrote_nav(cwd, name):
+    """The recorder distinguishes this run's navigation from an older cached .nav."""
+    path = os.path.join(cwd, f"{name}.fls")
+    if not os.path.isfile(path):
+        return False
+    with open(path, "rb") as f:
+        entries = f.read(OUTPUT_MAX["fls"] + 1)
+    if len(entries) > OUTPUT_MAX["fls"]:
+        return False
+    relative = os.fsencode(f"{name}.nav")
+    return any(line in (b"OUTPUT " + relative, b"OUTPUT ./" + relative, b"OUTPUT " + os.fsencode(os.path.join(cwd, f"{name}.nav")))
+               for line in entries.splitlines())
+
+
+def frame_ranges(nav, page_count):
+    """Read the same ordered framepages records the host validates."""
+    if page_count is None or not os.path.isfile(nav):
+        return []
+    with open(nav, "r", encoding="utf-8", errors="replace") as f:
+        content = f.read(OUTPUT_MAX["nav"] + 1)
+    if len(content) > OUTPUT_MAX["nav"]:
+        return []
+    ranges = []
+    for match in re.finditer(r"^\\headcommand\s*\{\s*\\beamer@framepages\s*\{([0-9]{1,15})\}\s*\{([0-9]{1,15})\}\s*\}\s*$", content, re.M):
+        first, last = map(int, match.groups())
+        if not (1 <= first <= last <= page_count) or (ranges and first <= ranges[-1][1]):
+            return []
+        ranges.append((first, last))
+    return ranges
+
+
+def render_page(pdf, page, dpi, stem, env):
+    return tool(["pdftoppm", "-png", "-singlefile", "-r", str(dpi), "-f", str(page), "-l", str(page), pdf, stem],
+                os.devnull, env=env) == 0 and os.path.isfile(stem + ".png")
+
+
+def run_render(tar, built, render, env, result, nav=None):
     name, _, pdf = built[0]
     folder = os.path.join(WORK, "atex-out", "render")
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(folder)
-    last = min(render["last"], pages(pdf) or render["last"])
-    if render["first"] > last:
-        return
-    tool(["pdftoppm", "-png", "-r", str(render["dpi"]), "-f", str(render["first"]), "-l", str(last), pdf, os.path.join(folder, "p")],
-         os.devnull, env=env)
+    count = result["outputs"][0]["pages"]
+    frames = frame_ranges(nav, count) if nav else []
+    if "frames" in render:
+        chosen = set(render["frames"])
+        if not frames or max(chosen) > len(frames):
+            return
+        selected = [(first, last) for frame, (first, last) in enumerate(frames, 1) if frame in chosen]
+        if sum(last - first + 1 for first, last in selected) > RENDER_PAGES_MAX:
+            return
+        wanted = [page for first, last in selected for page in range(first, last + 1)]
+    else:
+        wanted = range(render["first"], min(render["last"], count or 0) + 1)
     pngs = []
-    for entry in sorted(os.listdir(folder)):
-        match = re.fullmatch(r"p-0*(\d+)\.png", entry)
-        if match:
-            pngs.append((int(match.group(1)), os.path.join(folder, entry)))
-    pngs.sort()
-    for page, path in pngs:
+    for page in wanted:
+        stem = os.path.join(folder, f"page-{page}")
+        if not render_page(pdf, page, render["dpi"], stem, env):
+            return
+        pngs.append(stem + ".png")
+    for page, path in zip(wanted, pngs):
         add_file(tar, f"render/{name}-{page}.png", path, result)
-    if render["sheet"] and pngs:
-        sheet = os.path.join(WORK, "atex-out", "sheet.png")
-        code = tool(["montage", *[p for _, p in pngs], "-tile", "4x", "-geometry", "600x+8+8", "-background", "#dddddd", sheet], os.devnull, env=env)
-        if code == 0 and os.path.isfile(sheet):
-            add_file(tar, f"render/{name}-sheet.png", sheet, result)
+    if not render["sheet"] or not pngs:
+        return
+    sheet = os.path.join(folder, "sheet.png")
+    if frames:
+        # One last overlay per frame, independent of individual page selection.
+        if len(frames) > 200:
+            return
+        tiles = []
+        for frame, (_, page) in enumerate(frames, 1):
+            stem = os.path.join(folder, f"tile-{frame}")
+            if not render_page(pdf, page, 60, stem, env):
+                return
+            tiles.extend(["-label", f"Frame {frame}", stem + ".png"])
+        args = ["-font", "DejaVu-Sans", "-pointsize", "16", *tiles, "-tile", "4x", "-geometry", "360x+8+8"]
+    else:
+        args = [*pngs, "-tile", "4x", "-geometry", "600x+8+8"]
+    code = tool(["montage", *args, "-background", "#dddddd", sheet], os.devnull, env=env)
+    if code == 0 and os.path.isfile(sheet):
+        add_file(tar, f"render/{name}-sheet.png", sheet, result)
 
 
 def run_compare():
@@ -394,8 +461,12 @@ def main():
     cwd = os.path.join(SRC, posixpath.dirname(main_tex))
     base = posixpath.basename(main_tex)[: -len(".tex")]
     with open(os.path.join(SRC, main_tex), encoding="utf-8", errors="replace") as f:
-        match = CLASS.search(f.read())
+        preamble = f.read(1 << 20).split(r"\begin{document}", 1)[0]
+        match = CLASS.search(re.sub(r"(?<!\\)%.*$", "", preamble, flags=re.M))
     variants = job.get("variants") or [{"name": None}]
+    if any(v.get("beamerNotes") for v in variants) and (not match or match.group(1) != "beamer"):
+        sys.stderr.write("atex-run: Beamer notes require the beamer document class\n  next: select a Beamer main file\n")
+        return 2
     env = environment(job)
     result = {"v": 1, "status": "ok", "steps": [], "outputs": [], "omitted": []}
     built = []
@@ -407,8 +478,13 @@ def main():
         if job.get("shellEscape") == "unrestricted":
             cmd.append("-shell-escape")
         options = variant.get("classOptions") or []
-        if options and match:
-            cmd.append(f"-usepretex=\\PassOptionsToClass{{{','.join(options)}}}{{{match.group(1)}}}")
+        pretex = f"\\PassOptionsToClass{{{','.join(options)}}}{{{match.group(1)}}}" if options and match else ""
+        notes = variant.get("beamerNotes")
+        if notes:
+            option = "show only notes" if notes == "only" else "show notes on second screen=right"
+            pretex += f"\\AddToHook{{class/beamer/after}}{{\\setbeameroption{{{option}}}}}"
+        if pretex:
+            cmd.append(f"-usepretex={pretex}")
         cmd.append(posixpath.basename(main_tex))
         pdf = os.path.join(cwd, f"{name}.pdf")
         before = os.stat(pdf).st_mtime_ns if os.path.isfile(pdf) else None
@@ -423,6 +499,12 @@ def main():
         if code != 0 or after is None:
             result["status"] = "failed"
             break
+    navs = {}
+    if job.get("beamer"):
+        for (name, _, _), variant in zip(built, variants):
+            path = os.path.join(cwd, f"{name}.nav")
+            if variant.get("beamerNotes") != "only" and os.path.isfile(path) and wrote_nav(cwd, name):
+                navs[name] = path
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as tar:
         # The host takes every PDF or none: check every size before adding the first.
         if result["status"] == "ok" and any(os.path.getsize(pdf) > OUTPUT_MAX["pdf"] for _, _, pdf in built):
@@ -435,9 +517,11 @@ def main():
                 sha = add_file(tar, f"out/{name}.pdf", pdf, result)
                 result["outputs"].append({"variant": variant, "path": f"out/{name}.pdf", "sha256": sha, "pages": pages(pdf)})
         if result["status"] == "ok" and job.get("check"):
-            run_checks(tar, built, cwd, main_tex, env, result)
+            run_checks(tar, built, cwd, main_tex, env, result, job.get("beamer", False))
         if result["status"] == "ok" and job.get("render"):
-            run_render(tar, built, job["render"], env, result)
+            run_render(tar, built, job["render"], env, result, navs.get(built[0][0]))
+        for name, path in navs.items():
+            add_file(tar, f"nav/{name}.nav", path, result)
         for name, _, _ in built:
             for ext, folder in (("log", "log"), ("fls", "deps")):
                 path = os.path.join(cwd, f"{name}.{ext}")
