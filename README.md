@@ -18,6 +18,7 @@ atex env check
 
 ```sh
 atex build [MAIN] [--out PATH] [--fresh] [--json]
+atex log [--json]         # diagnostics and raw log of the last build
 atex env check [--json]   # container runtime, pinned image present or not
 atex env pull [--json]    # pull the pinned image
 atex --version
@@ -32,6 +33,8 @@ Human output uses the shared CLI output standard. Use `atex help build`, `atex h
 ## Building
 
 `atex build` copies the project into the container as a tar stream, runs latexmk there, and writes back only the PDF. Intermediates stay in a per-project cache volume, so an unchanged rebuild is fast; `--fresh` starts that cache over. A failed build leaves an existing PDF untouched. The last log, result and receipt go to `$XDG_STATE_HOME/atex/projects/<id>/last/` (default `~/.local/state`).
+
+`atex log` prints that raw log followed by its diagnostics. `--json` gives `{v, diagnostics, counts, unparsed, log, raw}`, each diagnostic `{file, line, kind, code, message, context}` with `kind` one of `error`, `warning`, `info` and `code` one of `tex-error`, `missing-file`, `missing-package`, `undefined-reference`, `undefined-citation`, `duplicate-label`, `overfull-hbox`, `overfull-vbox`, `underfull-box`, `font-substitution`, `package-warning`, `rerun-needed`. Errors inside `\input` and `\include` files name the included file. Warning and error lines the parser cannot classify are kept verbatim under `unparsed` with a count.
 
 The project root is the nearest directory with `atex.toml`, else the current directory. Every key is optional:
 

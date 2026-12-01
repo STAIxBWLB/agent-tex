@@ -1,0 +1,220 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`AC1 undefined-control-sequence 1`] = `
+{
+  "counts": {
+    "error": 1,
+    "info": 0,
+    "warning": 0,
+  },
+  "diagnostics": [
+    {
+      "code": "tex-error",
+      "context": [
+        "l.5 \\foo",
+        "        {bar}",
+      ],
+      "file": "main.tex",
+      "kind": "error",
+      "line": 5,
+      "message": "Undefined control sequence.",
+    },
+  ],
+  "unparsed": {
+    "count": 0,
+    "lines": [],
+  },
+  "v": 1,
+}
+`;
+
+exports[`AC1 missing-brace 1`] = `
+{
+  "counts": {
+    "error": 1,
+    "info": 0,
+    "warning": 0,
+  },
+  "diagnostics": [
+    {
+      "code": "tex-error",
+      "context": [
+        "<inserted text> ",
+        "                }",
+        "l.9 \\end{document}",
+      ],
+      "file": "main.tex",
+      "kind": "error",
+      "line": 9,
+      "message": "Missing } inserted.",
+    },
+  ],
+  "unparsed": {
+    "count": 0,
+    "lines": [],
+  },
+  "v": 1,
+}
+`;
+
+exports[`AC1 missing-package 1`] = `
+{
+  "counts": {
+    "error": 1,
+    "info": 0,
+    "warning": 0,
+  },
+  "diagnostics": [
+    {
+      "code": "missing-package",
+      "context": [
+        "Type X to quit or <RETURN> to proceed,",
+        "or enter new name. (Default extension: sty)",
+        "Enter file name: ",
+      ],
+      "file": "main.tex",
+      "kind": "error",
+      "line": 3,
+      "message": "LaTeX Error: File \`nosuchpkg.sty' not found.",
+    },
+  ],
+  "unparsed": {
+    "count": 0,
+    "lines": [],
+  },
+  "v": 1,
+}
+`;
+
+exports[`AC1 missing-figure 1`] = `
+{
+  "counts": {
+    "error": 1,
+    "info": 0,
+    "warning": 0,
+  },
+  "diagnostics": [
+    {
+      "code": "missing-file",
+      "context": [
+        "See the LaTeX manual or LaTeX Companion for explanation.",
+        "Type  H <return>  for immediate help.",
+        " ...                                              ",
+        "l.7 \\includegraphics{fig/missing.png}",
+      ],
+      "file": "main.tex",
+      "kind": "error",
+      "line": 7,
+      "message": "LaTeX Error: File \`fig/missing.png' not found.",
+    },
+  ],
+  "unparsed": {
+    "count": 0,
+    "lines": [],
+  },
+  "v": 1,
+}
+`;
+
+exports[`AC1 undefined-citation 1`] = `
+{
+  "counts": {
+    "error": 0,
+    "info": 0,
+    "warning": 1,
+  },
+  "diagnostics": [
+    {
+      "code": "undefined-citation",
+      "context": [],
+      "file": "main.tex",
+      "kind": "warning",
+      "line": 6,
+      "message": "Citation \`knuth1984' on page 1 undefined on input line 6.",
+    },
+  ],
+  "unparsed": {
+    "count": 0,
+    "lines": [],
+  },
+  "v": 1,
+}
+`;
+
+exports[`AC1 undefined-reference 1`] = `
+{
+  "counts": {
+    "error": 0,
+    "info": 0,
+    "warning": 1,
+  },
+  "diagnostics": [
+    {
+      "code": "undefined-reference",
+      "context": [],
+      "file": "main.tex",
+      "kind": "warning",
+      "line": 8,
+      "message": "Reference \`sec:intro' on page 1 undefined on input line 8.",
+    },
+  ],
+  "unparsed": {
+    "count": 0,
+    "lines": [],
+  },
+  "v": 1,
+}
+`;
+
+exports[`AC1 duplicate-label 1`] = `
+{
+  "counts": {
+    "error": 0,
+    "info": 0,
+    "warning": 1,
+  },
+  "diagnostics": [
+    {
+      "code": "duplicate-label",
+      "context": [],
+      "file": "main.tex",
+      "kind": "warning",
+      "line": null,
+      "message": "Label \`sec:intro' multiply defined.",
+    },
+  ],
+  "unparsed": {
+    "count": 0,
+    "lines": [],
+  },
+  "v": 1,
+}
+`;
+
+exports[`AC1 overfull-box 1`] = `
+{
+  "counts": {
+    "error": 0,
+    "info": 0,
+    "warning": 1,
+  },
+  "diagnostics": [
+    {
+      "code": "overfull-hbox",
+      "context": [
+        "[]\\OT1/cmr/m/n/10 Averyveryveryveryveryverylongwordthatdoesnotbreak (see",
+        " []",
+      ],
+      "file": "main.tex",
+      "kind": "warning",
+      "line": 10,
+      "message": "Overfull \\hbox (15.11214pt too wide) in paragraph at lines 10--12",
+    },
+  ],
+  "unparsed": {
+    "count": 0,
+    "lines": [],
+  },
+  "v": 1,
+}
+`;

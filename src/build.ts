@@ -26,7 +26,7 @@ export function receipt(fields: Omit<Receipt, "id">): Receipt {
   return { v, tool, id, sourceTreeSha256, image, engine, dateEpoch, outputs };
 }
 
-const projectId = (root: string) => createHash("sha256").update(root).digest("hex").slice(0, 16);
+export const projectId = (root: string) => createHash("sha256").update(root).digest("hex").slice(0, 16);
 
 /** The first Docker-compatible CLI on PATH; `atex env check` explains a missing or stopped engine. */
 function findCli(): string | null {
