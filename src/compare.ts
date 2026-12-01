@@ -150,12 +150,20 @@ export async function compareCommand(args: string[], json: boolean, io: BuildIo 
     if (error instanceof ProtocolError) return fail(tio, 3, `rejected the container output: ${error.message}`, "atex env check");
     throw error;
   }
+  const side = (name: string) => (name.endsWith(":b") || name.endsWith("/b.txt") ? b : a);
   if (output.result.status !== "ok") {
     const step = output.result.steps.find(s => s.exitCode !== 0);
-    return fail(tio, 1, `pdftotext could not read ${step?.name.endsWith(":b") ? b : a}`, "check that both files are valid PDFs");
+    if (step) return fail(tio, 1, `pdftotext could not read ${side(step.name)} (exit ${step.exitCode})`, "check that the file opens in a PDF viewer; a damaged or encrypted PDF cannot be compared");
+    const omitted = output.result.omitted[0];
+    if (omitted) return fail(tio, 1, `the text of ${side(omitted.path)} is ${omitted.bytes} bytes, over its ${omitted.cap}-byte cap`, "compare smaller PDFs, or split them");
+    return fail(tio, 3, "the container reported a failed compare without a cause", "atex env check; report it with the image version");
   }
+  const ta = output.files.get("compare/a.txt");
+  const tb = output.files.get("compare/b.txt");
+  // An ok result must carry both texts: a missing one would otherwise compare as an empty, unchanged document.
+  if (!ta || !tb) return fail(tio, 3, `rejected the container output: compare/${ta ? "b" : "a"}.txt is missing from an ok result`, "atex env check; report it with the image version");
   const dec = new TextDecoder();
-  const report = compareText({ path: a, text: dec.decode(output.files.get("compare/a.txt")) }, { path: b, text: dec.decode(output.files.get("compare/b.txt")) }, threshold);
+  const report = compareText({ path: a, text: dec.decode(ta) }, { path: b, text: dec.decode(tb) }, threshold);
   io.out(json ? `${JSON.stringify(report)}\n` : renderCompare(report, io.stdout ?? {}));
   return report.failed ? 1 : 0;
 }

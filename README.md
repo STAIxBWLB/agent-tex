@@ -41,7 +41,7 @@ Human output uses the shared CLI output standard. Use `atex help <command>` (for
 
 ## Checks, page images and compare
 
-`atex check` builds (placing the PDF like `atex build`), then reports findings `{code, severity, file, line, page, variant, message}`. It exits 1 when a finding is blocking or the build fails, and 0 when only warnings remain. The PDF tools run in the container; atex parses their raw output on the host.
+`atex check` builds first, exactly like `atex build`: a successful build places the PDF before the checks run, so an exit 1 from a blocking finding leaves that new PDF in place, while a failed build changes nothing. It then reports findings `{code, severity, file, line, page, variant, message}` and exits 1 when a finding is blocking or the build fails, and 0 when only warnings remain. A tool output missing from the container reply is listed under `incomplete` and reported as a finding of each code it feeds, so it never passes as clean. The PDF tools run in the container; atex parses their raw output on the host.
 
 | Code | Source | Default |
 |---|---|---|
@@ -56,7 +56,7 @@ Human output uses the shared CLI output standard. Use `atex help <command>` (for
 
 `outside-page-box` sees text that an edge cuts: pdftotext drops glyphs lying wholly outside the page, so text placed entirely off the page does not show up there (an overfull box usually does).
 
-`atex render` builds, then writes PNGs of a page range (default `1-3` at 110 dpi, at most 20 pages, 30 to 300 dpi) of the first variant to `$XDG_STATE_HOME/atex/projects/<id>/render/`, or to `--out DIR`, and prints their paths. `--sheet` adds a contact sheet. `atex compare` sends two PDFs to a throwaway container (no project cache), and reports page counts, per-page word similarity and the changed pages. With `--threshold X` it exits 1 when the page counts differ or a page falls below `X`.
+`atex render` builds, then writes PNGs of a page range (default `1-3` at 110 dpi, at most 20 pages, 30 to 300 dpi) of the first variant to `$XDG_STATE_HOME/atex/projects/<id>/render/`, or to `--out DIR`, and prints their paths. `--sheet` adds a contact sheet. The PNGs are staged and renamed into place only when every requested page (and the sheet) came back; otherwise nothing is written. `atex compare` sends two PDFs to a throwaway container (no project cache), and reports page counts, per-page word similarity and the changed pages. With `--threshold X` it exits 1 when the page counts differ or a page falls below `X`.
 
 The project root is the nearest directory with `atex.toml`, else the current directory. Every key is optional:
 

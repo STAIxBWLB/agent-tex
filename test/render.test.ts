@@ -123,3 +123,52 @@ test("a compare reply with a PDF or a build file is refused", async () => {
   const reply = tar([["result.json", enc.encode(JSON.stringify(result))], ["out/a.pdf", enc.encode("%PDF")]]);
   await expect(readOutput(reply, { v: 1, mode: "compare" })).rejects.toThrow("not an expected output");
 });
+
+function partialRunner(entries: [string, Uint8Array][], omitted: object[] = []): Runner {
+  return async (_argv, input) => {
+    await input(async () => {});
+    const pdf = enc.encode("%PDF-1.5 r");
+    const result = { v: 1, status: "ok", steps: [{ name: "latexmk", exitCode: 0, seconds: 1, upToDate: false }], outputs: [{ variant: "default", path: "out/paper.pdf", sha256: await sha256(pdf), pages: 2 }], omitted };
+    return { code: 0, stdout: tar([["result.json", enc.encode(JSON.stringify(result))], ["out/paper.pdf", pdf], ...entries]) };
+  };
+}
+
+test("AC5: an incomplete render writes nothing and keeps the previous PNGs", async () => {
+  const root = project({ "paper.tex": DOC });
+  const first = cli(root, renderRunner());
+  expect(await main(["render", "--json"], first.io)).toBe(0);
+  const dir = JSON.parse(first.out.join("")).dir as string;
+  const before = readdirSync(dir).sort();
+
+  const missingPage = cli(root, partialRunner([["render/paper-1.png", PNG]]));
+  expect(await main(["render", "--pages", "1-2", "--json"], missingPage.io)).toBe(3);
+  expect(missingPage.err.join("")).toContain("missing render/paper-2.png");
+  const missingSheet = cli(root, partialRunner([["render/paper-1.png", PNG], ["render/paper-2.png", PNG]]));
+  expect(await main(["render", "--pages", "1-2", "--sheet", "--json"], missingSheet.io)).toBe(3);
+  const over = cli(root, partialRunner([["render/paper-1.png", PNG]], [{ path: "render/paper-2.png", bytes: 40 << 20, cap: 32 << 20, next: "render fewer pages or use a lower --dpi" }]));
+  expect(await main(["render", "--pages", "1-2", "--json"], over.io)).toBe(1);
+  expect(over.err.join("")).toContain("lower --dpi");
+  const beyond = cli(root, partialRunner([]));
+  expect(await main(["render", "--pages", "5-6", "--json"], beyond.io)).toBe(1);
+  expect(readdirSync(dir).sort()).toEqual(before);
+});
+
+test("AC6: compare never reads a missing text as an unchanged page, and names the side that failed", async () => {
+  const root = project({});
+  writeFileSync(join(root, "a.pdf"), "%PDF-1.5 a");
+  writeFileSync(join(root, "b.pdf"), "%PDF-1.5 b");
+  const reply = (status: string, steps: [string, number][], entries: [string, string][], omitted: object[] = []): Runner => async (_argv, input) => {
+    await input(async () => {});
+    const result = { v: 1, status, steps: steps.map(([name, exitCode]) => ({ name, exitCode, seconds: 0, upToDate: false })), outputs: [], omitted };
+    return { code: status === "ok" ? 0 : 1, stdout: tar([["result.json", enc.encode(JSON.stringify(result))], ...entries.map(([n, t]) => [n, enc.encode(t)] as [string, Uint8Array])]) };
+  };
+  const missing = cli(root, reply("ok", [["pdftotext:a", 0], ["pdftotext:b", 0]], [["compare/a.txt", "x"]]));
+  expect(await main(["compare", "a.pdf", "b.pdf", "--json"], missing.io)).toBe(3);
+  expect(missing.err.join("")).toContain("compare/b.txt is missing");
+  const bad = cli(root, reply("failed", [["pdftotext:a", 0], ["pdftotext:b", 1]], []));
+  expect(await main(["compare", "a.pdf", "b.pdf", "--json"], bad.io)).toBe(1);
+  expect(bad.err.join("")).toContain(`could not read ${join(root, "b.pdf")}`);
+  const over = cli(root, reply("failed", [["pdftotext:a", 0], ["pdftotext:b", 0]], [], [{ path: "compare/b.txt", bytes: 9, cap: 1, next: "x" }]));
+  expect(await main(["compare", "a.pdf", "b.pdf", "--json"], over.io)).toBe(1);
+  expect(over.err.join("")).toContain(`text of ${join(root, "b.pdf")}`);
+});

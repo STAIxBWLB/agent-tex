@@ -154,7 +154,7 @@ test("AC3 end to end with a stand-in container: exit 1 on blocking, 0 on warning
   expect(report.findings.map((f: { code: string }) => f.code)).toEqual(expect.arrayContaining(["undefined-reference", "page-limit", "unknown-cite-key", "font-not-embedded"]));
 
   writeFileSync(join(root, "paper.tex"), "\\documentclass{article}\\begin{document}\\cite{known}\\bibliography{refs}\\end{document}\n");
-  const b = cli(root, checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
+  const b = cli(root, checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS, "check/paper.bbox.html": "<page width=\"10\" height=\"10\">", "check/paper.chktex.txt": "" }));
   expect(await main(["check", "--color=never"], b.io)).toBe(0);
   expect(b.out.join("")).toContain("0 blocking, 3 warnings");
   expect(b.out.join("")).toContain("font-not-embedded: font Helvetica (Type 1) is not embedded");
@@ -166,4 +166,25 @@ test("the output tar may not carry check files the job did not ask for", async (
   const c = cli(root, run);
   expect(await main(["build", "--json"], c.io)).toBe(3);
   expect(c.err.join("")).toContain("not an expected output");
+});
+
+test("AC3/AC4: a missing or unreadable tool output is reported under the codes it feeds and never passes as clean", () => {
+  const r = analyze({
+    ok: true, requireEvidence: true, log: "", cfg: cfg({ maxPages: 2, blocking: ["page-limit", "outside-page-box"] }),
+    files: files({ "check/paper.pdfinfo.txt": "", "check/paper.pdffonts.txt": PDFFONTS.split("\n")[0]!, "check/paper.chktex.txt": "" }),
+  });
+  expect(r.status).toBe("failed");
+  expect(r.incomplete).toEqual(["check/paper.pdfinfo.txt", "check/paper.pdffonts.txt", "check/paper.bbox.html"]);
+  expect(r.findings.map(f => [f.code, f.severity])).toEqual([
+    ["page-limit", "blocking"], ["font-not-embedded", "warning"], ["type3-font", "warning"], ["outside-page-box", "blocking"],
+  ]);
+  expect(r.findings[0]!.message).toContain("could not check: check/paper.pdfinfo.txt is unreadable");
+  expect(r.findings[0]!.message).toContain("atex env check");
+});
+
+test("check errors carry the atex check label", async () => {
+  const root = project({ ...PAPER, "atex.toml": "[check]\nblocking = [\"nope\"]\n" });
+  const c = cli(root, checkRunner({}));
+  expect(await main(["check", "--json"], c.io)).toBe(2);
+  expect(c.err.join("")).toStartWith("atex check: ");
 });

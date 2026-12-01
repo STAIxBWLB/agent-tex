@@ -28,6 +28,8 @@ export interface CheckReport {
   findings: Finding[];
   /** Log errors of a failed build, which stop the PDF checks. */
   errors: Diagnostic[];
+  /** Tool outputs that were missing or unreadable; the codes that depend on them are reported as findings too. */
+  incomplete: string[];
 }
 
 const SOURCE_MAX = 8 << 20;
@@ -39,6 +41,8 @@ export interface CheckInput {
   ok: boolean;
   files: Map<string, Uint8Array>;
   log: string;
+  /** A real build: a missing or unreadable tool output is reported, never read as a clean result. */
+  requireEvidence?: boolean;
   /** Read a project file by path relative to the root; null when absent or outside the root. */
   read?: (rel: string) => string | null;
 }
@@ -90,8 +94,22 @@ export function analyze(input: CheckInput): CheckReport {
 
   // PDF tools, per variant; they exist only for a successful build.
   const pages: Record<string, number | null> = {};
+  const incomplete: string[] = [];
+  const NEXT = "rerun atex check; if it repeats, run atex env check and report it with the image version";
+  const evidence = (n: string, variant: string | null, entry: string, valid: (t: string) => boolean, codes: CheckCode[]) => {
+    if (!input.ok || !input.requireEvidence) return;
+    const t = text(entry);
+    if (t !== null && valid(t)) return;
+    incomplete.push(entry);
+    for (const code of codes) add({ code, file: null, line: null, variant, message: `could not check: ${entry} is ${t === null ? "missing" : "unreadable"} from the container output; ${NEXT}` });
+  };
   for (const n of names) {
     const variant = variantOf(n);
+    evidence(n, variant, `check/${n}.pdfinfo.txt`, t => parsePdfinfo(t).pages !== null, conf.maxPages !== undefined ? ["page-limit"] : []);
+    if (conf.bodyEndLabel) evidence(n, variant, `aux/${n}.aux`, () => true, ["page-limit"]);
+    evidence(n, variant, `check/${n}.pdffonts.txt`, t => /^-+( -+)+\s*$/m.test(t), ["font-not-embedded", "type3-font"]);
+    evidence(n, variant, `check/${n}.bbox.html`, t => /<page width=/.test(t), ["outside-page-box"]);
+    if (n === names[0]) evidence(n, variant, `check/${n}.chktex.txt`, () => true, ["chktex"]);
     const info = text(`check/${n}.pdfinfo.txt`);
     const total = info === null ? null : parsePdfinfo(info).pages;
     if (info !== null) pages[variant ?? "default"] = total;
@@ -148,7 +166,7 @@ export function analyze(input: CheckInput): CheckReport {
   const blocking = findings.filter(f => f.severity === "blocking").length;
   return {
     v: 1, status: !input.ok ? "build-failed" : blocking ? "failed" : "ok", counts: { blocking, warning: findings.length - blocking }, pages, findings,
-    errors: input.ok ? [] : report.diagnostics.filter(d => d.kind === "error"),
+    errors: input.ok ? [] : report.diagnostics.filter(d => d.kind === "error"), incomplete,
   };
 }
 
@@ -170,9 +188,9 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
   return build({
     cwd: io.cwd ?? process.cwd(), main, executor, json, env: io.env, job: { check: true },
     after: (ctx: AfterBuild) => {
-      const report = analyze({ cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, read: projectReader(ctx.cfg.root) });
+      const report = analyze({ cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, read: projectReader(ctx.cfg.root), requireEvidence: true });
       io.out(json ? `${JSON.stringify(report)}\n` : renderCheck(report, join(ctx.last, "log"), io.stdout ?? {}));
       return report.status === "ok" ? 0 : 1;
     },
-  }, io);
+  }, { ...io, tool: "atex check" });
 }
