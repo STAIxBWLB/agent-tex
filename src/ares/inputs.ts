@@ -65,7 +65,9 @@ function json(bytes: Uint8Array, what: string): unknown {
 
 /** The last paper.built event of the manuscript (no doc field) in ledger.jsonl (ares ledgerEvent v1). */
 function lastBuild(ledger: Uint8Array): Record<string, unknown> | null {
-  const lines = dec.decode(ledger).split("\n");
+  let text: string;
+  try { text = dec.decode(ledger); } catch { throw new AresError("ledger.jsonl is not valid UTF-8", "restore the study's ledger.jsonl; atex never edits it"); }
+  const lines = text.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!.trim();
     if (!line) continue;

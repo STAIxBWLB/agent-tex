@@ -1,10 +1,11 @@
 // atex ares build (issue #10), offline: a stand-in container answers the pandoc job and the build.
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { citedKeys, droppedSentences, imageTargets, paragraphs, texEscape, wrap } from "../src/ares/convert.ts";
 import { AresError, readAsset, sha256 } from "../src/ares/inputs.ts";
+import { lock, projectId } from "../src/build.ts";
 import { main, type Io } from "../src/cli.ts";
 import type { Runner } from "../src/executor/docker.ts";
 import { readTar, tar, type Job } from "../src/protocol.ts";
@@ -46,7 +47,7 @@ function pdfWords(drop?: string): string {
   return `<page width="612" height="792">${kept.split(/\s+/).filter(Boolean).map(w => `<word xMin="1" yMin="1" xMax="2" yMax="2">${w.replace(/&/g, "&amp;")}</word>`).join("")}`;
 }
 
-function runner(opts: { ast?: unknown; bbox?: string } = {}): Runner & { jobs: (Job | { v: 1; mode: string })[]; sent: Map<string, Uint8Array>[] } {
+function runner(opts: { ast?: unknown; bbox?: string | null; pdf?: Uint8Array } = {}): Runner & { jobs: (Job | { v: 1; mode: string })[]; sent: Map<string, Uint8Array>[] } {
   const run = (async (_argv, input) => {
     const parts: Uint8Array[] = [];
     await input(async c => { parts.push(c); });
@@ -59,11 +60,12 @@ function runner(opts: { ast?: unknown; bbox?: string } = {}): Runner & { jobs: (
       const result = { v: 1, status: "ok", steps: [step("pandoc:tex"), step("pandoc:json")], outputs: [], omitted: [] };
       return { code: 0, stdout: tar([["pandoc/body.tex", enc.encode("\\section{Introduction}\nbody\n")], ["pandoc/ast.json", enc.encode(JSON.stringify(opts.ast ?? ast()))], ["result.json", enc.encode(JSON.stringify(result))]]) };
     }
-    const pdf = enc.encode("%PDF-1.5 ares");
+    const pdf = opts.pdf ?? enc.encode("%PDF-1.5 ares");
     const check: Record<string, string> = {
       "check/main.pdfinfo.txt": "Pages: 2\n", "check/main.pdffonts.txt": "name type encoding emb sub uni object ID\n---- ---- ---- --- --- --- ---------\n",
       "check/main.bbox.html": opts.bbox ?? pdfWords(), "check/main.chktex.txt": "",
     };
+    if (opts.bbox === null) delete check["check/main.bbox.html"];
     const result = {
       v: 1, status: "ok", steps: [step("latexmk")], omitted: [], tools: Object.keys(check).map(path => ({ path, exitCode: 0 })),
       outputs: [{ variant: "default", path: "out/main.pdf", sha256: sha256(pdf), pages: 2 }],
@@ -75,12 +77,12 @@ function runner(opts: { ast?: unknown; bbox?: string } = {}): Runner & { jobs: (
   return run;
 }
 
-async function ares(study: string, args: string[], run = runner()) {
+async function ares(study: string, args: string[], run = runner(), opts: { out?: string; env?: Record<string, string> } = {}) {
   const work = realpathSync(mkdtempSync(join(tmpdir(), "atex-ares-out-")));
   let out = "";
   let err = "";
-  const io: Io = { out: t => { out += t; }, err: t => { err += t; }, exec: async () => ({ code: 1, stdout: "", stderr: "" }), run, cli: "docker", cwd: work, env: env(work) };
-  const code = await main(["ares", "build", study, "--out", "paper.pdf", ...args], io);
+  const io: Io = { out: t => { out += t; }, err: t => { err += t; }, exec: async () => ({ code: 1, stdout: "", stderr: "" }), run, cli: "docker", cwd: work, env: { ...env(work), ...opts.env } };
+  const code = await main(["ares", "build", study, "--out", opts.out ?? "paper.pdf", ...args], io);
   return { code, out, err, run, work, json: args.includes("--json") && out ? JSON.parse(out) : null };
 }
 
@@ -186,4 +188,60 @@ test("figures must stay inside paper/; metadata is escaped; usage errors exit 2"
   expect(await main(["ares", "render", study, "--out", "a.pdf"], io)).toBe(2);
   writeFileSync(join(study, "paper/atex.toml"), "venue = \"x\"\n");
   expect((await ares(study, [])).code).toBe(2);
+});
+
+test("the state directory may not lie inside the study, directly or through a link", async () => {
+  const study = aresStudy();
+  const before = tree(study);
+  const direct = await ares(study, [], runner(), { env: { XDG_STATE_HOME: join(study, "state") } });
+  expect(direct.code).toBe(2);
+  expect(direct.err).toContain("state directory is inside the study");
+  const link = join(realpathSync(mkdtempSync(join(tmpdir(), "atex-ares-link-"))), "state");
+  symlinkSync(join(study, "paper"), link);
+  const aliased = await ares(study, [], runner(), { env: { XDG_STATE_HOME: link } });
+  expect(aliased.code).toBe(2);
+  expect(aliased.run.jobs).toEqual([]);
+  expect(tree(study)).toEqual(before);
+});
+
+test("a second build of the same study waits for the first (exit 75)", async () => {
+  const study = aresStudy();
+  const stateHome = realpathSync(mkdtempSync(join(tmpdir(), "atex-ares-state-")));
+  const state = join(stateHome, "atex", "ares", projectId(study));
+  mkdirSync(state, { recursive: true });
+  const release = lock(state)!;
+  try {
+    const r = await ares(study, [], runner(), { env: { XDG_STATE_HOME: stateHome } });
+    expect(r.code).toBe(75);
+    expect(r.err).toContain("another atex ares build of this study is running");
+  } finally { release(); }
+});
+
+test("no receipt without the PDF text check, for names ares refuses, or for PDFs over its 64 MiB cap; paths are quoted", async () => {
+  const missing = await ares(aresStudy(), ["--json"], runner({ bbox: null }));
+  expect(missing.code).toBe(1);
+  expect(missing.json.receipt).toBeNull();
+  expect(missing.json.findings).toContainEqual(expect.objectContaining({ code: "dropped-sentence", severity: "blocking", message: expect.stringContaining("could not check") }));
+
+  const named = await ares(aresStudy(), [], runner(), { out: "my paper.pdf" });
+  expect(named.code).toBe(2);
+  expect(named.run.jobs).toEqual([]);
+
+  const big = new Uint8Array((64 << 20) + 1);
+  big.set(enc.encode("%PDF-1.5"));
+  const large = await ares(aresStudy(), [], runner({ pdf: big }));
+  expect(large.code).toBe(1);
+  expect(large.err).toContain("no receipt was written");
+
+  const spaced = await ares(aresStudy(), ["--json"], runner(), { out: "out dir/paper.pdf" });
+  expect(spaced.code).toBe(0);
+  expect(spaced.json.next).toContain(`--file '${join(spaced.work, "out dir", "paper.pdf")}'`);
+});
+
+test("figure collection is bounded by count before any figure is read", async () => {
+  const many = ast();
+  many.blocks.push(...Array.from({ length: 1001 }, (_, i) => ({ t: "Para", c: [{ t: "Image", c: [["", [], []], [], [`figures/f${i}.png`, ""]] }] })) as never[]);
+  const r = await ares(aresStudy(), [], runner({ ast: many }));
+  expect(r.code).toBe(1);
+  expect(r.err).toContain("over the 1000 atex ares build copies");
 });
