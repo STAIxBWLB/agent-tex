@@ -155,7 +155,7 @@ export async function build(opts: BuildOptions, io: BuildIo): Promise<number> {
     cfg = loadConfig(opts);
     if (opts.job?.render?.frames) {
       if (!cfg.slides) return fail(io, 2, "--frames requires a Beamer project", "use --pages for other document classes");
-      if (cfg.variants[0]?.beamerNotes === "only") return fail(io, 2, "notes-only has no Beamer frame map", "use --pages or render the slides variant");
+      if (cfg.variants[0]?.beamerNotes === "only") return fail(io, 2, "notes-only has no Beamer frame map", "use --pages or list a non-notes-only variant first in atex.toml");
     }
     snap = scan(cfg);
   } catch (error) {

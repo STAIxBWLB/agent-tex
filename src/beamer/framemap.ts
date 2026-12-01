@@ -1,3 +1,4 @@
+/** Frame is an ordinal in this PDF, independent of Beamer’s printed counter. */
 export interface FrameRange { frame: number; first: number; last: number }
 
 const entry = /^\\headcommand\s*\{\s*\\beamer@framepages\s*\{([0-9]{1,15})\}\s*\{([0-9]{1,15})\}\s*\}\s*$/gm;

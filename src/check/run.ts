@@ -154,7 +154,7 @@ export function analyze(input: CheckInput): CheckReport {
         incomplete.push(nav);
         if (cfg.slides.maxFrames !== undefined) add({
           code: "frame-count", file: null, line: null, variant,
-          message: "could not verify maxFrames because the Beamer frame map is missing or invalid. Run atex env check and rebuild",
+          message: "could not verify maxFrames because the deck produced no usable Beamer navigation map. Let Beamer write its .nav file and rebuild, or remove maxFrames",
         });
       }
       const entry = `check/${n}.text.txt`;

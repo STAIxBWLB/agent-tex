@@ -74,7 +74,7 @@ denseChars = 600
 
 `atex check` maps PDF page findings to frame numbers, checks an optional `maxFrames` limit, and warns when a page exceeds `denseChars` non-whitespace characters. The default density threshold is 600. The page-box check detects text crossing an edge. Inspect the slide contact sheet as well, since PDF text extraction can drop entirely clipped text.
 
-`atex render --sheet` labels one final overlay per frame, up to 200 frames. `atex render --frames 7,12 --dpi 200` renders the selected frames with all their overlays, up to 20 PDF pages per call. Rendering uses the first configured variant, or the default slides PDF.
+`atex render --sheet` labels one final overlay per frame, up to 200 frames. `atex render --frames 7,12 --dpi 200` renders the selected frames with all their overlays, up to 20 PDF pages per call. Rendering uses the first configured variant, or the default slides PDF. Frame numbers in check findings and renders are one-based ordinals in that variant’s PDF order, including unnumbered frames. The printed Beamer counter can differ. Findings carry `frame` next to `page` when a map is available. Log diagnostics with an identifiable page carry those fields after a single mapped variant build. If a deck disables navigation, `--pages` and page contact sheets still work, and `--frames` reports a document error.
 
 ## Adopting an existing project
 
@@ -96,6 +96,8 @@ denseChars = 600
 | `outside-page-box` | words from `pdftotext -bbox` that cross the page box | warning |
 | `overfull-hbox` | log, boxes wider than `overfullPt` (default 5 pt) | warning |
 | `chktex` | chktex, a curated subset of its warnings | warning |
+| `frame-count` | Beamer navigation ranges and `[slides].maxFrames` | blocking when configured |
+| `dense-frame` | extracted characters per Beamer PDF page, including any note text | warning |
 
 `outside-page-box` sees text that an edge cuts: pdftotext drops glyphs lying wholly outside the page, so text placed entirely off the page does not show up there (an overfull box usually does).
 

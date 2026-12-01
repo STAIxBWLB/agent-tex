@@ -333,6 +333,20 @@ def run_checks(tar, built, cwd, main_tex, env, result, beamer=False):
             add_file(tar, f"aux/{name}.aux", aux, result)
 
 
+def wrote_nav(cwd, name):
+    """The recorder distinguishes this run's navigation from an older cached .nav."""
+    path = os.path.join(cwd, f"{name}.fls")
+    if not os.path.isfile(path):
+        return False
+    with open(path, "rb") as f:
+        entries = f.read(OUTPUT_MAX["fls"] + 1)
+    if len(entries) > OUTPUT_MAX["fls"]:
+        return False
+    relative = os.fsencode(f"{name}.nav")
+    return any(line in (b"OUTPUT " + relative, b"OUTPUT ./" + relative, b"OUTPUT " + os.fsencode(os.path.join(cwd, f"{name}.nav")))
+               for line in entries.splitlines())
+
+
 def frame_ranges(nav, page_count):
     """Read the same ordered framepages records the host validates."""
     if page_count is None or not os.path.isfile(nav):
@@ -489,7 +503,7 @@ def main():
     if job.get("beamer"):
         for (name, _, _), variant in zip(built, variants):
             path = os.path.join(cwd, f"{name}.nav")
-            if variant.get("beamerNotes") != "only" and os.path.isfile(path):
+            if variant.get("beamerNotes") != "only" and os.path.isfile(path) and wrote_nav(cwd, name):
                 navs[name] = path
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as tar:
         # The host takes every PDF or none: check every size before adding the first.

@@ -110,6 +110,7 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
       if (!parsed) return usage(`--pages takes N or N-M with at most ${RENDER_PAGES_MAX} pages: ${value}`);
       range = parsed; pagesExplicit = true; i++;
     } else if (arg === "--frames" && value !== undefined) {
+      if (frames) return usage("--frames may only be specified once");
       if (!/^[1-9][0-9]{0,4}(,[1-9][0-9]{0,4}){0,19}$/.test(value)) return usage("--frames takes up to 20 distinct frame numbers separated by commas");
       frames = value.split(",").map(Number);
       if (new Set(frames).size !== frames.length) return usage("--frames repeats a frame number");
@@ -136,14 +137,15 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
       if (count === null) return fail(tio, 3, "the container did not report the page count, so the render cannot be verified; nothing was written", "rerun atex render; if it repeats, run atex env check and report it with the image version");
       const map = readFrameMap(ctx.files, jobname, count);
       const notesOnly = ctx.cfg.variants[0]?.beamerNotes === "only";
-      if (ctx.cfg.slides && (frames || sheet) && !notesOnly && !map.length) {
-        return fail(tio, 3, "the Beamer frame map is unavailable", "rebuild with a compatible image, or use --pages without --sheet");
+      if (frames && !map.length) {
+        return fail(tio, 1, "the deck produced no usable Beamer navigation map", "use --pages, or let Beamer write its .nav file and rebuild");
       }
       if (sheet && map.length > 200) return fail(tio, 1, "the deck exceeds the 200-frame contact sheet cap", "split the deck or render selected frames without --sheet");
       let missing: string[];
       if (frames) {
         const selected = map.filter(frame => frames.includes(frame.frame));
-        if (selected.length !== frames.length) return fail(tio, 1, "one or more requested frames do not exist", "choose frames within the deck's frame count");
+        const unknown = frames.filter(frame => frame > map.length);
+        if (unknown.length) return fail(tio, 1, `requested frames ${unknown.join(", ")} do not exist in this ${map.length}-frame PDF`, "choose --frames within the PDF's frame count");
         if (selected.reduce((total, frame) => total + frame.last - frame.first + 1, 0) > RENDER_PAGES_MAX) {
           return fail(tio, 1, "the requested frames span more than 20 pages", "render fewer frames per command");
         }
@@ -166,7 +168,7 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
         if (error instanceof RestoreError) return fail(tio, 3, `could not write the page images, and ${error.message}`, `move the files in ${error.kept} back into ${error.dir}`);
         return fail(tio, 3, `could not write the page images (${(error as NodeJS.ErrnoException).code ?? String(error)})`, "check that the output directory is writable, or choose another --out");
       }
-      if (ctx.cfg.slides && !notesOnly) {
+      if (map.length && !notesOnly) {
         report.pages = report.pages.map(page => ({ ...page, frame: frameForPage(map, page.page) }));
         report.frameMap = map;
         if (report.sheet && map.length) report.sheetFrames = map.map(frame => frame.frame);
