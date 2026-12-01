@@ -2,7 +2,7 @@
 import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { DEFAULT_CHECK, isCheckCode, type CheckConfig } from "./check/codes.ts";
+import { DEFAULT_CHECK, isCheckCode, venueBlocking, type CheckConfig, type VenueConfig } from "./check/codes.ts";
 
 import { beamerVariant } from "./beamer/variants.ts";
 import { DEFAULT_DENSE_CHARS, type SlideChecks } from "./check/slides.ts";
@@ -30,6 +30,8 @@ export interface Config {
   defaultExecutor?: string;
   stateDir: string;
   check: CheckConfig;
+  /** Template id recorded by atex new, for atex guidelines. */
+  template: string | null;
 }
 
 export class ConfigError extends Error {
@@ -86,6 +88,35 @@ const str = (v: unknown) => typeof v === "string" && v.length > 0;
 const strs = (v: unknown) => Array.isArray(v) && v.every(str);
 const bool = (v: unknown) => typeof v === "boolean";
 const posInt = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v > 0;
+
+const HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+$/;
+const LOCKED = (v: unknown) => typeof v === "string" && v.length <= 512 && !v.startsWith("/") && !v.split("/").some(p => !p || p === "." || p === "..");
+
+/**
+ * The [venue] table of atex.toml or template.toml (issue #14). Unknown keys are refused. A template may not carry
+ * identity strings; lockedSha256 is written by atex new, never by a template.
+ */
+export function parseVenue(value: unknown, where: string, inTemplate = false): VenueConfig {
+  if (!isTable(value)) throw new ConfigError(`${where}: [venue] must be a table`, "see [venue] in the README");
+  const schema: Record<string, (v: unknown) => boolean> = {
+    anonymous: bool, allowHosts: v => Array.isArray(v) && v.length <= 64 && v.every(h => typeof h === "string" && HOST.test(h)),
+    pageSize: v => v === "letter" || v === "a4", layoutLock: bool, lockedFiles: v => Array.isArray(v) && v.length <= 64 && v.every(LOCKED),
+  };
+  if (!inTemplate) {
+    schema.identity = v => Array.isArray(v) && v.length <= 64 && v.every(s => typeof s === "string" && s.trim().length >= 2 && s.length <= 256);
+    schema.lockedSha256 = v => isTable(v) && Object.entries(v).every(([k, h]) => LOCKED(k) && typeof h === "string" && /^[0-9a-f]{64}$/.test(h));
+  }
+  check(value, `${where} [venue]`, schema, "[venue] takes anonymous, identity, allowHosts, pageSize (letter or a4), layoutLock and lockedFiles; a template may not set identity");
+  const lockedFiles = (value.lockedFiles as string[] | undefined) ?? [];
+  const lockedSha256 = (value.lockedSha256 as Record<string, string> | undefined) ?? {};
+  if (!inTemplate) for (const f of lockedFiles) if (!lockedSha256[f]) {
+    throw new ConfigError(`${where} [venue]: locked file ${f} has no recorded lockedSha256`, "run atex new with the template in an empty folder and copy lockedSha256 from its atex.toml, or remove the file from lockedFiles");
+  }
+  return {
+    anonymous: value.anonymous === true, identity: (value.identity as string[] | undefined) ?? [], allowHosts: ((value.allowHosts as string[] | undefined) ?? []).map(h => h.toLowerCase()),
+    ...(value.pageSize ? { pageSize: value.pageSize as "letter" | "a4" } : {}), layoutLock: value.layoutLock === true, lockedFiles, lockedSha256,
+  };
+}
 
 export function findRoot(cwd: string): string {
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
@@ -179,7 +210,9 @@ export function loadConfig(opts: LoadOptions): Config {
   check(data, "atex.toml", {
     main: str, engine: v => (ENGINES as readonly unknown[]).includes(v), out: str, date: v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v),
     shellEscape: v => v === "restricted" || v === "unrestricted", latexmkrc: bool, variants: v => Array.isArray(v) && v.every(isTable), snapshot: isTable, check: isTable, slides: isTable,
+    venue: isTable, template: v => typeof v === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(v),
   }, hint);
+  const venue = data.venue === undefined ? undefined : parseVenue(data.venue, "atex.toml");
 
   let main = opts.main ? relative(root, resolve(opts.cwd, opts.main)) : (data.main as string | undefined) ?? detectMain(root);
   main = main.split("\\").join("/");
@@ -217,7 +250,8 @@ export function loadConfig(opts: LoadOptions): Config {
     overfullPt: v => typeof v === "number" && v >= 0,
   }, "blocking lists check codes from the README; maxPages is a positive integer; bodyEndLabel is a \\label name");
   const checkConfig: CheckConfig = {
-    blocking: (checkTable.blocking as CheckConfig["blocking"] | undefined) ?? [...DEFAULT_CHECK.blocking],
+    blocking: (checkTable.blocking as CheckConfig["blocking"] | undefined) ?? [...DEFAULT_CHECK.blocking, ...(venue ? venueBlocking(venue) : [])],
+    ...(venue ? { venue } : {}),
     overfullPt: (checkTable.overfullPt as number | undefined) ?? DEFAULT_CHECK.overfullPt,
     ...(checkTable.maxPages !== undefined ? { maxPages: checkTable.maxPages as number } : {}),
     ...(checkTable.bodyEndLabel !== undefined ? { bodyEndLabel: checkTable.bodyEndLabel as string } : {}),
@@ -259,5 +293,6 @@ export function loadConfig(opts: LoadOptions): Config {
     ...userConfig(env),
     stateDir: join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "atex"),
     check: checkConfig,
+    template: (data.template as string | undefined) ?? null,
   };
 }

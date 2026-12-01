@@ -1,0 +1,9 @@
+main = "paper.tex"
+engine = "pdflatex"
+date = "2026-01-01"
+
+[venue]
+anonymous = true
+identity = ["Ada Example", "Example University"]
+allowHosts = ["anonymous.4open.science"]
+pageSize = "letter"

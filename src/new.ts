@@ -1,8 +1,8 @@
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { ConfigError } from "./config.ts";
-import { renderError, renderFields, type OutputStream } from "./output.ts";
-import { addTemplate, findTemplate, listTemplates, removeTemplate, safePath } from "./templates.ts";
+import { ConfigError, findRoot, readBounded } from "./config.ts";
+import { renderError, renderFields, renderGuidelines, type OutputStream } from "./output.ts";
+import { addTemplate, findTemplate, listTemplates, lockedHashes, removeTemplate, safePath } from "./templates.ts";
 
 interface TemplateIo {
   cwd: string;
@@ -51,8 +51,10 @@ function createProject(target: string, bundle: ReturnType<typeof findTemplate>, 
   }
 
   const main = template.files.find(name => !name.includes("/") && name.endsWith(".tex"))!;
-  const config = [`main = ${JSON.stringify(main)}`, `engine = "${template.engine}"`, `date = "${values.date}"`];
+  const config = [`main = ${JSON.stringify(main)}`, `engine = "${template.engine}"`, `date = "${values.date}"`, `template = "${template.id}"`];
   if (template.checks?.maxPages) config.push("", "[check]", `maxPages = ${template.checks.maxPages}`);
+  // The project owns its [venue] table from here on (issue #14); identity strings are the author's to add.
+  if (template.venue) config.push(...venueToml(template.venue, lockedHashes(bundle)));
   if (!existing) {
     if (!statSync(dirname(target), { throwIfNoEntry: false })?.isDirectory()) {
       throw new ConfigError("target parent directory does not exist", "create the parent directory or choose an existing parent");
@@ -79,6 +81,19 @@ function createProject(target: string, bundle: ReturnType<typeof findTemplate>, 
       }
     }
   } finally { rmSync(stage, { recursive: true, force: true }); }
+}
+
+function venueToml(venue: NonNullable<ReturnType<typeof findTemplate>["template"]["venue"]>, hashes: Record<string, string>): string[] {
+  const list = (xs: string[]) => `[${xs.map(x => JSON.stringify(x)).join(", ")}]`;
+  const out = ["", "[venue]", `anonymous = ${venue.anonymous}`];
+  if (venue.anonymous) out.push("identity = []  # add author names, affiliations and mail domains; atex never prints them");
+  if (venue.allowHosts.length) out.push(`allowHosts = ${list(venue.allowHosts)}`);
+  if (venue.pageSize) out.push(`pageSize = "${venue.pageSize}"`);
+  out.push(`layoutLock = ${venue.layoutLock}`);
+  if (venue.lockedFiles.length) {
+    out.push(`lockedFiles = ${list(venue.lockedFiles)}`, `lockedSha256 = { ${Object.entries(hashes).map(([k, v]) => `${JSON.stringify(k)} = "${v}"`).join(", ")} }`);
+  }
+  return out;
 }
 
 export async function newCommand(args: string[], json: boolean, io: TemplateIo, usage: (message: string) => number): Promise<number> {
@@ -110,7 +125,9 @@ export async function newCommand(args: string[], json: boolean, io: TemplateIo, 
 }
 
 export async function templateCommand(args: string[], json: boolean, io: TemplateIo, usage: (message: string) => number): Promise<number> {
-  const [action, operand, ...extra] = args;
+  const [action, operand, ...rest] = args;
+  const guidelines = action === "show" && rest[0] === "--guidelines";
+  const extra = guidelines ? rest.slice(1) : rest;
   if (extra.length || (action === "list" ? operand !== undefined : !operand || operand.startsWith("-")) ||
       !["list", "show", "add", "remove"].includes(action ?? "")) {
     return usage("expected list, show ID, add DIR_OR_URL, or remove ID");
@@ -126,6 +143,7 @@ export async function templateCommand(args: string[], json: boolean, io: Templat
       removeTemplate(operand!, env);
       return report(io, command, json, { v: 1, removed: operand }, [["removed", operand!]]);
     }
+    if (guidelines) return printGuidelines(io, command, json, findTemplate(operand!, env));
     const template = action === "show" ? findTemplate(operand!, env).template :
       await addTemplate(/^[a-z][a-z\d+.-]*:\/\//i.test(operand!) ? operand! : resolve(io.cwd, operand!), env);
     return report(io, command, json, { v: 1, template }, [
@@ -133,4 +151,30 @@ export async function templateCommand(args: string[], json: boolean, io: Templat
       ["files", template.files.join(", ")], ...(template.checks?.maxPages ? [["max pages", String(template.checks.maxPages)] as [string, string]] : []),
     ]);
   } catch (error) { return refused(io, command, json, error); }
+}
+
+function printGuidelines(io: TemplateIo, command: string, json: boolean, bundle: ReturnType<typeof findTemplate>): number {
+  if (!bundle.guidelines) throw new ConfigError(`template ${bundle.template.id} has no guidelines file`, `atex template show ${bundle.template.id}`);
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bundle.guidelines);
+  // Byte for byte: the human form is the file itself, with no framing.
+  io.out(json ? `${JSON.stringify({ v: 1, template: bundle.template.id, file: bundle.template.guidelines, guidelines: text })}\n` : renderGuidelines(text));
+  return 0;
+}
+
+/** atex guidelines [DIR]: the guidelines of the template recorded in the project's atex.toml (issue #14). */
+export async function guidelinesCommand(args: string[], json: boolean, io: TemplateIo, usage: (message: string) => number): Promise<number> {
+  if (args.length > 1 || args[0]?.startsWith("-")) return usage("expected at most one project directory");
+  try {
+    const dir = resolve(io.cwd, args[0] ?? ".");
+    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new ConfigError(`not a directory: ${args[0] ?? "."}`, "pass a project directory");
+    // Only the template key is needed, so a project whose main file cannot be resolved still gets its guidelines.
+    const file = join(findRoot(dir), "atex.toml");
+    let id: unknown;
+    if (existsSync(file)) {
+      try { id = (Bun.TOML.parse(readBounded(file, 64 << 10, "atex.toml")) as Record<string, unknown>).template; }
+      catch (error) { if (error instanceof ConfigError) throw error; throw new ConfigError("atex.toml is not valid TOML", "fix the syntax of atex.toml"); }
+    }
+    if (typeof id !== "string" || !id) throw new ConfigError("atex.toml records no template", "set template = \"<id>\" in atex.toml, or use atex template show ID --guidelines");
+    return printGuidelines(io, "guidelines", json, findTemplate(id, io.env ?? process.env));
+  } catch (error) { return refused(io, "guidelines", json, error); }
 }

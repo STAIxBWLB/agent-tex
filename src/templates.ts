@@ -1,7 +1,9 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { ConfigError, ENGINES, type Engine } from "./config.ts";
+import { createHash } from "node:crypto";
+import type { VenueConfig } from "./check/codes.ts";
+import { ConfigError, ENGINES, parseVenue, type Engine } from "./config.ts";
 import { secret } from "./snapshot.ts";
 
 const BUILT_INS = resolve(import.meta.dir, "../templates");
@@ -10,6 +12,7 @@ const MANIFEST = "template.toml";
 const MAX_FILES = 256;
 const MAX_BYTES = 32 << 20;
 const MAX_MANIFEST = 64 << 10;
+const MAX_GUIDELINES = 64 << 10;
 type TemplateFetch = (url: URL, options: RequestInit) => Promise<Response>;
 const hint = "check template.toml and the template paths";
 const invalid = (message: string) => new ConfigError(message, hint);
@@ -21,6 +24,9 @@ export interface Template {
   description: string;
   files: string[];
   checks?: { maxPages?: number };
+  /** A guidelines file for the writer (issue #14): stored and printed, never interpreted, never copied into a project. */
+  guidelines?: string;
+  venue?: Omit<VenueConfig, "identity" | "lockedSha256">;
 }
 
 function userRoot(env: NodeJS.ProcessEnv): string {
@@ -59,11 +65,11 @@ function readFile(path: string, cap: number): Buffer {
 }
 
 function parseManifest(bytes: Uint8Array): Template {
-  let data: Partial<Template>;
+  let data: Partial<Template> & { venue?: unknown };
   try { data = Bun.TOML.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as Partial<Template>; }
   catch { throw invalid("template.toml is not valid UTF-8 TOML"); }
   for (const key of Object.keys(data)) {
-    if (!["id", "kind", "engine", "description", "files", "checks"].includes(key)) throw invalid(`unknown template key: ${key}`);
+    if (!["id", "kind", "engine", "description", "files", "checks", "guidelines", "venue"].includes(key)) throw invalid(`unknown template key: ${key}`);
   }
   if (typeof data.id !== "string" || !ID.test(data.id)) throw invalid("template id must use lowercase ASCII letters, digits and hyphens");
   if (data.kind !== "paper" && data.kind !== "slides") throw invalid("template kind must be paper or slides");
@@ -96,10 +102,33 @@ function parseManifest(bytes: Uint8Array): Template {
       throw invalid("template checks may contain a positive maxPages");
     }
   }
+  if (data.guidelines !== undefined) {
+    const g = data.guidelines;
+    if (typeof g !== "string" || g.includes("/") || !/^[\p{L}\p{N}_.-]+\.(md|txt)$/u.test(g) || g.startsWith(".") || entries.has(g.toLowerCase()) ||
+        ["atex.toml", MANIFEST].includes(g.toLowerCase())) {
+      throw invalid("template guidelines must name a top-level .md or .txt file that is not in files");
+    }
+  }
+  if (data.venue !== undefined) {
+    const { identity: _i, lockedSha256: _h, ...venue } = parseVenue(data.venue, "template.toml", true);
+    for (const f of venue.lockedFiles) if (!data.files.includes(f) || f.endsWith("/")) throw invalid(`template locked file is not in files: ${f}`);
+    data.venue = venue;
+  }
   return data as Template;
 }
 
-interface TemplateBundle { template: Template; manifest: Uint8Array; files: Map<string, Uint8Array> }
+/** SHA-256 of each locked file as the template ships it, for atex new to record. */
+export function lockedHashes(bundle: TemplateBundle): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const f of bundle.template.venue?.lockedFiles ?? []) {
+    const bytes = bundle.files.get(f);
+    if (!bytes) throw invalid(`template locked file is not in files: ${f}`);
+    out[f] = createHash("sha256").update(bytes).digest("hex");
+  }
+  return out;
+}
+
+export interface TemplateBundle { template: Template; manifest: Uint8Array; files: Map<string, Uint8Array>; guidelines?: Uint8Array }
 
 export function loadTemplate(root: string): TemplateBundle {
   const manifest = readFile(safePath(root, MANIFEST), MAX_MANIFEST);
@@ -114,7 +143,19 @@ export function loadTemplate(root: string): TemplateBundle {
     files.set(name, data);
     remaining -= data.length;
   }
+  if (template.guidelines) {
+    const path = safePath(root, template.guidelines);
+    if (!stat(path)) throw invalid(`template guidelines file is missing: ${template.guidelines}`);
+    const guidelines = readFile(path, MAX_GUIDELINES);
+    utf8(guidelines);
+    return { template, manifest, files, guidelines };
+  }
   return { template, manifest, files };
+}
+
+function utf8(bytes: Uint8Array): void {
+  try { new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+  catch { throw invalid("template guidelines file is not valid UTF-8"); }
 }
 
 function builtInIds(): string[] {
@@ -175,6 +216,11 @@ async function downloadTemplate(source: string, fetcher: TemplateFetch): Promise
     files.set(name, data);
     remaining -= data.length;
   }
+  if (template.guidelines) {
+    const guidelines = await download(new URL(encodeURIComponent(template.guidelines), url), Math.min(MAX_GUIDELINES, remaining), fetcher, signal);
+    utf8(guidelines);
+    return { template, manifest, files, guidelines };
+  }
   return { template, manifest, files };
 }
 
@@ -195,6 +241,7 @@ export async function addTemplate(source: string, env: NodeJS.ProcessEnv, fetche
       const bytes = bundle.files.get(name);
       if (bytes) writeFileSync(path, bytes, { flag: "wx" });
     }
+    if (bundle.guidelines && template.guidelines) writeFileSync(join(stage, template.guidelines), bundle.guidelines, { flag: "wx" });
     renameSync(stage, dest);
   } finally { rmSync(stage, { recursive: true, force: true }); }
   return template;

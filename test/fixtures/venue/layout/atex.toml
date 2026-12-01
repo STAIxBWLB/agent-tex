@@ -1,0 +1,8 @@
+main = "paper.tex"
+engine = "pdflatex"
+date = "2026-01-01"
+
+[venue]
+layoutLock = true
+lockedFiles = ["venue.sty", "venue-layout.tex"]
+lockedSha256 = { "venue.sty" = "55faab0c8aa2fbd9cf308443669ebe2852f21aa01cb78269556e393413136e61", "venue-layout.tex" = "596bac3479f19c2f21f195c4e80c68f90abef170adfd91e8a249eb10013916d2" }

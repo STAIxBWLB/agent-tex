@@ -3,3 +3,4 @@ kind = "slides"
 engine = "pdflatex"
 description = "Korean Beamer presentation with kotex"
 files = ["slides.tex", "sections/overview.tex", "sections/results.tex"]
+guidelines = "guidelines.md"
