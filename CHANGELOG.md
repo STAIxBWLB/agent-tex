@@ -2,12 +2,15 @@
 
 ## Unreleased
 
-- Add Beamer build variants, frame-aware checks, labelled contact sheets and selected-frame rendering (#7).
-- Add `atex new` with eight paper and Beamer starters, and `atex template` to manage local and HTTPS-supplied kits (#6).
-- `atex ares build` (#10): typeset an ares study's built manuscript (pandoc in the container, `article` or `acmart`), refuse stale inputs by the ares ledger hashes, check that every Markdown sentence reaches the PDF (`dropped-sentence`), and write a renderReceipt v1 for `ares paper render record`. Needs an environment image with the pandoc job.
+## [0.3.0] - 2026-12-01
+
+- `atex new` and `atex template` (#6): eight paper and Beamer starters, and local or HTTPS-supplied template kits.
+- Beamer (#7): build variants (slides, handout, notes), frame-aware check findings, labelled contact sheets and `atex render --frames`.
+- `atex ares build` (#10): typeset an ares study's built manuscript (pandoc in the container, `article` or `acmart`), refuse stale inputs by the ares ledger hashes, check that every Markdown sentence reaches the PDF (`dropped-sentence`), and write a renderReceipt v1 for `ares paper render record`.
 - `atex adopt` and `atex clean` (#8): read-only project inspection with a proposed `atex.toml` (`--apply` writes only that file), unused-file report from the last build, and fingerprint-confirmed removal of intermediates.
 - Venue rules (#14): template guidelines files (`atex template show ID --guidelines`, `atex guidelines`), a `[venue]` table copied by `atex new`, and eight check codes for anonymity, page size and layout integrity.
-- Environment image `2026.5`, pinned in `src/image.ts`: `atex-run` with the Beamer variant and frame-map job fields (#7) and the pandoc job (#10) that `atex ares build` needs.
+- Environment image `2026.5`, pinned in `src/image.ts`: `atex-run` with the Beamer variant and frame-map job fields (#7) and the pandoc job (#10) that `atex ares build` needs. Older images refuse these jobs.
+- `@staix/cli-output` pinned to 0.1.5.
 
 ## [0.2.0] - 2026-12-01
 
