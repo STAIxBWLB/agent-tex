@@ -1,0 +1,20 @@
+\documentclass[11pt]{article}
+\usepackage{graphicx}
+\usepackage{natbib}
+\usepackage{kotex}
+\usepackage{styles/localmacros}
+\graphicspath{{figures/}}
+\begin{document}
+\title{A Synthetic Multi-File Article}
+\author{Atex Fixture}
+\maketitle
+\input{sections/intro}
+\include{sections/method}
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.3\textwidth]{plot}
+  \caption{A small synthetic figure.}
+\end{figure}
+\bibliographystyle{styles/localstyle}
+\bibliography{refs}
+\end{document}

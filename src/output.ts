@@ -1,6 +1,8 @@
 import { Report, asciiMarkers, errorSpans, paint, resolveColor, streamEnv, streamWidth } from "@staix/cli-output";
 import type { EnvReport } from "./env.ts";
+import type { AdoptReport } from "./adopt/command.ts";
 import type { CheckReport } from "./check/run.ts";
+import type { CleanReport } from "./clean.ts";
 import type { CompareReport } from "./compare.ts";
 import type { LogReport } from "./log/parse.ts";
 import type { RenderReport } from "./render.ts";
@@ -111,6 +113,54 @@ export function renderCompare(value: CompareReport, stream: OutputStream = {}): 
   return render(report, stream);
 }
 
+export function renderAdopt(value: AdoptReport, stream: OutputStream = {}): string {
+  const scan = value.scan;
+  const report = reportFor(stream).header("atex", `adopt ${value.dir}`);
+  const status = { preview: "preview: nothing was written", applied: "wrote atex.toml (no other file changed)", kept: "atex.toml already exists and was kept" }[value.status];
+  report.bullet(value.status === "kept" ? "warn" : "ok", status);
+  report.kv([
+    ["main", scan.main ?? `none found${scan.mainCandidates.length ? ` (candidates: ${scan.mainCandidates.join(", ")})` : ""}`],
+    ["engine", `${scan.engine} (${scan.engineEvidence.join(", ")})`],
+    ["bibliography", scan.bibliography.package || scan.bibliography.tool ? `${scan.bibliography.package ?? "plain"} with ${scan.bibliography.tool ?? "none"}${scan.bibliography.styles.length ? `, style ${scan.bibliography.styles.join(", ")}` : ""}` : "none"],
+    ["local styles", scan.localStyles.join(", ")],
+    ["from TeX Live", scan.external.map(e => e.name).join(", ")],
+    ["intermediates", scan.intermediates.length ? `${scan.intermediates.length} files` : ""],
+    ["PDFs", scan.pdfs.join(", ")],
+  ], 2, { omitEmpty: true });
+  if (scan.missing.length) {
+    report.section("Missing");
+    for (const r of scan.references.filter(x => x.status === "missing")) report.bullet("fail", `${r.target} (\\${r.kind} in ${r.from}:${r.line})`);
+  }
+  if (scan.unresolved.length) {
+    report.section("Unresolved (built by macros)");
+    for (const r of scan.unresolved) report.bullet("unknown", `${r.target} (\\${r.kind} in ${r.from}:${r.line})`);
+  }
+  if (scan.latexmkrc.length || scan.makefiles.length) {
+    report.section("Build files (read, not run)");
+    for (const r of scan.latexmkrc) report.bullet("warn", `${r.path}: ${r.settings.map(s => `$${s.name} = ${s.value}`).join("; ") || "no settings found"}`);
+    for (const m of scan.makefiles) report.bullet("warn", `${m.path}: ${m.commands.join("; ") || "no TeX commands found"}`);
+  }
+  for (const l of scan.links) if (!l.inside) report.bullet("warn", `${l.path} links outside the folder (${l.target}); the build refuses it`);
+  if (value.unused?.length) { report.section("Not read by the last build"); for (const f of value.unused) report.bullet("absent", f); }
+  if (value.proposal && value.status !== "kept") report.section("atex.toml").note(value.proposal.toml.trimEnd(), "value");
+  for (const n of value.next) report.next(n);
+  return render(report, stream);
+}
+
+export function renderClean(value: CleanReport, confirm: string | null, stream: OutputStream = {}): string {
+  const report = reportFor(stream).header("atex", "clean");
+  if (value.status === "preview") {
+    report.bullet(value.entries.length ? "warn" : "ok", value.entries.length ? `${value.entries.length} intermediate files, ${value.bytes} bytes (PDFs are never removed)` : "no intermediate files");
+    for (const e of value.entries) report.bullet("pending", e.path, true);
+    if (value.entries.length) report.kv([["fingerprint", value.fingerprint]]);
+    if (confirm && value.entries.length) report.next(confirm);
+  } else {
+    report.bullet(value.failed.length ? "fail" : "ok", `deleted ${value.deleted.length} files`);
+    for (const f of value.failed) report.bullet("fail", `${f.path}: ${f.error}`, true);
+  }
+  return render(report, stream);
+}
+
 const COMMANDS = {
   new: {
     usage: "atex new paper|slides DIR [--template ID] [--title TITLE] [--author AUTHOR] [--force] [--json]",
@@ -147,6 +197,18 @@ const COMMANDS = {
     summary: "Compare page counts and per-page text of two PDFs",
     flags: [["--threshold X", "Exit 1 when a page's similarity is below X (0 to 1) or page counts differ"], ["--executor NAME", "Select a build executor"], ["--json", "Emit the per-page similarity"]],
     example: "atex compare old.pdf paper.pdf --threshold 0.98",
+  },
+  adopt: {
+    usage: "atex adopt [DIR] [--apply] [--json]",
+    summary: "Survey an existing LaTeX folder and propose atex.toml (--apply writes only atex.toml)",
+    flags: [["--apply", "Write the proposed atex.toml; an existing one is kept"], ["--json", "Emit the scan, the proposal and next steps"]],
+    example: "atex adopt ~/papers/old-paper",
+  },
+  clean: {
+    usage: "atex clean [DIR] [--confirm FINGERPRINT] [--json]",
+    summary: "List LaTeX intermediates; delete them only with the printed fingerprint",
+    flags: [["--confirm FINGERPRINT", "Delete the listed files if the fingerprint still matches"], ["--json", "Emit the list and the fingerprint"]],
+    example: "atex clean . --confirm 0123456789abcdef",
   },
   log: {
     usage: "atex log [--json]",

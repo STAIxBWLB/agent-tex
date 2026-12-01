@@ -1,0 +1,4 @@
+# Synthetic latexmkrc: atex adopt reads it and must never run it.
+$pdf_mode = 1;
+$bibtex_use = 2;
+system("touch ATEX_LATEXMKRC_RAN");
