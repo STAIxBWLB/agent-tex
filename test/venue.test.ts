@@ -95,6 +95,17 @@ test("identifying-link: account paths on hosting sites, not site pages or allowe
   expect(pdfVenueFindings({ ...venue, allowHosts: ["github.com", "huggingface.co"] }, bboxPages(bbox([{ lines }])), "").filter(f => f.code === "identifying-link")).toEqual([]);
 });
 
+test("owner rulings: *.github.io and raw.githubusercontent.com are identifying, zenodo records are not, compactitem is not a listed package", () => {
+  const venue = { anonymous: true, identity: ["zz"], allowHosts: [], layoutLock: false, lockedFiles: [], lockedSha256: {} };
+  const links = (line: string) => pdfVenueFindings(venue, bboxPages(bbox([{ lines: [line] }])), "").filter(f => f.code === "identifying-link").map(f => f.message.split(" link")[0]);
+  expect(links("see https://someone.github.io")).toEqual(["a github.io"]);
+  expect(links("see someone.github.io/project/")).toEqual(["a github.io"]);
+  expect(links("raw https://raw.githubusercontent.com/someone/repo/main/x.py")).toEqual(["a raw.githubusercontent.com"]);
+  expect(links("data https://zenodo.org/records/1234567 and https://zenodo.org/record/7")).toEqual([]);
+  expect(layoutOverrides("a.tex", "\\usepackage{compactitem}\n")).toEqual([]);
+  expect(layoutOverrides("a.tex", "\\usepackage{paralist}\n")).toHaveLength(1);
+});
+
 test("acknowledgment headings in their spellings and numbered forms; a sentence mentioning them is not a heading", () => {
   const venue = { anonymous: true, identity: ["zz"], allowHosts: [], layoutLock: false, lockedFiles: [], lockedSha256: {} };
   const pages = bboxPages(bbox([{ lines: ["ACKNOWLEDGMENTS", "5 Acknowledgements", "Acknowledgment.", "Our acknowledgments go to the reviewers."] }]));

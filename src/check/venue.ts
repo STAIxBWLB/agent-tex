@@ -65,7 +65,9 @@ export function pdfinfoFields(text: string): Map<string, string> {
 const SIZES = { letter: [612, 792], a4: [595.28, 841.89] } as const;
 
 // Code and model hosting sites whose first path segment names a user or organisation (owner judgment, issue #14 T2).
-export const IDENTIFYING_HOSTS = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org", "huggingface.co", "gitee.com", "sourceforge.net", "kaggle.com"];
+export const IDENTIFYING_HOSTS = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org", "huggingface.co", "gitee.com", "sourceforge.net", "kaggle.com", "osf.io", "zenodo.org", "raw.githubusercontent.com"];
+// Hosts whose subdomain is the account (user.github.io), flagged with or without a path.
+export const ACCOUNT_SUBDOMAIN_HOSTS = ["github.io"];
 // Path segments that name a site page rather than an account.
 const SITE_PAGES = new Set(["about", "features", "pricing", "docs", "login", "join", "explore", "topics", "marketplace", "search", "blog", "models", "datasets", "spaces", "projects", "p", "u", "code", "competitions"]);
 
@@ -92,12 +94,15 @@ export function pdfVenueFindings(venue: VenueConfig, pages: PdfPage[], pdfinfo: 
       }
       const seen = new Set<string>();
       for (const line of p.lines) {
-        for (const m of line.matchAll(/(?:https?:\/\/)?(?:www\.)?([a-z0-9.-]+\.[a-z]{2,})(\/[^\s)\]}>"',;]*)/gi)) {
-          const host = m[1]!.toLowerCase();
-          const site = IDENTIFYING_HOSTS.find(h => host === h || host.endsWith(`.${h}`));
-          if (!site || venue.allowHosts.some(h => host === h || host.endsWith(`.${h}`))) continue;
-          const segments = m[2]!.split("/").filter(Boolean);
-          const owner = segments.find(s => !SITE_PAGES.has(s.toLowerCase()));
+        for (const m of line.matchAll(/(?:https?:\/\/)?(?:www\.)?([a-z0-9.-]+\.[a-z]{2,})(\/[^\s)\]}>"',;]*)?/gi)) {
+          const host = m[1]!.toLowerCase().replace(/\.$/, "");
+          if (venue.allowHosts.some(h => host === h || host.endsWith(`.${h}`))) continue;
+          const sub = ACCOUNT_SUBDOMAIN_HOSTS.find(h => host.endsWith(`.${h}`) && host.split(".").length === h.split(".").length + 1);
+          const site = sub ?? IDENTIFYING_HOSTS.find(h => host === h || host.endsWith(`.${h}`));
+          if (!site) continue;
+          const segments = (m[2] ?? "").split("/").filter(Boolean);
+          // A record path (zenodo.org/records/<id>) names a deposit, not an account.
+          const owner = sub ? host.split(".")[0] : /^records?$/i.test(segments[0] ?? "") ? undefined : segments.find(s => !SITE_PAGES.has(s.toLowerCase()));
           if (!owner) continue;
           const key = `${site}/${owner}`;
           if (seen.has(key)) continue;
