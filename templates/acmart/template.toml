@@ -3,3 +3,9 @@ kind = "paper"
 engine = "pdflatex"
 description = "ACM conference paper"
 files = ["paper.tex", "sections/introduction.tex", "sections/method.tex", "sections/results.tex", "sections/conclusion.tex", "refs.bib", "figures/"]
+guidelines = "guidelines.md"
+
+[venue]
+anonymous = false
+pageSize = "letter"
+layoutLock = true

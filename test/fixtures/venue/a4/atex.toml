@@ -1,0 +1,6 @@
+main = "paper.tex"
+engine = "pdflatex"
+date = "2026-01-01"
+
+[venue]
+pageSize = "letter"

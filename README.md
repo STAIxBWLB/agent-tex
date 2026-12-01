@@ -18,7 +18,8 @@ atex env check
 
 ```sh
 atex new paper|slides DIR [--template ID] [--title TITLE] [--author AUTHOR] [--force]
-atex template list | show ID | add DIR_OR_URL | remove ID
+atex template list | show ID [--guidelines] | add DIR_OR_URL | remove ID
+atex guidelines [DIR]     # the guidelines of the template recorded in atex.toml
 atex build [MAIN] [--out PATH] [--fresh] [--json]
 atex check [MAIN] [--executor NAME] [--json]  # build, then the checks below; exit 1 on a blocking finding
 atex render [MAIN] [--pages N-M] [--dpi N] [--sheet] [--out DIR] [--executor NAME] [--json]
@@ -41,9 +42,39 @@ Human output uses the shared CLI output standard. Use `atex help <command>` (for
 
 `atex new paper draft --template article --title "Research draft"` creates a project. Paper templates are `article`, `ieeetran`, `acmart`, `lncs` and `korean-article`. Slide templates are `beamer`, `moloch` and `korean-beamer`. The defaults are `article` and `beamer`. Korean templates default to pdfLaTeX and also support XeLaTeX by setting `engine = "xelatex"` in the generated config. The IEEEtran starter sets a six-page check that can be adjusted for the venue.
 
-`atex template add` accepts a directory or an HTTPS URL to its `template.toml`. URL imports fetch only the declared files relative to that manifest, with no redirects and a 32 MiB total limit. The manifest declares `id`, `kind`, `engine`, `description`, `files` and optional `[checks]` with `maxPages`. List one top-level `.tex` main, use relative paths, and end directory entries with `/`. UTF-8 TeX, BibTeX and text sources can use `{{title}}`, `{{author}}` and `{{date}}`. Template sources are copied as data.
+`atex template add` accepts a directory or an HTTPS URL to its `template.toml`. URL imports fetch only the declared files relative to that manifest, with no redirects and a 32 MiB total limit. The manifest declares `id`, `kind`, `engine`, `description`, `files`, optional `[checks]` with `maxPages`, optional `guidelines` and an optional `[venue]` table (see Venue rules). List one top-level `.tex` main, use relative paths, and end directory entries with `/`. UTF-8 TeX, BibTeX and text sources can use `{{title}}`, `{{author}}` and `{{date}}`. Template sources are copied as data.
 
 User templates live under `$XDG_CONFIG_HOME/atex/templates` (default `~/.config/atex/templates`). `atex template remove ID` removes a user template. Create the target's parent first. Existing targets must be empty unless you pass `--force`, which replaces the generated paths and preserves unrelated files.
+
+## Venue rules
+
+A template may carry a guidelines file (`guidelines = "guidelines.md"` in `template.toml`, UTF-8, at most 64 KiB, not listed in `files`). `atex template show ID --guidelines` and `atex guidelines [DIR]` print it byte for byte; the second uses the `template` id that `atex new` records in `atex.toml`. atex stores and prints the file and never interprets it, and it is not copied into the project. Every built-in template ships one.
+
+The checkable rules live in `[venue]`. A template declares it, `atex new` copies it into `atex.toml`, and the project owns it from then on. Unknown keys are refused (exit 2).
+
+```toml
+[venue]
+anonymous = true
+identity = ["<author name>", "<affiliation>", "<mail domain>"]  # project only, never in a template, never printed
+allowHosts = ["anonymous.4open.science"]
+pageSize = "letter"           # letter | a4
+layoutLock = true
+lockedFiles = ["venue.sty"]
+lockedSha256 = { "venue.sty" = "<hex>" }  # written by atex new from the template's copy
+```
+
+| Code | Source | Default |
+|---|---|---|
+| `identity-string` | each `identity` entry, case-insensitive, in the PDF text and information dictionary; the finding names the entry index and the page or field, never the string | blocking when `anonymous` |
+| `identity-unset` | `anonymous = true` with an empty `identity` | warning |
+| `pdf-author-metadata` | a non-empty Author field in `pdfinfo` | blocking when `anonymous` |
+| `acknowledgments-present` | an acknowledgment(s) or acknowledgement(s) heading line in the PDF | warning when `anonymous` |
+| `identifying-link` | a link to a code, data or model hosting site whose path names an account, unless its host is in `allowHosts` | warning when `anonymous` |
+| `page-size` | any page whose size differs from `pageSize` | blocking when set |
+| `layout-override` | project `.tex` files without comments: negative `\vspace`, `\vskip`, `\hspace`, `\hskip`; `\geometry`; assignments to the text block, margin, column and float spacing lengths; `\linespread`, `\baselinestretch`, `\setstretch`; space-saving packages | warning, blocking with `layoutLock` |
+| `locked-file-modified` | SHA-256 of each `lockedFiles` entry against the recorded hash | blocking with `layoutLock` |
+
+Source findings carry file and line, PDF findings the page. Locked files are not scanned for `layout-override`. A layout change hidden behind a newly defined macro is not detected. These defaults apply when `[check] blocking` is not set; when it is, it lists every blocking code.
 
 ## Building
 

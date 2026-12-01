@@ -3,6 +3,7 @@
 All files listed below, including this inventory, are distributed under the repository [MIT license](../LICENSE). Third-party document classes, styles, and fonts are supplied by the environment image.
 
 - `LICENSES.md`
+- `acmart/guidelines.md`
 - `acmart/paper.tex`
 - `acmart/refs.bib`
 - `acmart/sections/conclusion.tex`
@@ -10,6 +11,7 @@ All files listed below, including this inventory, are distributed under the repo
 - `acmart/sections/method.tex`
 - `acmart/sections/results.tex`
 - `acmart/template.toml`
+- `article/guidelines.md`
 - `article/paper.tex`
 - `article/refs.bib`
 - `article/sections/conclusion.tex`
@@ -17,10 +19,12 @@ All files listed below, including this inventory, are distributed under the repo
 - `article/sections/method.tex`
 - `article/sections/results.tex`
 - `article/template.toml`
+- `beamer/guidelines.md`
 - `beamer/sections/overview.tex`
 - `beamer/sections/results.tex`
 - `beamer/slides.tex`
 - `beamer/template.toml`
+- `ieeetran/guidelines.md`
 - `ieeetran/paper.tex`
 - `ieeetran/refs.bib`
 - `ieeetran/sections/conclusion.tex`
@@ -28,6 +32,7 @@ All files listed below, including this inventory, are distributed under the repo
 - `ieeetran/sections/method.tex`
 - `ieeetran/sections/results.tex`
 - `ieeetran/template.toml`
+- `korean-article/guidelines.md`
 - `korean-article/paper.tex`
 - `korean-article/refs.bib`
 - `korean-article/sections/conclusion.tex`
@@ -35,10 +40,12 @@ All files listed below, including this inventory, are distributed under the repo
 - `korean-article/sections/method.tex`
 - `korean-article/sections/results.tex`
 - `korean-article/template.toml`
+- `korean-beamer/guidelines.md`
 - `korean-beamer/sections/overview.tex`
 - `korean-beamer/sections/results.tex`
 - `korean-beamer/slides.tex`
 - `korean-beamer/template.toml`
+- `lncs/guidelines.md`
 - `lncs/paper.tex`
 - `lncs/refs.bib`
 - `lncs/sections/conclusion.tex`
@@ -46,6 +53,7 @@ All files listed below, including this inventory, are distributed under the repo
 - `lncs/sections/method.tex`
 - `lncs/sections/results.tex`
 - `lncs/template.toml`
+- `moloch/guidelines.md`
 - `moloch/sections/overview.tex`
 - `moloch/sections/results.tex`
 - `moloch/slides.tex`

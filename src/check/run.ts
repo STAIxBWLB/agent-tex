@@ -1,5 +1,5 @@
 // atex check (issue #5): a build with the check step, then host-side findings from the log, the raw PDF tool outputs and the sources.
-import { existsSync, realpathSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys, stripComments } from "../bib.ts";
 import { build, type AfterBuild, type BuildIo } from "../build.ts";
@@ -8,6 +8,7 @@ import { parseLog, type Diagnostic } from "../log/parse.ts";
 import { renderCheck } from "../output.ts";
 import { jobnames } from "../protocol.ts";
 import type { CheckCode } from "./codes.ts";
+import { bboxPages, layoutOverrides, lockedFileFindings, pdfVenueFindings } from "./venue.ts";
 import { flsInputs, labelPage, outsidePageBox, parseChktex, parsePdffonts, parsePdfinfo } from "./pdf.ts";
 
 export interface Finding {
@@ -47,6 +48,38 @@ export interface CheckInput {
   requireEvidence?: boolean;
   /** Read a project file by path relative to the root; null when absent or outside the root. */
   read?: (rel: string) => string | null;
+  /** Venue checks: the project's .tex files (relative paths) and raw bytes of a project file. */
+  texFiles?: () => string[];
+  readBytes?: (rel: string) => Uint8Array | null;
+}
+
+/** Project .tex files for the layout scan: no hidden directories, no symlinks, bounded. */
+export function projectTexFiles(root: string, limit = 2000): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, prefix: string) => {
+    for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (out.length >= limit || e.name.startsWith(".") || e.name === "node_modules") continue;
+      if (e.isDirectory()) walk(join(dir, e.name), `${prefix}${e.name}/`);
+      else if (e.isFile() && e.name.endsWith(".tex")) out.push(`${prefix}${e.name}`);
+    }
+  };
+  walk(root, "");
+  return out;
+}
+
+export function projectBytes(root: string): (rel: string) => Uint8Array | null {
+  return rel => {
+    let fd: number;
+    try { fd = openSync(join(root, rel), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return null; }
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile() || st.size > SOURCE_MAX) return null;
+      const buf = Buffer.alloc(st.size);
+      let off = 0;
+      for (let n; off < buf.length && (n = readSync(fd, buf, off, buf.length - off, off)) > 0;) off += n;
+      return buf.subarray(0, off);
+    } finally { closeSync(fd); }
+  };
 }
 
 export function projectReader(root: string): (rel: string) => string | null {
@@ -112,10 +145,20 @@ export function analyze(input: CheckInput): CheckReport {
   };
   for (const n of names) {
     const variant = variantOf(n);
-    evidence(n, variant, `check/${n}.pdfinfo.txt`, t => parsePdfinfo(t).pages !== null, conf.maxPages !== undefined ? ["page-limit"] : []);
+    const venue = conf.venue;
+    const anon: CheckCode[] = venue?.anonymous ? ["identity-string", "pdf-author-metadata", "acknowledgments-present", "identifying-link"] : [];
+    const sized: CheckCode[] = venue?.pageSize ? ["page-size"] : [];
+    evidence(n, variant, `check/${n}.pdfinfo.txt`, t => parsePdfinfo(t).pages !== null, [...(conf.maxPages !== undefined ? ["page-limit" as const] : []), ...(venue?.anonymous ? ["identity-string" as const, "pdf-author-metadata" as const] : [])]);
     if (conf.bodyEndLabel) evidence(n, variant, `aux/${n}.aux`, () => true, ["page-limit"], false);
     evidence(n, variant, `check/${n}.pdffonts.txt`, t => /^-+( -+)+\s*$/m.test(t), ["font-not-embedded", "type3-font"]);
-    evidence(n, variant, `check/${n}.bbox.html`, t => /<page width=/.test(t), ["outside-page-box"]);
+    evidence(n, variant, `check/${n}.bbox.html`, t => /<page width=/.test(t), ["outside-page-box", ...anon.filter(c => c !== "pdf-author-metadata"), ...sized]);
+    if (venue && input.ok) {
+      const bbox = text(`check/${n}.bbox.html`);
+      const info = text(`check/${n}.pdfinfo.txt`);
+      if (bbox !== null || info !== null) {
+        for (const f of pdfVenueFindings(venue, bboxPages(bbox ?? ""), info ?? "")) add({ ...f, variant });
+      }
+    }
     if (n === names[0]) evidence(n, variant, `check/${n}.chktex.txt`, () => true, ["chktex"]);
     const info = text(`check/${n}.pdfinfo.txt`);
     const total = info === null ? null : parsePdfinfo(info).pages;
@@ -170,6 +213,18 @@ export function analyze(input: CheckInput): CheckReport {
     }
   }
 
+  // Venue source checks (issue #14): layout overrides outside the locked files, and the locked files' hashes.
+  const venue = conf.venue;
+  if (venue && input.read && input.texFiles) {
+    const locked = new Set(venue.lockedFiles);
+    for (const file of input.texFiles()) {
+      if (locked.has(file)) continue;
+      const tex = input.read(file);
+      if (tex !== null) for (const f of layoutOverrides(file, tex)) add(f);
+    }
+  }
+  if (venue && input.readBytes) for (const f of lockedFileFindings(venue, input.readBytes)) add(f);
+
   const blocking = findings.filter(f => f.severity === "blocking").length;
   return {
     v: 1, status: !input.ok ? "build-failed" : blocking ? "failed" : "ok", counts: { blocking, warning: findings.length - blocking }, pages, findings,
@@ -195,7 +250,8 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
   return build({
     cwd: io.cwd ?? process.cwd(), main, executor, json, env: io.env, job: { check: true },
     after: (ctx: AfterBuild) => {
-      const report = analyze({ cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: projectReader(ctx.cfg.root), requireEvidence: true });
+      const report = analyze({ cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: projectReader(ctx.cfg.root), requireEvidence: true,
+        texFiles: () => projectTexFiles(ctx.cfg.root), readBytes: projectBytes(ctx.cfg.root) });
       io.out(json ? `${JSON.stringify(report)}\n` : renderCheck(report, join(ctx.last, "log"), io.stdout ?? {}));
       return report.status === "ok" ? 0 : 1;
     },

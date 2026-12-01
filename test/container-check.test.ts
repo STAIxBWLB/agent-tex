@@ -103,3 +103,30 @@ describe.skipIf(!IMAGE)("atex adopt parity flow in the container (issue #8)", ()
     expect(after.json.unused).toEqual([]);
   }, LONG);
 });
+
+describe.skipIf(!IMAGE)("venue rules in the container (issue #14)", () => {
+  const VENUE = join(import.meta.dir, "fixtures", "venue");
+  const venueCodes = (report: { findings: { code: string }[] }) => codes(report).filter(c => ["identity-string", "pdf-author-metadata", "acknowledgments-present", "identifying-link", "page-size"].includes(c));
+
+  test("AC2: the identifying fixture is flagged from the real PDF, never echoing the identity strings; the clean source clears it", async () => {
+    const root = project({});
+    cpSync(join(VENUE, "anonymous"), root, { recursive: true });
+    const bad = await atex(root, ["check"]);
+    expect(bad.code).toBe(1);
+    expect(venueCodes(bad.json)).toEqual(["acknowledgments-present", "identifying-link", "identity-string", "pdf-author-metadata"]);
+    const identity = bad.json.findings.filter((f: { code: string }) => f.code === "identity-string").map((f: { message: string }) => f.message);
+    expect(identity).toContain("identity entry 0 appears in the PDF Author field");
+    expect(identity.some((m: string) => /identity entry \d appears in the text of page \d/.test(m))).toBe(true);
+    expect(JSON.stringify(bad.json)).not.toMatch(/Ada Example|Example University/);
+    const clean = await atex(root, ["check", "clean.tex"]);
+    expect(venueCodes(clean.json)).toEqual([]);
+  }, LONG);
+
+  test("AC5: an A4 build of a letter venue yields page-size", async () => {
+    const root = project({});
+    cpSync(join(VENUE, "a4"), root, { recursive: true });
+    const a4 = await atex(root, ["check"]);
+    expect(a4.code).toBe(1);
+    expect(a4.json.findings.filter((f: { code: string }) => f.code === "page-size")).toMatchObject([{ page: 1, severity: "blocking" }]);
+  }, LONG);
+});

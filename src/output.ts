@@ -161,6 +161,11 @@ export function renderClean(value: CleanReport, confirm: string | null, stream: 
   return render(report, stream);
 }
 
+/** A template's guidelines file, printed byte for byte (issue #14). */
+export function renderGuidelines(text: string): string {
+  return text;
+}
+
 const COMMANDS = {
   new: {
     usage: "atex new paper|slides DIR [--template ID] [--title TITLE] [--author AUTHOR] [--force] [--json]",
@@ -169,10 +174,16 @@ const COMMANDS = {
     example: "atex new paper draft --template article",
   },
   template: {
-    usage: "atex template list | show ID | add DIR_OR_URL | remove ID",
+    usage: "atex template list | show ID [--guidelines] | add DIR_OR_URL | remove ID",
     summary: "List, inspect or manage templates",
-    flags: [["--json", "Emit a machine-readable result"]],
+    flags: [["--guidelines", "With show: print the template's guidelines file"], ["--json", "Emit a machine-readable result"]],
     example: "atex template show article",
+  },
+  guidelines: {
+    usage: "atex guidelines [DIR] [--json]",
+    summary: "Print the guidelines of the template recorded in atex.toml",
+    flags: [["--json", "Emit the template ID and the text"]],
+    example: "atex guidelines",
   },
   build: {
     usage: "atex build [MAIN] [--out PATH] [--fresh] [--executor NAME] [--json]",

@@ -159,6 +159,9 @@ describe.skipIf(!IMAGE)("built-in templates in the container", () => {
         expect({ code, err, report: out ? JSON.parse(out) : null }).toMatchObject({
           code: 0, err: "", report: { status: "ok", counts: { blocking: 0 }, errors: [], incomplete: [] },
         });
+        // AC7 (#14): the template passes its own venue checks unedited, warnings included.
+        const VENUE = ["identity-string", "identity-unset", "pdf-author-metadata", "acknowledgments-present", "identifying-link", "page-size", "layout-override", "locked-file-modified"];
+        expect(JSON.parse(out).findings.filter((f: { code: string }) => VENUE.includes(f.code))).toEqual([]);
         expect(readFileSync(join(root, kind === "paper" ? "paper.pdf" : "slides.pdf")).subarray(0, 5).toString()).toBe("%PDF-");
       } finally {
         rmSync(parent, { recursive: true, force: true });

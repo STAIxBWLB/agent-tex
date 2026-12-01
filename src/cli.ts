@@ -9,7 +9,7 @@ import { adoptCommand } from "./adopt/command.ts";
 import { checkCommand } from "./check/run.ts";
 import { cleanCommand } from "./clean.ts";
 import { compareCommand } from "./compare.ts";
-import { newCommand, templateCommand } from "./new.ts";
+import { guidelinesCommand, newCommand, templateCommand } from "./new.ts";
 import { logCommand } from "./log/command.ts";
 import { renderCommand } from "./render.ts";
 import { colorError, renderEnv, renderFields, renderError, renderHelp, type OutputStream } from "./output.ts";
@@ -54,6 +54,7 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
   const cmdIo = { ...io, cwd: io.cwd ?? process.cwd() };
   if (args[0] === "new") return newCommand(args.slice(1), json, cmdIo, usageOf("atex new"));
   if (args[0] === "template") return templateCommand(args.slice(1), json, cmdIo, usageOf("atex template"));
+  if (args[0] === "guidelines") return guidelinesCommand(args.slice(1), json, cmdIo, usageOf("atex guidelines"));
   if (args[0] === "check") return checkCommand(args.slice(1), json, cmdIo, usageOf("atex check"));
   if (args[0] === "render") return renderCommand(args.slice(1), json, cmdIo, usageOf("atex render"));
   if (args[0] === "compare") return compareCommand(args.slice(1), json, cmdIo, usageOf("atex compare"));
