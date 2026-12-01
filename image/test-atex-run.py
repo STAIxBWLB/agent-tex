@@ -70,6 +70,16 @@ CASES = {
     "engine of the wrong type": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "engine": ["pdflatex"]}', "file"), ("src/a.tex", b"x", "file")), "job.engine"),
     "shellEscape of the wrong type": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "shellEscape": {}}', "file"), ("src/a.tex", b"x", "file")), "job.shellEscape"),
     "bad engine": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "engine": "tectonic"}', "file"), ("src/a.tex", b"x", "file")), "job.engine"),
+    "check of the wrong type": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "check": 1}', "file"), ("src/a.tex", b"x", "file")), "job.check"),
+    "render over the page cap": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "render": {"first": 1, "last": 21, "dpi": 110, "sheet": false}}', "file"), ("src/a.tex", b"x", "file")), "job.render"),
+    "render dpi out of range": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "render": {"first": 1, "last": 1, "dpi": 2000, "sheet": false}}', "file"), ("src/a.tex", b"x", "file")), "job.render"),
+    "render with extra keys": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "render": {"first": 1, "last": 1, "dpi": 110, "sheet": false, "out": "/"}}', "file"), ("src/a.tex", b"x", "file")), "job.render"),
+    "unknown mode": (tar((".atex/job.json", b'{"v": 1, "mode": "shell"}', "file"),), "job.mode"),
+    "compare with build fields": (tar((".atex/job.json", b'{"v": 1, "mode": "compare", "main": "a.tex"}', "file"),), "job.mode"),
+    "compare with sources": (tar((".atex/job.json", b'{"v": 1, "mode": "compare"}', "file"), ("src/a.tex", b"x", "file")), "does not belong"),
+    "compare input in a build": (tar((".atex/job.json", JOB, "file"), ("cmp/a.pdf", b"x", "file")), "does not belong"),
+    "compare missing a side": (tar((".atex/job.json", b'{"v": 1, "mode": "compare"}', "file"), ("cmp/a.pdf", b"x", "file")), "cmp/a.pdf and cmp/b.pdf"),
+    "compare input elsewhere": (tar((".atex/job.json", b'{"v": 1, "mode": "compare"}', "file"), ("cmp/c.pdf", b"x", "file")), "outside src/"),
 }
 
 

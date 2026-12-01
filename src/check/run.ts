@@ -1,0 +1,203 @@
+// atex check (issue #5): a build with the check step, then host-side findings from the log, the raw PDF tool outputs and the sources.
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
+import { bibFiles, bibitemKeys, bibKeys, citeKeys, stripComments } from "../bib.ts";
+import { build, type AfterBuild, type BuildIo } from "../build.ts";
+import { readBounded, type Config } from "../config.ts";
+import { parseLog, type Diagnostic } from "../log/parse.ts";
+import { renderCheck } from "../output.ts";
+import { jobnames } from "../protocol.ts";
+import type { CheckCode } from "./codes.ts";
+import { flsInputs, labelPage, outsidePageBox, parseChktex, parsePdffonts, parsePdfinfo } from "./pdf.ts";
+
+export interface Finding {
+  code: CheckCode;
+  severity: "blocking" | "warning";
+  file: string | null;
+  line: number | null;
+  page: number | null;
+  variant: string | null;
+  message: string;
+}
+
+export interface CheckReport {
+  v: 1;
+  status: "ok" | "failed" | "build-failed";
+  counts: { blocking: number; warning: number };
+  pages: Record<string, number | null>;
+  findings: Finding[];
+  /** Log errors of a failed build, which stop the PDF checks. */
+  errors: Diagnostic[];
+  /** Tool outputs that were missing or unreadable; the codes that depend on them are reported as findings too. */
+  incomplete: string[];
+}
+
+const SOURCE_MAX = 8 << 20;
+const GENERATED = /\.(aux|bbl|toc|lof|lot|ind|idx|gls|glo|nav|snm|out|bcf|run\.xml|vrb|brf|blg|fls|xdv)$/;
+const dec = new TextDecoder();
+
+export interface CheckInput {
+  cfg: Pick<Config, "root" | "main" | "variants" | "check">;
+  ok: boolean;
+  /** Exit codes of the container tools, from result.json. */
+  tools?: { path: string; exitCode: number }[];
+  files: Map<string, Uint8Array>;
+  log: string;
+  /** A real build: a missing or unreadable tool output is reported, never read as a clean result. */
+  requireEvidence?: boolean;
+  /** Read a project file by path relative to the root; null when absent or outside the root. */
+  read?: (rel: string) => string | null;
+}
+
+export function projectReader(root: string): (rel: string) => string | null {
+  const real = realpathSync(root);
+  return rel => {
+    const path = join(root, rel);
+    if (!existsSync(path)) return null;
+    let resolved: string;
+    try { resolved = realpathSync(path); } catch { return null; }
+    if (resolved !== real && !resolved.startsWith(real + sep)) return null;
+    try { return readBounded(resolved, SOURCE_MAX, rel); } catch { return null; }
+  };
+}
+
+export function analyze(input: CheckInput): CheckReport {
+  const { cfg, files } = input;
+  const conf = cfg.check;
+  const findings: Finding[] = [];
+  const seen = new Set<string>();
+  const add = (f: Omit<Finding, "severity" | "page" | "variant"> & { page?: number | null; variant?: string | null }) => {
+    const key = `${f.code}\0${f.file}\0${f.line}\0${f.page ?? ""}\0${f.message}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    findings.push({ page: null, variant: null, ...f, severity: conf.blocking.includes(f.code) ? "blocking" : "warning" });
+  };
+  const text = (name: string) => { const b = files.get(name); return b ? dec.decode(b) : null; };
+  const names = jobnames({ v: 1, main: cfg.main, engine: "pdflatex", variants: cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false });
+  const variantOf = (n: string) => cfg.variants[names.indexOf(n)]?.name ?? null;
+  const mainDir = dirname(cfg.main) === "." ? "" : dirname(cfg.main);
+  const rel = (p: string) => (mainDir ? join(mainDir, p) : p).split(sep).join("/");
+
+  // Log: references, citations, labels, overfull boxes and missing inputs.
+  const report = parseLog(input.log);
+  for (const d of report.diagnostics) {
+    const where = { file: d.file && !d.file.startsWith("/") ? rel(d.file) : d.file, line: d.line };
+    if (d.code === "undefined-reference" || d.code === "undefined-citation" || d.code === "duplicate-label") add({ code: d.code, ...where, message: d.message });
+    else if (d.code === "overfull-hbox") {
+      const width = Number(/\(([\d.]+)pt too wide\)/.exec(d.message)?.[1] ?? 0);
+      if (width > conf.overfullPt) add({ code: "overfull-hbox", ...where, message: d.message });
+    } else if (d.code === "missing-file" || d.code === "missing-package") add({ code: "missing-input", ...where, message: d.message });
+  }
+  const read = new Set(names.flatMap(n => flsInputs(text(`deps/${n}.fls`) ?? "")));
+  for (const m of input.log.matchAll(/^No file (\S+)\.$/gm)) {
+    const name = m[1]!;
+    if (!GENERATED.test(name) && !read.has(name.replace(/^\.\//, ""))) add({ code: "missing-input", file: null, line: null, message: m[0] });
+  }
+
+  // PDF tools, per variant; they exist only for a successful build.
+  const pages: Record<string, number | null> = {};
+  const incomplete: string[] = [];
+  const NEXT = "rerun atex check; if it repeats, run atex env check and report it with the image version";
+  // `tool` is false only for outputs no separate tool produces (the .aux); every other entry needs its own exit record.
+  const evidence = (n: string, variant: string | null, entry: string, valid: (t: string) => boolean, codes: CheckCode[], tool = true) => {
+    if (!input.ok || !input.requireEvidence) return;
+    const t = text(entry);
+    const exit = input.tools?.find(x => x.path === entry)?.exitCode;
+    // chktex exits 2 when it prints warnings; every other tool must exit 0.
+    const toolFailed = !tool ? false : exit === undefined ? true : entry.endsWith(".chktex.txt") ? ![0, 1, 2].includes(exit) : exit !== 0;
+    if (t !== null && valid(t) && !toolFailed) return;
+    incomplete.push(entry);
+    const why = t === null ? "missing from the container output" : toolFailed ? `from a tool that ${exit === 124 ? "timed out" : exit === 127 ? "is not in the image" : exit === undefined ? "reported no exit code" : `exited ${exit}`}` : "unreadable";
+    for (const code of codes) add({ code, file: null, line: null, variant, message: `could not check: ${entry} is ${why}; ${NEXT}` });
+  };
+  for (const n of names) {
+    const variant = variantOf(n);
+    evidence(n, variant, `check/${n}.pdfinfo.txt`, t => parsePdfinfo(t).pages !== null, conf.maxPages !== undefined ? ["page-limit"] : []);
+    if (conf.bodyEndLabel) evidence(n, variant, `aux/${n}.aux`, () => true, ["page-limit"], false);
+    evidence(n, variant, `check/${n}.pdffonts.txt`, t => /^-+( -+)+\s*$/m.test(t), ["font-not-embedded", "type3-font"]);
+    evidence(n, variant, `check/${n}.bbox.html`, t => /<page width=/.test(t), ["outside-page-box"]);
+    if (n === names[0]) evidence(n, variant, `check/${n}.chktex.txt`, () => true, ["chktex"]);
+    const info = text(`check/${n}.pdfinfo.txt`);
+    const total = info === null ? null : parsePdfinfo(info).pages;
+    if (info !== null) pages[variant ?? "default"] = total;
+    if (conf.maxPages !== undefined && info !== null) {
+      let counted = total;
+      let what = "the PDF";
+      if (conf.bodyEndLabel) {
+        const page = labelPage(text(`aux/${n}.aux`) ?? "", conf.bodyEndLabel);
+        if (page === undefined || page === null) {
+          add({ code: "page-limit", file: null, line: null, variant, message: `bodyEndLabel ${conf.bodyEndLabel} ${page === undefined ? "is not in the .aux" : "has no numeric page"}; add \\label{${conf.bodyEndLabel}} at the end of the body` });
+          counted = null;
+        } else { counted = page; what = `the body (up to \\label{${conf.bodyEndLabel}})`; }
+      }
+      if (counted !== null && counted > conf.maxPages) add({ code: "page-limit", file: null, line: null, variant, page: counted, message: `${what} has ${counted} pages, over maxPages ${conf.maxPages}` });
+    }
+    for (const font of parsePdffonts(text(`check/${n}.pdffonts.txt`) ?? "")) {
+      if (!font.embedded) add({ code: "font-not-embedded", file: null, line: null, variant, message: `font ${font.name} (${font.type}) is not embedded` });
+      if (/^Type 3$/i.test(font.type)) add({ code: "type3-font", file: null, line: null, variant, message: `font ${font.name} is a Type 3 (bitmap or drawn) font` });
+    }
+    for (const w of outsidePageBox(text(`check/${n}.bbox.html`) ?? "")) {
+      add({ code: "outside-page-box", file: null, line: null, variant, page: w.page, message: `text "${w.text}" crosses the page box (${w.box.map(v => v.toFixed(1)).join(", ")} on ${w.pageSize[0].toFixed(1)} x ${w.pageSize[1].toFixed(1)} pt)` });
+    }
+    for (const c of parseChktex(text(`check/${n}.chktex.txt`) ?? "")) {
+      add({ code: "chktex", file: rel(c.file), line: c.line, message: `warning ${c.number}: ${c.message}` });
+    }
+  }
+
+  // Citations against the bibliography, from the project sources the build read (or the main file).
+  if (input.read) {
+    const sources = [...read].filter(p => p.endsWith(".tex")).map(rel);
+    if (!sources.includes(cfg.main)) sources.unshift(cfg.main);
+    const cites: { key: string; file: string; line: number }[] = [];
+    const bibs = new Set<string>();
+    const keys = new Map<string, { file: string; line: number }>();
+    for (const file of sources) {
+      const tex = input.read(file);
+      if (tex === null) continue;
+      for (const c of citeKeys(tex)) cites.push({ ...c, file });
+      for (const b of bibFiles(tex)) bibs.add(rel(b));
+      for (const k of bibitemKeys(tex)) keys.set(k, { file, line: lineOf(tex, `\\bibitem`, k) });
+    }
+    for (const file of bibs) {
+      const bib = input.read(file);
+      if (bib === null) { add({ code: "missing-input", file, line: null, message: `bibliography ${file} is not in the project` }); continue; }
+      for (const k of bibKeys(bib)) if (!keys.has(k)) keys.set(k, { file, line: lineOf(bib, "@", k) });
+    }
+    if (keys.size || bibs.size) {
+      const cited = new Set(cites.map(c => c.key));
+      for (const c of cites) if (c.key !== "*" && !keys.has(c.key)) add({ code: "unknown-cite-key", file: c.file, line: c.line, message: `\\cite key ${c.key} is not in the bibliography` });
+      if (!cited.has("*")) for (const [k, at] of keys) if (!cited.has(k)) add({ code: "unused-bib-entry", file: at.file, line: at.line, message: `bibliography entry ${k} is never cited` });
+    }
+  }
+
+  const blocking = findings.filter(f => f.severity === "blocking").length;
+  return {
+    v: 1, status: !input.ok ? "build-failed" : blocking ? "failed" : "ok", counts: { blocking, warning: findings.length - blocking }, pages, findings,
+    errors: input.ok ? [] : report.diagnostics.filter(d => d.kind === "error"), incomplete,
+  };
+}
+
+function lineOf(text: string, marker: string, key: string): number {
+  const clean = stripComments(text);
+  const at = clean.search(new RegExp(`${marker === "@" ? "@\\s*[A-Za-z]+\\s*[{(]\\s*" : "\\\\bibitem\\s*(?:\\[[^\\]]*\\])?\\s*\\{"}${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*[,}]`));
+  return at < 0 ? 0 : clean.slice(0, at).split("\n").length;
+}
+
+export async function checkCommand(args: string[], json: boolean, io: BuildIo & { cwd?: string; env?: Record<string, string | undefined> }, usage: (message: string) => number): Promise<number> {
+  let main: string | undefined;
+  let executor: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--executor" && args[i + 1] !== undefined && !args[i + 1]!.startsWith("-")) executor = args[++i];
+    else if (!arg.startsWith("-") && main === undefined) main = arg;
+    else return usage(`unknown or incomplete argument: ${arg}`);
+  }
+  return build({
+    cwd: io.cwd ?? process.cwd(), main, executor, json, env: io.env, job: { check: true },
+    after: (ctx: AfterBuild) => {
+      const report = analyze({ cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: projectReader(ctx.cfg.root), requireEvidence: true });
+      io.out(json ? `${JSON.stringify(report)}\n` : renderCheck(report, join(ctx.last, "log"), io.stdout ?? {}));
+      return report.status === "ok" ? 0 : 1;
+    },
+  }, { ...io, tool: "atex check" });
+}

@@ -18,6 +18,9 @@ atex env check
 
 ```sh
 atex build [MAIN] [--out PATH] [--fresh] [--json]
+atex check [MAIN] [--executor NAME] [--json]  # build, then the checks below; exit 1 on a blocking finding
+atex render [MAIN] [--pages N-M] [--dpi N] [--sheet] [--out DIR] [--executor NAME] [--json]
+atex compare A.pdf B.pdf [--threshold X] [--executor NAME] [--json]  # not yet on the Apple container executor
 atex log [--json]         # diagnostics and raw log of the last build
 atex env check [--json]   # container runtime, pinned image present or not
 atex env pull [--json]    # pull the pinned image
@@ -28,13 +31,32 @@ Exit codes: 0 ok, 1 document problem (no PDF changes), 2 usage or config error, 
 
 ## Output
 
-Human output uses the shared CLI output standard. Use `atex help build`, `atex help env check`, or `atex help env pull` for options and examples. Colors follow the output stream and environment. Use `--color=auto|always|never` to override detection or `NO_COLOR=1` to disable automatic color. Use `--json` for machine-readable output.
+Human output uses the shared CLI output standard. Use `atex help <command>` (for example `atex help check`) for options and examples. Colors follow the output stream and environment. Use `--color=auto|always|never` to override detection or `NO_COLOR=1` to disable automatic color. Use `--json` for machine-readable output.
 
 ## Building
 
 `atex build` copies the project into the container as a tar stream, runs latexmk there, and writes back only the PDF. Intermediates stay in a per-project cache volume, so an unchanged rebuild is fast; `--fresh` starts that cache over. A failed build leaves an existing PDF untouched. The last log, result and receipt go to `$XDG_STATE_HOME/atex/projects/<id>/last/` (default `~/.local/state`).
 
 `atex log` prints that raw log followed by its diagnostics. `--json` gives `{v, diagnostics, counts, unparsed, log, raw}`, each diagnostic `{file, line, kind, code, message, context}` with `kind` one of `error`, `warning`, `info` and `code` one of `tex-error`, `missing-file`, `missing-package`, `undefined-reference`, `undefined-citation`, `duplicate-label`, `overfull-hbox`, `overfull-vbox`, `underfull-box`, `font-substitution`, `package-warning`, `rerun-needed`. Errors inside `\input` and `\include` files name the included file. Warning and error lines the parser cannot classify are kept verbatim under `unparsed` with a count.
+
+## Checks, page images and compare
+
+`atex check` builds first, exactly like `atex build`: a successful build places the PDF before the checks run, so an exit 1 from a blocking finding leaves that new PDF in place, while a failed build changes nothing. It then reports findings `{code, severity, file, line, page, variant, message}` and exits 1 when a finding is blocking or the build fails, and 0 when only warnings remain. A tool output missing from the container reply is listed under `incomplete` and reported as a finding of each code it feeds, so it never passes as clean. The PDF tools run in the container; atex parses their raw output on the host.
+
+| Code | Source | Default |
+|---|---|---|
+| `undefined-reference`, `undefined-citation`, `duplicate-label` | log | blocking |
+| `page-limit` | `pdfinfo` and `maxPages`; with `bodyEndLabel`, the printed page of that label in the `.aux` | blocking, only when `maxPages` is set |
+| `unknown-cite-key`, `unused-bib-entry` | `\cite` keys of the sources the build read against the `.bib` files and `\bibitem`s | blocking, warning |
+| `missing-input` | the log (missing files and packages, `No file` for `\include`) and the `.fls` | blocking |
+| `font-not-embedded`, `type3-font` | `pdffonts` | warning |
+| `outside-page-box` | words from `pdftotext -bbox` that cross the page box | warning |
+| `overfull-hbox` | log, boxes wider than `overfullPt` (default 5 pt) | warning |
+| `chktex` | chktex, a curated subset of its warnings | warning |
+
+`outside-page-box` sees text that an edge cuts: pdftotext drops glyphs lying wholly outside the page, so text placed entirely off the page does not show up there (an overfull box usually does).
+
+`atex render` builds, then writes PNGs of a page range (default `1-3` at 110 dpi, at most 20 pages, 30 to 300 dpi) of the first variant to `$XDG_STATE_HOME/atex/projects/<id>/render/`, or to `--out DIR`, and prints their paths. `--sheet` adds a contact sheet. The PNGs are staged and renamed into place only when every requested page (and the sheet) came back; otherwise nothing is written. `atex compare` sends two PDFs to a throwaway container (no project cache), and reports page counts, per-page word similarity and the changed pages. With `--threshold X` it exits 1 when the page counts differ or a page falls below `X`.
 
 The project root is the nearest directory with `atex.toml`, else the current directory. Every key is optional:
 
@@ -55,6 +77,12 @@ exclude = ["data/"]         # gitignore-style, like .atexignore
 extra = [{ path = "../shared", as = "shared" }]  # on the TeX search path
 maxBytes = 209715200        # 200 MiB
 maxFiles = 5000
+
+[check]
+blocking = ["undefined-reference", "page-limit"]  # replaces the default blocking set; unknown codes are refused
+maxPages = 8                # enables page-limit
+bodyEndLabel = "body-end"   # count pages up to \label{body-end} only
+overfullPt = 5
 ```
 
 Never sent, whatever the rules say: `.git`, `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ecdsa*`, `id_ed25519*`, `.npmrc`, `.netrc`. Also left out by default: `node_modules`, LaTeX intermediates (`.bbl` is kept) and the output PDFs. A symlink leaving the project fails the build before any container starts.

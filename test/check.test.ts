@@ -1,0 +1,210 @@
+import { expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { bibFiles, bibitemKeys, bibKeys, citeKeys } from "../src/bib.ts";
+import { analyze, type CheckInput } from "../src/check/run.ts";
+import { DEFAULT_CHECK, type CheckConfig } from "../src/check/codes.ts";
+import { flsInputs, labelPage, outsidePageBox, parseChktex, parsePdffonts, parsePdfinfo } from "../src/check/pdf.ts";
+import { main, type Io } from "../src/cli.ts";
+import { loadConfig } from "../src/config.ts";
+import type { Runner } from "../src/executor/docker.ts";
+import { readTar, sha256, tar, type Job } from "../src/protocol.ts";
+import { env, project } from "./helpers.ts";
+
+const enc = new TextEncoder();
+const FIX = join(import.meta.dir, "fixtures", "check");
+const fixture = (name: string) => readFileSync(join(FIX, name), "utf8");
+const PAPER = { "paper.tex": fixture("paper/paper.tex"), "refs.bib": fixture("paper/refs.bib") };
+
+const PDFFONTS = `name                                 type              encoding         emb sub uni object ID
+------------------------------------ ----------------- ---------------- --- --- --- ---------
+LTUHBM+CMR10                         Type 1            Builtin          yes yes yes      4  0
+Helvetica                            Type 1            Custom           no  no  no       9  0
+[none]                               Type 3            Custom           yes no  no      12  0
+`;
+
+const LOG_REFS = `(./paper.tex
+LaTeX Warning: Reference \`sec:missing' on page 1 undefined on input line 4.
+
+LaTeX Warning: Citation \`unknownkey' on page 1 undefined on input line 4.
+
+Overfull \\hbox (2.1pt too wide) in paragraph at lines 6--6
+[]\\OT1/cmr/m/n/10 small
+
+Overfull \\hbox (30.5pt too wide) in paragraph at lines 7--7
+[]\\OT1/cmr/m/n/10 large
+
+No file chapters/missing.tex.
+No file paper.bbl.
+)`;
+
+const files = (entries: Record<string, string>) => new Map(Object.entries(entries).map(([k, v]) => [k, enc.encode(v)]));
+const cfg = (check: Partial<CheckConfig> = {}): CheckInput["cfg"] => ({ root: "/p", main: "paper.tex", variants: [], check: { ...DEFAULT_CHECK, ...check } });
+const reader = (src: Record<string, string>) => (rel: string) => src[rel] ?? null;
+
+test("parsers read the real pdfinfo, pdffonts, bbox and .aux outputs of the pinned image", () => {
+  expect(parsePdfinfo(fixture("three-pages.pdfinfo.txt")).pages).toBe(3);
+  expect(parsePdffonts(fixture("embedded.pdffonts.txt")).map(f => [f.type, f.embedded])).toEqual([["Type 1", true], ["Type 1", true]]);
+  expect(parsePdffonts(PDFFONTS)).toEqual([
+    { name: "LTUHBM+CMR10", type: "Type 1", embedded: true }, { name: "Helvetica", type: "Type 1", embedded: false }, { name: "[none]", type: "Type 3", embedded: true },
+  ]);
+  expect(labelPage(fixture("body-end.aux"), "body-end")).toBe(2);
+  expect(labelPage(fixture("body-end.aux"), "sec:intro")).toBe(1);
+  expect(labelPage(fixture("body-end.aux"), "nope")).toBeUndefined();
+  expect(labelPage("\\newlabel{x}{{A.1}{iv}}", "x")).toBeNull();
+  expect(flsInputs("PWD /work/src\nINPUT /usr/local/texlive/a.sty\nINPUT ./paper.tex\nINPUT /work/src/chapters/a.tex\nOUTPUT paper.log\n")).toEqual(["paper.tex", "chapters/a.tex"]);
+  expect(parseChktex("paper.tex:3:5:2:Non-breaking space (`~') should have been used.\npaper.tex:4:1:8:Wrong length of dash.\n"))
+    .toEqual([{ file: "paper.tex", line: 3, column: 5, number: 2, message: "Non-breaking space (`~') should have been used." }]);
+});
+
+test("AC7 (T1): text crossing the page box in real pdftotext -bbox output is found; text wholly outside is not visible", () => {
+  const found = outsidePageBox(fixture("outside.bbox.html"));
+  expect(found).toHaveLength(1);
+  expect(found[0]).toMatchObject({ page: 1, text: "PARTIALOVE" });
+  expect(found[0]!.box[2]).toBeGreaterThan(found[0]!.pageSize[0]);
+  // The fixture also places FULLYOUTSIDE past the right edge: pdftotext drops those glyphs, so no word reports it.
+  expect(fixture("outside.bbox.html")).not.toContain("FULLYOUTSIDE");
+});
+
+test("bib: entry keys, cite keys with options and comments, \\bibitem keys and bibliography files", () => {
+  expect(bibKeys(fixture("paper/refs.bib"))).toEqual(["known", "unused"]);
+  expect(bibKeys("@string{x = {y}}\n@comment{z,}\n@article(a1, title={t})")).toEqual(["a1"]);
+  expect(citeKeys("A \\citep[p.~3][]{a, b}\n% \\cite{hidden}\n\\nocite{*} 50\\% \\textcite{c}").map(c => [c.key, c.line])).toEqual([["a", 1], ["b", 1], ["*", 3], ["c", 3]]);
+  expect(bibitemKeys("\\bibitem[K84]{knuth} \\bibitem{lamport}")).toEqual(["knuth", "lamport"]);
+  expect(bibFiles("\\bibliography{refs,more.bib}\n\\addbibresource[label=x]{other.bib}")).toEqual(["refs.bib", "more.bib", "other.bib"]);
+});
+
+test("AC3: blocking findings fail, warnings alone pass, and every finding carries its code", () => {
+  const src = { "paper.tex": PAPER["paper.tex"], "refs.bib": PAPER["refs.bib"] };
+  const base = { ok: true, read: reader(src), log: LOG_REFS };
+  const all = analyze({ ...base, cfg: cfg(), files: files({ "check/paper.pdfinfo.txt": "Pages: 3\n", "check/paper.pdffonts.txt": PDFFONTS, "check/paper.bbox.html": fixture("outside.bbox.html") }) });
+  expect(all.status).toBe("failed");
+  expect(all.findings.map(f => [f.code, f.severity])).toEqual([
+    ["undefined-reference", "blocking"], ["undefined-citation", "blocking"], ["overfull-hbox", "warning"], ["missing-input", "blocking"],
+    ["font-not-embedded", "warning"], ["type3-font", "warning"], ["outside-page-box", "warning"], ["unknown-cite-key", "blocking"], ["unused-bib-entry", "warning"],
+  ]);
+  expect(all.findings.find(f => f.code === "overfull-hbox")!.message).toContain("30.5pt");
+  expect(all.findings.find(f => f.code === "unused-bib-entry")).toMatchObject({ file: "refs.bib", line: 8 });
+  expect(all.findings.find(f => f.code === "outside-page-box")).toMatchObject({ page: 1 });
+
+  const warnings = analyze({ ...base, log: "", read: reader({ "paper.tex": "\\cite{known}\\bibliography{refs}", "refs.bib": PAPER["refs.bib"] }), cfg: cfg(), files: files({ "check/paper.pdffonts.txt": PDFFONTS, "check/paper.pdfinfo.txt": "Pages: 1\n" }) });
+  expect(warnings.status).toBe("ok");
+  expect(warnings.counts).toEqual({ blocking: 0, warning: 3 });
+
+  // atex.toml chooses the blocking set: with font-not-embedded blocking, the same output fails.
+  const strict = analyze({ ...base, log: "", read: undefined, cfg: cfg({ blocking: ["font-not-embedded"] }), files: files({ "check/paper.pdffonts.txt": PDFFONTS }) });
+  expect(strict.status).toBe("failed");
+});
+
+test("AC4: maxPages fails a long document; bodyEndLabel counts only the body", () => {
+  const out = files({ "check/paper.pdfinfo.txt": fixture("three-pages.pdfinfo.txt"), "aux/paper.aux": fixture("body-end.aux") });
+  const page = (check: Partial<CheckConfig>) => analyze({ ok: true, log: "", files: out, cfg: cfg(check) });
+  expect(page({ maxPages: 2 }).findings).toMatchObject([{ code: "page-limit", severity: "blocking", page: 3 }]);
+  expect(page({ maxPages: 2, bodyEndLabel: "body-end" }).status).toBe("ok");
+  expect(page({ maxPages: 1, bodyEndLabel: "body-end" }).findings).toMatchObject([{ code: "page-limit", page: 2 }]);
+  expect(page({ maxPages: 3, bodyEndLabel: "missing-label" }).findings[0]!.message).toContain("not in the .aux");
+  expect(page({}).findings).toEqual([]);
+});
+
+test("a failed build reports its log errors and missing inputs, and never passes", () => {
+  const r = analyze({ ok: false, cfg: cfg(), files: new Map(), log: "(./paper.tex\n./paper.tex:3: LaTeX Error: File `nosuch.sty' not found.\n\nl.3 \\usepackage{nosuch}\n\n)" });
+  expect(r.status).toBe("build-failed");
+  expect(r.findings).toMatchObject([{ code: "missing-input", file: "paper.tex", line: 3 }]);
+  expect(r.errors).toHaveLength(1);
+});
+
+test("atex.toml [check]: unknown codes and keys are refused; bodyEndLabel needs maxPages", () => {
+  const load = (toml: string) => { const root = project({ "paper.tex": PAPER["paper.tex"], "atex.toml": toml }); return () => loadConfig({ cwd: root, env: env(root) }); };
+  expect(load("[check]\nblocking = [\"spelling\"]\n")).toThrow("unknown check code spelling");
+  expect(load("[check]\nmaxpages = 3\n")).toThrow("unknown key maxpages");
+  expect(load("[check]\nbodyEndLabel = \"end\"\n")).toThrow("needs maxPages");
+  expect(load("[check]\nblocking = [\"chktex\"]\nmaxPages = 8\nbodyEndLabel = \"body-end\"\noverfullPt = 1\n")().check)
+    .toEqual({ blocking: ["chktex"], maxPages: 8, bodyEndLabel: "body-end", overfullPt: 1 });
+  expect(load("")().check).toEqual(DEFAULT_CHECK);
+});
+
+/** A container stand-in for check: the build succeeds and the check outputs come back with it. */
+function checkRunner(outputs: Record<string, string>, tools: Record<string, number> = {}): Runner & { job?: Job } {
+  const run: Runner & { job?: Job } = async (_argv, input) => {
+    const parts: Uint8Array[] = [];
+    await input(async c => { parts.push(c); });
+    const job = JSON.parse(new TextDecoder().decode(readTar(Buffer.concat(parts), () => Infinity).get(".atex/job.json")!)) as Job;
+    run.job = job;
+    const pdf = enc.encode("%PDF-1.5 checked");
+    const result = { v: 1, status: "ok", steps: [{ name: "latexmk", exitCode: 0, seconds: 1, upToDate: false }], outputs: [{ variant: "default", path: "out/paper.pdf", sha256: await sha256(pdf), pages: 3 }], omitted: [],
+      tools: Object.keys(outputs).filter(k => k.startsWith("check/")).map(path => ({ path, exitCode: tools[path] ?? 0 })) };
+    return { code: 0, stdout: tar([["result.json", enc.encode(JSON.stringify(result))], ["out/paper.pdf", pdf], ...Object.entries(outputs).map(([k, v]) => [k, enc.encode(v)] as [string, Uint8Array])]) };
+  };
+  return run;
+}
+
+function cli(root: string, run: Runner) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const io: Io = { out: t => { out.push(t); }, err: t => { err.push(t); }, exec: async () => ({ code: 1, stdout: "", stderr: "" }), run, cli: "docker", cwd: root, env: env(root) };
+  return { io, out, err };
+}
+
+test("AC3 end to end with a stand-in container: exit 1 on blocking, 0 on warnings, JSON lists every code", async () => {
+  const root = project({ ...PAPER, "atex.toml": "[check]\nmaxPages = 2\n" });
+  const blocking = checkRunner({ "log/paper.log": LOG_REFS, "check/paper.pdfinfo.txt": "Pages: 3\n", "check/paper.pdffonts.txt": PDFFONTS });
+  const a = cli(root, blocking);
+  expect(await main(["check", "--json"], a.io)).toBe(1);
+  expect(blocking.job).toMatchObject({ check: true });
+  const report = JSON.parse(a.out.join(""));
+  expect(report.findings.map((f: { code: string }) => f.code)).toEqual(expect.arrayContaining(["undefined-reference", "page-limit", "unknown-cite-key", "font-not-embedded"]));
+
+  writeFileSync(join(root, "paper.tex"), "\\documentclass{article}\\begin{document}\\cite{known}\\bibliography{refs}\\end{document}\n");
+  const b = cli(root, checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS, "check/paper.bbox.html": "<page width=\"10\" height=\"10\">", "check/paper.chktex.txt": "" }));
+  expect(await main(["check", "--color=never"], b.io)).toBe(0);
+  expect(b.out.join("")).toContain("0 blocking, 3 warnings");
+  expect(b.out.join("")).toContain("font-not-embedded: font Helvetica (Type 1) is not embedded");
+});
+
+test("the output tar may not carry check files the job did not ask for", async () => {
+  const root = project(PAPER);
+  const run = checkRunner({ "check/paper.pdfinfo.txt": "Pages: 1\n" });
+  const c = cli(root, run);
+  expect(await main(["build", "--json"], c.io)).toBe(3);
+  expect(c.err.join("")).toContain("not an expected output");
+});
+
+test("AC3/AC4: a missing or unreadable tool output is reported under the codes it feeds and never passes as clean", () => {
+  const r = analyze({
+    ok: true, requireEvidence: true, log: "", cfg: cfg({ maxPages: 2, blocking: ["page-limit", "outside-page-box"] }),
+    tools: [{ path: "check/paper.pdfinfo.txt", exitCode: 0 }, { path: "check/paper.pdffonts.txt", exitCode: 0 }, { path: "check/paper.chktex.txt", exitCode: 2 }],
+    files: files({ "check/paper.pdfinfo.txt": "", "check/paper.pdffonts.txt": PDFFONTS.split("\n")[0]!, "check/paper.chktex.txt": "" }),
+  });
+  expect(r.status).toBe("failed");
+  expect(r.incomplete).toEqual(["check/paper.pdfinfo.txt", "check/paper.pdffonts.txt", "check/paper.bbox.html"]);
+  expect(r.findings.map(f => [f.code, f.severity])).toEqual([
+    ["page-limit", "blocking"], ["font-not-embedded", "warning"], ["type3-font", "warning"], ["outside-page-box", "blocking"],
+  ]);
+  expect(r.findings[0]!.message).toContain("could not check: check/paper.pdfinfo.txt is unreadable");
+  expect(r.findings[0]!.message).toContain("atex env check");
+});
+
+test("check errors carry the atex check label", async () => {
+  const root = project({ ...PAPER, "atex.toml": "[check]\nblocking = [\"nope\"]\n" });
+  const c = cli(root, checkRunner({}));
+  expect(await main(["check", "--json"], c.io)).toBe(2);
+  expect(c.err.join("")).toStartWith("atex check: ");
+});
+
+test("AC3: a chktex that timed out or is missing is reported, never read as no warnings", () => {
+  const out = files({ "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS, "check/paper.bbox.html": "<page width=\"1\" height=\"1\">", "check/paper.chktex.txt": "" });
+  const tools = (chktex: number) => ["pdfinfo.txt", "pdffonts.txt", "bbox.html", "chktex.txt"].map(e => ({ path: `check/paper.${e}`, exitCode: e === "chktex.txt" ? chktex : 0 }));
+  const run = (chktex: number) => analyze({ ok: true, requireEvidence: true, log: "", files: out, tools: tools(chktex), cfg: cfg({ blocking: ["chktex"] }) });
+  expect(run(0).status).toBe("ok");
+  expect(run(2).status).toBe("ok");
+  expect(run(124)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
+  expect(run(124).findings[0]!.message).toContain("timed out");
+  expect(run(127).findings[0]!.message).toContain("is not in the image");
+  // No exit record at all (an empty tools list, or none) is a failed check, not a clean one.
+  for (const missing of [[], undefined]) {
+    const r = analyze({ ok: true, requireEvidence: true, log: "", files: out, tools: missing, cfg: cfg({ blocking: ["chktex"] }) });
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r.incomplete).toContain("check/paper.chktex.txt");
+    expect(r.findings.find(f => f.code === "chktex")!.message).toContain("reported no exit code");
+  }
+});

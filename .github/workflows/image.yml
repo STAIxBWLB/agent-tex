@@ -4,7 +4,7 @@ name: Image
 # The pin job fails when src/image.ts and the registry disagree (issue #2 AC4).
 on:
   pull_request:
-    paths: [image/**, src/**, test/container.test.ts, test/executor/**, .github/workflows/image.yml]
+    paths: [image/**, src/**, test/container.test.ts, test/container-check.test.ts, test/fixtures/check/**, test/executor/**, .github/workflows/image.yml]
   push:
     branches: [main]
     paths: [image/**, src/image.ts, .github/workflows/image.yml]
@@ -55,10 +55,10 @@ jobs:
           docker run --rm --network none atex:test tex --version | head -1 | tee /dev/stderr | grep -q "TeX Live ${tag%%.*}"
       - name: Fixtures (no network, read-only root, non-root, no capabilities; font cache reuse)
         run: python3 image/test-fixtures.py atex:test
-      - name: atex build against the tested image (issue #3 container tests)
+      - name: atex build, check, render and compare against the tested image (issues #3 and #5)
         env:
           ATEX_TEST_IMAGE: atex:test
-        run: bun test test/container.test.ts
+        run: bun test test/container.test.ts test/container-check.test.ts
       - name: Compare local and SSH builds against the tested image
         if: matrix.arch == 'amd64'
         run: bash test/executor/fixtures/ssh-ci.sh

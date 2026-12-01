@@ -2,6 +2,7 @@
 import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { DEFAULT_CHECK, isCheckCode, type CheckConfig } from "./check/codes.ts";
 
 export const ENGINES = ["pdflatex", "xelatex", "lualatex"] as const;
 export type Engine = (typeof ENGINES)[number];
@@ -24,6 +25,7 @@ export interface Config {
   executors: UserConfig["executors"];
   defaultExecutor?: string;
   stateDir: string;
+  check: CheckConfig;
 }
 
 export class ConfigError extends Error {
@@ -172,7 +174,7 @@ export function loadConfig(opts: LoadOptions): Config {
   const hint = "see atex.toml in the README";
   check(data, "atex.toml", {
     main: str, engine: v => (ENGINES as readonly unknown[]).includes(v), out: str, date: v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v),
-    shellEscape: v => v === "restricted" || v === "unrestricted", latexmkrc: bool, variants: v => Array.isArray(v) && v.every(isTable), snapshot: isTable,
+    shellEscape: v => v === "restricted" || v === "unrestricted", latexmkrc: bool, variants: v => Array.isArray(v) && v.every(isTable), snapshot: isTable, check: isTable,
   }, hint);
 
   let main = opts.main ? relative(root, resolve(opts.cwd, opts.main)) : (data.main as string | undefined) ?? detectMain(root);
@@ -193,6 +195,23 @@ export function loadConfig(opts: LoadOptions): Config {
   const cls = documentClass(text);
   if (variants.some(v => v.classOptions.length) && !cls) {
     throw new ConfigError(`${main} has no \\documentclass{...} to pass variant class options to`, "add \\documentclass to the main file or drop classOptions");
+  }
+
+  const checkTable = isTable(data.check) ? data.check : {};
+  const unknownCode = Array.isArray(checkTable.blocking) ? checkTable.blocking.find(c => !isCheckCode(c)) : undefined;
+  if (unknownCode !== undefined) throw new ConfigError(`atex.toml [check]: unknown check code ${String(unknownCode)}`, "use the check codes listed in the README");
+  check(checkTable, "atex.toml [check]", {
+    blocking: v => Array.isArray(v) && v.every(isCheckCode), maxPages: posInt, bodyEndLabel: v => typeof v === "string" && /^[^{}\\%#\s]{1,128}$/.test(v),
+    overfullPt: v => typeof v === "number" && v >= 0,
+  }, "blocking lists check codes from the README; maxPages is a positive integer; bodyEndLabel is a \\label name");
+  const checkConfig: CheckConfig = {
+    blocking: (checkTable.blocking as CheckConfig["blocking"] | undefined) ?? [...DEFAULT_CHECK.blocking],
+    overfullPt: (checkTable.overfullPt as number | undefined) ?? DEFAULT_CHECK.overfullPt,
+    ...(checkTable.maxPages !== undefined ? { maxPages: checkTable.maxPages as number } : {}),
+    ...(checkTable.bodyEndLabel !== undefined ? { bodyEndLabel: checkTable.bodyEndLabel as string } : {}),
+  };
+  if (checkConfig.bodyEndLabel && checkConfig.maxPages === undefined) {
+    throw new ConfigError("atex.toml [check]: bodyEndLabel needs maxPages", "set maxPages, or remove bodyEndLabel");
   }
 
   const snap = isTable(data.snapshot) ? data.snapshot : {};
@@ -227,5 +246,6 @@ export function loadConfig(opts: LoadOptions): Config {
     snapshot: { exclude: (snap.exclude as string[] | undefined) ?? [], extra, maxBytes: (snap.maxBytes as number | undefined) ?? 200 << 20, maxFiles: (snap.maxFiles as number | undefined) ?? 5000 },
     ...userConfig(env),
     stateDir: join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "atex"),
+    check: checkConfig,
   };
 }
