@@ -114,8 +114,14 @@ export async function aresCommand(args: string[], json: boolean, io: AresIo, usa
   try {
     const inputs = readStudy(resolve(cwd, study));
     // The generated project and receipts live in the state directory (same rule as loadConfig), never in the study.
-    const state = join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "atex", "ares", projectId(inputs.root));
-    if (inside(canonical(state), inputs.root)) return fail(tio, 2, "the atex state directory is inside the study", "set XDG_STATE_HOME to a directory outside the study");
+    const home = join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "atex");
+    const state = join(home, "ares", projectId(inputs.root));
+    // build() keeps its own state under projects/<id of the generated project>; neither may resolve into the study.
+    const buildState = join(home, "projects", projectId(join(state, "project")));
+    if ([home, state, buildState].some(p => inside(canonical(p), inputs.root))) {
+      return fail(tio, 2, "the atex state directory is inside the study", "set XDG_STATE_HOME to a directory outside the study");
+    }
+    if (inside(canonical(outPath), canonical(state))) return fail(tio, 2, "--out points into the atex state directory, which atex ares build replaces", "choose an --out outside the atex state directory");
     const chosen = template ?? inputs.meta.template ?? "article";
     if (!(ARES_TEMPLATES as readonly string[]).includes(chosen)) {
       return fail(tio, 2, `atex ares build has no template ${chosen}`, `use ${ARES_TEMPLATES.join(" or ")} (--template or template in paper/atex.toml)`);
@@ -176,10 +182,12 @@ export async function aresCommand(args: string[], json: boolean, io: AresIo, usa
           const dropped = (message: string, blocking: boolean) => report.findings.push({ code: "dropped-sentence", severity: blocking ? "blocking" : "warning", file: "paper/build/manuscript.md", line: null, page: null, variant: null, message });
           if (ctx.ok) {
             const html = ctx.files.get("check/main.bbox.html");
-            const tool = ctx.result.tools?.find(t => t.path === "check/main.bbox.html")?.exitCode;
-            // Without the PDF text the preservation check cannot run, and no receipt may claim it did.
-            if (!html || tool !== 0) dropped(`could not check: the PDF text (pdftotext -bbox) is ${html ? `from a tool that exited ${tool ?? "without a code"}` : "missing"}; rerun atex ares build, and run atex env check if it repeats`, true);
-            else for (const sentence of droppedSentences(paras, pdfText(dec.decode(html)))) dropped(`not found in the PDF text: "${sentence.slice(0, 160)}"`, ctx.cfg.check.blocking.includes("dropped-sentence"));
+            const text = html ? dec.decode(html) : "";
+            // Without valid PDF text the preservation check cannot run, and no receipt may claim it did (same validity rule as atex check).
+            if (report.incomplete.includes("check/main.bbox.html") || !/<page width=/.test(text)) {
+              dropped("could not check: the PDF text (pdftotext -bbox) is missing, unreadable or from a failed tool; rerun atex ares build, and run atex env check if it repeats", true);
+            }
+            else for (const sentence of droppedSentences(paras, pdfText(text))) dropped(`not found in the PDF text: "${sentence.slice(0, 160)}"`, ctx.cfg.check.blocking.includes("dropped-sentence"));
           }
           const blocking = report.findings.filter(f => f.severity === "blocking").length;
           report.counts = { blocking, warning: report.findings.length - blocking };

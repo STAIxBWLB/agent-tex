@@ -201,6 +201,11 @@ test("the state directory may not lie inside the study, directly or through a li
   const aliased = await ares(study, [], runner(), { env: { XDG_STATE_HOME: link } });
   expect(aliased.code).toBe(2);
   expect(aliased.run.jobs).toEqual([]);
+  // A nested link inside an otherwise outside state home is resolved too.
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "atex-ares-home-")));
+  mkdirSync(join(home, "atex"));
+  symlinkSync(join(study, "paper"), join(home, "atex", "projects"));
+  expect((await ares(study, [], runner(), { env: { XDG_STATE_HOME: home } })).code).toBe(2);
   expect(tree(study)).toEqual(before);
 });
 
@@ -222,6 +227,16 @@ test("no receipt without the PDF text check, for names ares refuses, or for PDFs
   expect(missing.code).toBe(1);
   expect(missing.json.receipt).toBeNull();
   expect(missing.json.findings).toContainEqual(expect.objectContaining({ code: "dropped-sentence", severity: "blocking", message: expect.stringContaining("could not check") }));
+
+  const malformed = await ares(aresStudy(), ["--json"], runner({ bbox: "<html>no pages</html>" }));
+  expect(malformed.code).toBe(1);
+  expect(malformed.json.receipt).toBeNull();
+
+  const stateHome = realpathSync(mkdtempSync(join(tmpdir(), "atex-ares-state-")));
+  const study = aresStudy();
+  const inState = await ares(study, [], runner(), { env: { XDG_STATE_HOME: stateHome }, out: join(stateHome, "atex", "ares", projectId(study), "project", "x.pdf") });
+  expect(inState.code).toBe(2);
+  expect(inState.err).toContain("choose an --out outside");
 
   const named = await ares(aresStudy(), [], runner(), { out: "my paper.pdf" });
   expect(named.code).toBe(2);
