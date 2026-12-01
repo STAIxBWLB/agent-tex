@@ -180,6 +180,8 @@ test("figures must stay inside paper/; metadata is escaped; usage errors exit 2"
   expect(readAsset(study, "figures/plot.png").length).toBeGreaterThan(0);
   expect(texEscape("50% of a_b & {c} \\x ~ ^")).toBe("50\\% of a\\_b \\& \\{c\\} \\textbackslash{}x \\textasciitilde{} \\textasciicircum{}");
   expect(wrap("article", { bibliography: false })).not.toContain("\\bibliography");
+  // acmart brings its own math fonts; amssymb on top fails with "\\Bbbk already defined".
+  expect(wrap("acmart", { bibliography: false })).not.toContain("amssymb");
 
   expect((await ares(study, ["--template", "lncs"])).code).toBe(2);
   const work = realpathSync(mkdtempSync(join(tmpdir(), "atex-ares-out-")));

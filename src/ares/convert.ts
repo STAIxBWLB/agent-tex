@@ -114,7 +114,8 @@ export function droppedSentences(paras: string[], pdfText: string): string[] {
 }
 
 // Pandoc's LaTeX writer uses these outside its own standalone template (pandoc 3.1 and later).
-const PANDOC_PREAMBLE = String.raw`\usepackage{graphicx,longtable,booktabs,array,calc,amsmath,amssymb}
+// amsmath and amssymb are the article wrapper's: acmart loads its own math fonts, and amssymb clashes with them (\Bbbk).
+const PANDOC_PREAMBLE = String.raw`\usepackage{graphicx,longtable,booktabs,array,calc}
 \makeatletter
 \def\maxwidth{\ifdim\Gin@nat@width>\linewidth\linewidth\else\Gin@nat@width\fi}
 \setkeys{Gin}{width=\maxwidth,keepaspectratio}
@@ -152,7 +153,7 @@ export function wrap(template: AresTemplate, meta: WrapInput): string {
     ].join("\n");
   }
   return [
-    "\\documentclass{article}", "\\usepackage[T1]{fontenc}", "\\usepackage{lmodern}", "\\usepackage[numbers]{natbib}", PANDOC_PREAMBLE + "\\usepackage{hyperref}",
+    "\\documentclass{article}", "\\usepackage[T1]{fontenc}", "\\usepackage{lmodern}", "\\usepackage{amsmath,amssymb}", "\\usepackage[numbers]{natbib}", PANDOC_PREAMBLE + "\\usepackage{hyperref}",
     `\\title{${title}}`, `\\author{${authors.join(" \\and ")}}`, "\\date{}", "\\begin{document}", "\\maketitle", abstract + "\\input{body}",
     ...(meta.bibliography ? ["\\bibliographystyle{plainnat}", "\\bibliography{references}"] : []), "\\end{document}", "",
   ].join("\n");
