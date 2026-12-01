@@ -32,7 +32,7 @@ function stat(path: string) {
 }
 
 /** Reject links in the template or output tree, including the root itself. */
-export function safePath(root: string, relative: string, leafDirectory = false): string {
+export function safePath(root: string, relative: string, leafDirectory = false, next = hint): string {
   let path = root;
   const parts = relative.replace(/\/$/, "").split("/").filter(Boolean);
   for (let i = 0; i <= parts.length; i++) {
@@ -40,7 +40,7 @@ export function safePath(root: string, relative: string, leafDirectory = false):
     const info = stat(path);
     if (!info) continue;
     const directory = i === 0 || i < parts.length || leafDirectory;
-    if (directory ? !info.isDirectory() : !info.isFile()) throw invalid(`unsafe template or output path: ${path}`);
+    if (directory ? !info.isDirectory() : !info.isFile()) throw new ConfigError(`unsafe template or output path: ${path}`, next);
   }
   return path;
 }

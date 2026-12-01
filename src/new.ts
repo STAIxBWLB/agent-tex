@@ -1,5 +1,5 @@
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, parse, resolve } from "node:path";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { ConfigError } from "./config.ts";
 import { renderError, renderFields, type OutputStream } from "./output.ts";
 import { addTemplate, findTemplate, listTemplates, removeTemplate, safePath } from "./templates.ts";
@@ -34,15 +34,17 @@ function refused(io: TemplateIo, command: string, json: boolean, error: unknown)
 
 function createProject(target: string, bundle: ReturnType<typeof findTemplate>, values: Record<string, string>, force: boolean): void {
   const { template, files } = bundle;
-  const root = parse(target).root;
-  safePath(root, target.slice(root.length), true);
+  // Ancestors above the chosen target may be aliases (for example /tmp on macOS).
+  const safeOutput = (name: string) => safePath(target, name, !name || name.endsWith("/"),
+    "choose a target directory and generated paths without symlinks or conflicting file types");
+  safeOutput("");
   const existing = lstatSync(target, { throwIfNoEntry: false });
   if (existing && !force && readdirSync(target).length > 0) {
     throw new ConfigError("target directory is not empty", "choose an empty directory or pass --force");
   }
   const names = [...template.files, "atex.toml"];
   for (const name of names) {
-    const path = safePath(target, name, name.endsWith("/"));
+    const path = safeOutput(name);
     if (!force && !name.endsWith("/") && lstatSync(path, { throwIfNoEntry: false })) {
       throw new ConfigError(`target file already exists: ${name}`, "choose an empty directory or pass --force");
     }
@@ -52,7 +54,7 @@ function createProject(target: string, bundle: ReturnType<typeof findTemplate>, 
   const config = [`main = ${JSON.stringify(main)}`, `engine = "${template.engine}"`, `date = "${values.date}"`];
   if (template.checks?.maxPages) config.push("", "[check]", `maxPages = ${template.checks.maxPages}`);
   if (!existing) {
-    if (!lstatSync(dirname(target), { throwIfNoEntry: false })?.isDirectory()) {
+    if (!statSync(dirname(target), { throwIfNoEntry: false })?.isDirectory()) {
       throw new ConfigError("target parent directory does not exist", "create the parent directory or choose an existing parent");
     }
     mkdirSync(target);
@@ -69,7 +71,7 @@ function createProject(target: string, bundle: ReturnType<typeof findTemplate>, 
       writeFileSync(staged, content, { flag: "wx" });
     }
     for (const name of names) {
-      const path = safePath(target, name, name.endsWith("/"));
+      const path = safeOutput(name);
       if (name.endsWith("/")) mkdirSync(path, { recursive: true });
       else {
         mkdirSync(dirname(path), { recursive: true });

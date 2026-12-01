@@ -55,15 +55,24 @@ test("AC2: new writes only the target; force preserves unrelated files and refus
   expect(await main(["new", "paper", "target", "--force"], io)).toBe(0);
   expect(readFileSync(join(target, "notes"), "utf8")).toBe("keep");
 
-  symlinkSync(root, join(root, "linked"));
-  expect(await main(["new", "paper", "linked/other", "--force"], io)).toBe(2);
   const linked = join(root, "leaf");
   mkdirSync(linked);
   symlinkSync(join(root, "outside.tex"), join(linked, "paper.tex"));
   expect(await main(["new", "paper", "leaf", "--force"], io)).toBe(2);
   expect(readdirSync(linked)).toEqual(["paper.tex"]);
   expect(readFileSync(join(root, "outside.tex"), "utf8")).toBe("unchanged");
-  expect(existsSync(join(root, "other"))).toBe(false);
+});
+
+test("AC2: new accepts a symlinked parent but refuses a symlink at the target", async () => {
+  const parent = project({});
+  const root = project({});
+  const { io, err } = cli(root);
+  symlinkSync(parent, join(root, "alias"));
+  expect(await main(["new", "paper", "alias/starter"], io)).toBe(0);
+  expect(existsSync(join(parent, "starter", "paper.tex"))).toBe(true);
+  expect(await main(["new", "paper", "alias", "--force"], io)).toBe(2);
+  expect(err.at(-1)).toContain("choose a target directory");
+  expect(readdirSync(parent)).toEqual(["starter"]);
 });
 
 test("AC3: add, list, show, new and remove are scoped to the user template", async () => {
