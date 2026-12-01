@@ -1,0 +1,5 @@
+id = "article"
+kind = "paper"
+engine = "pdflatex"
+description = "Generic research article"
+files = ["paper.tex", "sections/introduction.tex", "sections/method.tex", "sections/results.tex", "sections/conclusion.tex", "refs.bib", "figures/"]

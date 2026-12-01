@@ -1,0 +1,5 @@
+id = "beamer"
+kind = "slides"
+engine = "pdflatex"
+description = "Default Beamer presentation"
+files = ["slides.tex", "sections/overview.tex", "sections/results.tex"]

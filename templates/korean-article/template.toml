@@ -1,0 +1,5 @@
+id = "korean-article"
+kind = "paper"
+engine = "pdflatex"
+description = "Korean research article with kotex"
+files = ["paper.tex", "sections/introduction.tex", "sections/method.tex", "sections/results.tex", "sections/conclusion.tex", "refs.bib", "figures/"]

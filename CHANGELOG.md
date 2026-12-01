@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `atex new` with eight paper and Beamer starters, and `atex template` to manage local and HTTPS-supplied kits (#6).
+
 ## [0.2.0] - 2026-12-01
 
 - `atex check`, `atex render` and `atex compare` (#5): closed check codes with an `atex.toml` `[check]` table, PNG page renders to the state directory, and per-page text comparison of two PDFs. They need the environment image 2026.4 or later; older images refuse the new jobs.
