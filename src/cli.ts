@@ -5,7 +5,10 @@ import { build } from "./build.ts";
 import { envCheck, envPull, exec, type Exec } from "./env.ts";
 import type { Runner } from "./executor/docker.ts";
 import { imageRef, IMAGE, type ImagePin } from "./image.ts";
+import { checkCommand } from "./check/run.ts";
+import { compareCommand } from "./compare.ts";
 import { logCommand } from "./log/command.ts";
+import { renderCommand } from "./render.ts";
 import { colorError, renderEnv, renderFields, renderError, renderHelp, type OutputStream } from "./output.ts";
 import { version } from "../package.json";
 
@@ -44,6 +47,11 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
     return 0;
   }
   if (args[0] === "build") return buildCommand(args.slice(1), json, io);
+  const usageOf = (tool: string) => (message: string) => usageError(io, message, json, tool);
+  const cmdIo = { ...io, cwd: io.cwd ?? process.cwd() };
+  if (args[0] === "check") return checkCommand(args.slice(1), json, cmdIo, usageOf("atex check"));
+  if (args[0] === "render") return renderCommand(args.slice(1), json, cmdIo, usageOf("atex render"));
+  if (args[0] === "compare") return compareCommand(args.slice(1), json, cmdIo, usageOf("atex compare"));
   if (args[0] === "log") return logCommand(args.slice(1), { cwd: io.cwd ?? process.cwd(), json, env: io.env }, io);
   const [command, sub, ...rest] = args;
   if (command === "executor" && sub === "check" && rest.length <= 1 && !rest[0]?.startsWith("-")) {
@@ -79,7 +87,7 @@ async function buildCommand(args: string[], json: boolean, io: Io): Promise<numb
       return usageError(io, `unknown or incomplete argument: ${arg}`, json, "atex build");
     }
   }
-  return build({ cwd: process.cwd(), main, out, fresh, executor, json }, io);
+  return build({ cwd: io.cwd ?? process.cwd(), main, out, fresh, executor, json, env: io.env }, io);
 }
 
 async function executorCommand(action: "check" | "list" | "prune", name: string | undefined, json: boolean, io: Io): Promise<number> {

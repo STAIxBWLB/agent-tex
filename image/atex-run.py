@@ -7,6 +7,10 @@ stdin:  tar with `.atex/job.json` ({v: 1, main, engine, variants, dateEpoch, she
 stdout: tar with `result.json`, `out/<name>.pdf` (only when every variant built), `log/<name>.log`, `deps/<name>.fls`.
 The /work volume keeps `src/` and the intermediates between builds; sources missing from a new snapshot are deleted.
 stderr: progress (latexmk output).
+Optional job fields (issue #5), refused by older images as unsupported fields:
+  check: true   adds check/<name>.{pdfinfo,pdffonts,chktex}.txt, check/<name>.bbox.html and aux/<name>.aux after a successful build.
+  render: {first, last, dpi, sheet}   adds render/<name>-<page>.png (first variant only) and render/<name>-sheet.png.
+  mode: "compare"   takes cmp/a.pdf and cmp/b.pdf instead of sources and returns compare/a.txt and compare/b.txt.
 Exit: 0 built, 1 document failure (tar still written), 2 bad job or input tar (no tar written; stderr names the cause and next step).
 Caps: input entries and bytes, and each output artifact (oversize artifacts are omitted and listed in result.json).
 """
@@ -28,7 +32,11 @@ SRC = os.path.join(WORK, "src")
 EXT = os.path.join(WORK, "ext")
 MANIFEST = os.path.join(WORK, "sources.json")
 ENGINES = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}
-JOB_KEYS = {"v", "main", "engine", "variants", "dateEpoch", "shellEscape", "latexmkrc", "fresh"}
+JOB_KEYS = {"v", "main", "engine", "variants", "dateEpoch", "shellEscape", "latexmkrc", "fresh", "check", "render"}
+COMPARE_KEYS = {"v", "mode"}
+COMPARE_INPUTS = ("cmp/a.pdf", "cmp/b.pdf")
+RENDER_PAGES_MAX = 20
+TOOL_TIMEOUT = 120
 NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 OPTION = re.compile(r"^[A-Za-z0-9=._-]{1,64}$")
 CLASS = re.compile(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{\s*([A-Za-z0-9._-]+)\s*\}")
@@ -39,13 +47,17 @@ INPUT_ENTRIES_MAX = 10_000
 # Raw stdin budget, enforced before tarfile parses anything: member data plus generous header room per entry.
 HEADER_ROOM = 8 << 10
 # Output caps per artifact; an oversize artifact is omitted and listed in result.json.
-OUTPUT_MAX = {"pdf": 512 << 20, "log": 64 << 20, "fls": 16 << 20}
+OUTPUT_MAX = {"pdf": 512 << 20, "log": 64 << 20, "fls": 16 << 20, "txt": 16 << 20, "html": 64 << 20, "aux": 16 << 20, "png": 32 << 20}
 PROTOCOL = "send the tar stream atex builds (stream protocol v1, issue #3)"
 SHRINK = "exclude large or generated files from the snapshot ([snapshot] exclude in atex.toml)"
 OVERSIZE_NEXT = {
     "pdf": "reduce embedded image sizes or split the document so the PDF fits the cap",
     "log": "fix the warnings that flood the log (see the first errors in the latexmk output)",
     "fls": "reduce the number of input files the build reads",
+    "txt": "reduce the number of pages or fonts in the PDF",
+    "html": "reduce the amount of text in the PDF",
+    "aux": "reduce the number of labels and references",
+    "png": "render fewer pages or use a lower --dpi",
 }
 
 
@@ -76,6 +88,8 @@ def safe_rel(name):
     norm = posixpath.normpath(name)
     if norm == ".atex/job.json":
         return None
+    if norm in COMPARE_INPUTS:
+        return norm
     parts = norm.split("/")
     if ".." in parts or parts[0] not in ("src", "ext") or (parts[0] == "ext" and (len(parts) < 2 or not NAME.match(parts[1]))):
         raise InputError(f"input tar entry {name!r} is outside src/ and ext/<as>/")
@@ -104,6 +118,8 @@ def read_input(stdin=None):
                 continue
             if job is None:
                 raise InputError("input tar must start with .atex/job.json")
+            if (rel in COMPARE_INPUTS) != (job.get("mode") == "compare"):
+                raise InputError(f"input tar entry {member.name!r} does not belong to this job")
             target = os.path.join(WORK, rel)
             if member.isdir():
                 if os.path.isfile(target):
@@ -124,11 +140,19 @@ def read_input(stdin=None):
                                  "replace links and special files in the project with regular files")
     if job is None:
         raise InputError("input tar has no .atex/job.json")
+    if job.get("mode") == "compare":
+        if sorted(received_cmp(WORK)) != sorted(COMPARE_INPUTS):
+            raise InputError("a compare job needs cmp/a.pdf and cmp/b.pdf")
+        return job
     main = job["main"]
     if main not in received:  # a source left from the previous build does not count
         raise InputError(f"job.main {main!r} is not in the snapshot", "set main in atex.toml to a .tex file that exists and is not excluded")
     sync(received)
     return job
+
+
+def received_cmp(work):
+    return [rel for rel in COMPARE_INPUTS if os.path.isfile(os.path.join(work, rel))]
 
 
 def sync(received):
@@ -149,6 +173,10 @@ def sync(received):
 def check_job(job):
     if not isinstance(job, dict) or job.get("v") != 1:
         raise InputError("input tar has no .atex/job.json with v: 1")
+    if "mode" in job:
+        if job["mode"] != "compare" or set(job) - COMPARE_KEYS:
+            raise InputError("job.mode must be compare, with no build fields", "use an atex release that matches this image (atex env check)")
+        return
     unknown = sorted(set(job) - JOB_KEYS)
     if unknown:
         raise InputError(f"job.json has fields this image does not support: {', '.join(unknown)}",
@@ -165,7 +193,14 @@ def check_job(job):
     epoch = job.get("dateEpoch", 0)
     if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 0:
         raise InputError("job.dateEpoch must be a non-negative integer")
-    for key in ("latexmkrc", "fresh"):
+    render = job.get("render")
+    if render is not None:
+        ints = isinstance(render, dict) and set(render) == {"first", "last", "dpi", "sheet"} and all(
+            isinstance(render[k], int) and not isinstance(render[k], bool) for k in ("first", "last", "dpi"))
+        if not ints or not isinstance(render["sheet"], bool) or not (1 <= render["first"] <= render["last"]) \
+                or render["last"] - render["first"] >= RENDER_PAGES_MAX or not (30 <= render["dpi"] <= 300):
+            raise InputError(f"job.render needs first <= last (at most {RENDER_PAGES_MAX} pages), dpi 30-300 and sheet true or false")
+    for key in ("latexmkrc", "fresh", "check"):
         if not isinstance(job.get(key, False), bool):
             raise InputError(f"job.{key} must be true or false")
     variants = job.get("variants", [])
@@ -248,6 +283,89 @@ def add_file(tar, name, path, result):
     return digest.hexdigest()
 
 
+def tool(cmd, out_path, cwd=None, env=None):
+    """Run one PDF tool with a timeout, stdout to out_path. Returns its exit code (124 on timeout, 127 if missing)."""
+    try:
+        with open(out_path, "wb") as out:
+            return subprocess.run(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
+                                  timeout=TOOL_TIMEOUT).returncode
+    except subprocess.TimeoutExpired:
+        return 124
+    except OSError:
+        return 127
+
+
+def scratch(*parts):
+    path = os.path.join(WORK, "atex-out", *parts)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return path
+
+
+def run_checks(tar, built, cwd, main_tex, env, result):
+    """Raw outputs for atex check; the host parses them. Tool failures leave an empty or missing file, never a failed build."""
+    shutil.rmtree(os.path.join(WORK, "atex-out"), ignore_errors=True)
+    for index, (name, _, pdf) in enumerate(built):
+        outputs = [
+            (f"check/{name}.pdfinfo.txt", ["pdfinfo", pdf]),
+            (f"check/{name}.pdffonts.txt", ["pdffonts", pdf]),
+            (f"check/{name}.bbox.html", ["pdftotext", "-q", "-bbox", pdf, "-"]),
+        ]
+        if index == 0:  # the variants share their sources
+            outputs.append((f"check/{name}.chktex.txt", ["chktex", "-q", "-I", "-f", "%f:%l:%c:%n:%m\n", posixpath.basename(main_tex)]))
+        for entry, cmd in outputs:
+            path = scratch(entry)
+            tool(cmd, path, cwd=cwd, env=env)
+            add_file(tar, entry, path, result)
+        aux = os.path.join(cwd, f"{name}.aux")
+        if os.path.isfile(aux):
+            add_file(tar, f"aux/{name}.aux", aux, result)
+
+
+def run_render(tar, built, render, env, result):
+    name, _, pdf = built[0]
+    folder = os.path.join(WORK, "atex-out", "render")
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+    last = min(render["last"], pages(pdf) or render["last"])
+    if render["first"] > last:
+        return
+    tool(["pdftoppm", "-png", "-r", str(render["dpi"]), "-f", str(render["first"]), "-l", str(last), pdf, os.path.join(folder, "p")],
+         os.devnull, env=env)
+    pngs = []
+    for entry in sorted(os.listdir(folder)):
+        match = re.fullmatch(r"p-0*(\d+)\.png", entry)
+        if match:
+            pngs.append((int(match.group(1)), os.path.join(folder, entry)))
+    pngs.sort()
+    for page, path in pngs:
+        add_file(tar, f"render/{name}-{page}.png", path, result)
+    if render["sheet"] and pngs:
+        sheet = os.path.join(WORK, "atex-out", "sheet.png")
+        code = tool(["montage", *[p for _, p in pngs], "-tile", "4x", "-geometry", "600x+8+8", "-background", "#dddddd", sheet], os.devnull, env=env)
+        if code == 0 and os.path.isfile(sheet):
+            add_file(tar, f"render/{name}-sheet.png", sheet, result)
+
+
+def run_compare():
+    result = {"v": 1, "status": "ok", "steps": [], "outputs": [], "omitted": []}
+    texts = []
+    for side in ("a", "b"):
+        started = time.monotonic()
+        path = scratch(f"compare/{side}.txt")
+        code = tool(["pdftotext", "-q", "-enc", "UTF-8", os.path.join(WORK, "cmp", f"{side}.pdf"), "-"], path)
+        result["steps"].append({"name": f"pdftotext:{side}", "exitCode": code, "seconds": round(time.monotonic() - started, 3), "upToDate": False})
+        texts.append((f"compare/{side}.txt", path))
+        if code != 0:
+            result["status"] = "failed"
+    with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+        if result["status"] == "ok":
+            for entry, path in texts:
+                if add_file(tar, entry, path, result) is None:
+                    result["status"] = "failed"
+        add_bytes(tar, "result.json", json.dumps(result, separators=(",", ":")).encode())
+    return 0 if result["status"] == "ok" else 1
+
+
 def discard():
     """A refused input may have been half written: drop the cached sources so no partial snapshot is built later."""
     shutil.rmtree(SRC, ignore_errors=True)
@@ -267,6 +385,8 @@ def main():
         discard()
         sys.stderr.write(f"atex-run: unreadable input ({type(err).__name__}: {err})\n  next: {PROTOCOL}\n")
         return 2
+    if job.get("mode") == "compare":
+        return run_compare()
     main_tex = job["main"]
     engine = job.get("engine", "pdflatex")
     cwd = os.path.join(SRC, posixpath.dirname(main_tex))
@@ -312,6 +432,10 @@ def main():
             for name, variant, pdf in built:
                 sha = add_file(tar, f"out/{name}.pdf", pdf, result)
                 result["outputs"].append({"variant": variant, "path": f"out/{name}.pdf", "sha256": sha, "pages": pages(pdf)})
+        if result["status"] == "ok" and job.get("check"):
+            run_checks(tar, built, cwd, main_tex, env, result)
+        if result["status"] == "ok" and job.get("render"):
+            run_render(tar, built, job["render"], env, result)
         for name, _, _ in built:
             for ext, folder in (("log", "log"), ("fls", "deps")):
                 path = os.path.join(cwd, f"{name}.{ext}")

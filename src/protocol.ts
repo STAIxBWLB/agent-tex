@@ -4,6 +4,8 @@
 
 export interface Variant { name: string; classOptions: string[] }
 
+export interface RenderJob { first: number; last: number; dpi: number; sheet: boolean }
+
 export interface Job {
   v: 1;
   main: string;
@@ -13,7 +15,14 @@ export interface Job {
   shellEscape: "restricted" | "unrestricted";
   latexmkrc: boolean;
   fresh: boolean;
+  /** Issue #5: raw pdfinfo, pdffonts, pdftotext -bbox and chktex outputs and the .aux, after a successful build. */
+  check?: boolean;
+  /** Issue #5: PNGs of a page range of the first variant, and an optional contact sheet. */
+  render?: RenderJob;
 }
+
+/** Issue #5: pdftotext of two PDFs, with no sources and no cache volume. */
+export interface CompareJob { v: 1; mode: "compare" }
 
 export interface Output { variant: string; path: string; sha256: string; pages: number | null }
 
@@ -31,7 +40,9 @@ const BLOCK = 512;
 const enc = new TextEncoder();
 
 // Caps on what the container may send back. A larger output fails the build instead of being written.
-export const OUTPUT_CAPS = { total: 640 << 20, pdf: 512 << 20, log: 64 << 20, fls: 16 << 20, result: 1 << 20 } as const;
+export const OUTPUT_CAPS = {
+  total: 640 << 20, pdf: 512 << 20, log: 64 << 20, fls: 16 << 20, result: 1 << 20, txt: 16 << 20, html: 64 << 20, aux: 16 << 20, png: 32 << 20,
+} as const;
 
 function octal(buf: Uint8Array, offset: number, width: number, value: number) {
   buf.set(enc.encode(value.toString(8).padStart(width - 1, "0")), offset);
@@ -139,7 +150,8 @@ export function readTar(data: Uint8Array, caps: (name: string) => number): Map<s
 }
 
 /** The output names a job may produce: one jobname per variant, or the main file's name. */
-export function jobnames(job: Job): string[] {
+export function jobnames(job: Job | CompareJob): string[] {
+  if ("mode" in job) return [];
   const base = job.main.split("/").pop()!.replace(/\.tex$/, "");
   return job.variants.length ? job.variants.map(v => `${base}-${v.name}`) : [base];
 }
@@ -149,15 +161,37 @@ export async function sha256(data: Uint8Array): Promise<string> {
 }
 
 /** Validate the container's output tar for this job. Returns the result and the PDF bytes by jobname. */
-export async function readOutput(data: Uint8Array, job: Job): Promise<{ result: Result; pdfs: Map<string, Uint8Array>; log: string }> {
-  if (data.length > OUTPUT_CAPS.total) throw new ProtocolError(`output tar is over ${OUTPUT_CAPS.total} bytes`);
+/** The entries a job may return besides result.json, with their caps. */
+export function allowedOutputs(job: Job | CompareJob): Map<string, number> {
+  const allowed = new Map<string, number>();
+  if ("mode" in job) {
+    allowed.set("compare/a.txt", OUTPUT_CAPS.txt);
+    allowed.set("compare/b.txt", OUTPUT_CAPS.txt);
+    return allowed;
+  }
   const names = jobnames(job);
-  const allowed = new Map<string, number>([["result.json", OUTPUT_CAPS.result]]);
   for (const n of names) {
     allowed.set(`out/${n}.pdf`, OUTPUT_CAPS.pdf);
     allowed.set(`log/${n}.log`, OUTPUT_CAPS.log);
     allowed.set(`deps/${n}.fls`, OUTPUT_CAPS.fls);
+    if (job.check) {
+      for (const t of ["pdfinfo", "pdffonts", "chktex"]) allowed.set(`check/${n}.${t}.txt`, OUTPUT_CAPS.txt);
+      allowed.set(`check/${n}.bbox.html`, OUTPUT_CAPS.html);
+      allowed.set(`aux/${n}.aux`, OUTPUT_CAPS.aux);
+    }
   }
+  if (job.render && names[0]) {
+    for (let page = job.render.first; page <= job.render.last; page++) allowed.set(`render/${names[0]}-${page}.png`, OUTPUT_CAPS.png);
+    if (job.render.sheet) allowed.set(`render/${names[0]}-sheet.png`, OUTPUT_CAPS.png);
+  }
+  return allowed;
+}
+
+export async function readOutput(data: Uint8Array, job: Job | CompareJob): Promise<{ result: Result; pdfs: Map<string, Uint8Array>; log: string; files: Map<string, Uint8Array> }> {
+  if (data.length > OUTPUT_CAPS.total) throw new ProtocolError(`output tar is over ${OUTPUT_CAPS.total} bytes`);
+  const names = jobnames(job);
+  const allowed = allowedOutputs(job);
+  allowed.set("result.json", OUTPUT_CAPS.result);
   const files = readTar(data, name => allowed.get(name) ?? -1);
   const raw = files.get("result.json");
   if (!raw) throw new ProtocolError("output tar has no result.json");
@@ -176,7 +210,7 @@ export async function readOutput(data: Uint8Array, job: Job): Promise<{ result: 
     if (name.startsWith("out/") && !result.outputs.some(o => o.path === name)) throw new ProtocolError(`${name} is not listed in result.json`);
   }
   const log = names.map(n => files.get(`log/${n}.log`)).filter(Boolean).map(b => new TextDecoder().decode(b)).join("\n");
-  return { result, pdfs, log };
+  return { result, pdfs, log, files };
 }
 
 function checkResult(value: unknown, names: string[]): Result {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `atex check`, `atex render` and `atex compare` (#5): closed check codes with an `atex.toml` `[check]` table, PNG page renders to the state directory, and per-page text comparison of two PDFs. `atex-run` gains optional `check`, `render` and compare jobs, so these commands need an image published after this change (older images refuse the new job fields).
 - `atex log` (#5): the raw log of the last build and its diagnostics from a host-side TeX log parser, with `--json` output, a closed code list and unclassified lines counted under `unparsed`.
 - Add SSH and Apple container executors, executor selection and diagnostics, and per-executor labelled cache management (#4).
 - Standardize human output for build, environment commands, help, and usage errors with `@staix/cli-output`. Help includes command examples, and color follows each output stream (#20).

@@ -15,8 +15,16 @@ import { renderBuild, renderError, type OutputStream } from "./output.ts";
 import { ProtocolError, readOutput, type Job, type Result } from "./protocol.ts";
 import { scan, SnapshotError, stream } from "./snapshot.ts";
 
-export interface BuildOptions { cwd: string; main?: string; out?: string; fresh?: boolean; executor?: string; json?: boolean; env?: Record<string, string | undefined>; now?: number }
-export interface BuildIo { out: (text: string) => void; err: (text: string) => void; image?: ImagePin; run?: Runner; exec?: Exec; cli?: string; stdout?: OutputStream; stderr?: OutputStream; json?: boolean }
+export interface BuildOptions {
+  cwd: string; main?: string; out?: string; fresh?: boolean; executor?: string; json?: boolean; env?: Record<string, string | undefined>; now?: number;
+  /** Extra job fields (issue #5): atex check and atex render ride on a build. */
+  job?: Pick<Job, "check" | "render">;
+  /** Replaces build's own report: called once the state is written, on a failed build and after the PDFs are placed. */
+  after?: (ctx: AfterBuild) => number | Promise<number>;
+}
+
+export interface AfterBuild { cfg: Config; last: string; ok: boolean; result: Result; files: Map<string, Uint8Array>; log: string }
+export interface BuildIo { out: (text: string) => void; err: (text: string) => void; image?: ImagePin; run?: Runner; exec?: Exec; cli?: string; stdout?: OutputStream; stderr?: OutputStream; json?: boolean; tool?: string }
 
 export interface Receipt {
   v: 1; tool: "atex"; id: string; sourceTreeSha256: string; image: string; engine: string; dateEpoch: number; networkIsolated?: boolean;
@@ -129,10 +137,11 @@ function removeTemporary(file: string, io: BuildIo): void {
 }
 
 function reportError(io: BuildIo, message: string, next: string): void {
-  io.err(io.json ? `atex build: ${message}\n  next: ${next}\n` : renderError(message, next, io.stderr, "atex build"));
+  const tool = io.tool ?? "atex build";
+  io.err(io.json ? `${tool}: ${message}\n  next: ${next}\n` : renderError(message, next, io.stderr, tool));
 }
 
-function fail(io: BuildIo, code: number, message: string, next: string): number {
+export function fail(io: BuildIo, code: number, message: string, next: string): number {
   reportError(io, message, next);
   return code;
 }
@@ -195,7 +204,7 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, executor: Executo
   const argv = apple ? containerArgv(volume, cfg.limits, image) : executor.command(docker.slice(1));
   const job: Job = {
     v: 1, main: cfg.main, engine: cfg.engine, variants: cfg.variants, dateEpoch: cfg.dateEpoch,
-    shellEscape: cfg.shellEscape, latexmkrc: cfg.latexmkrc, fresh: opts.fresh === true,
+    shellEscape: cfg.shellEscape, latexmkrc: cfg.latexmkrc, fresh: opts.fresh === true, ...opts.job,
   };
   const rejected = (error: ProtocolError) => fail(io, 3, `rejected the container output: ${error.message}`, "atex env check; report it if the pinned image is in place");
   let tree = "";
@@ -219,14 +228,14 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, executor: Executo
   if (res.code !== 0 && (res.code !== 1 || res.stdout.length === 0)) {
     return fail(io, 3, `${executor.name} could not run the build container (exit ${res.code})`, "atex env check, then atex env pull if the image is missing");
   }
-  let output: { result: Result; pdfs: Map<string, Uint8Array>; log: string };
+  let output: Awaited<ReturnType<typeof readOutput>>;
   try {
     output = await readOutput(res.stdout, job);
   } catch (error) {
     if (error instanceof ProtocolError) return rejected(error);
     throw error;
   }
-  const { result, pdfs, log } = output;
+  const { result, pdfs, log, files } = output;
   if ((res.code === 0) !== (result.status === "ok")) return rejected(new ProtocolError(`exit status ${res.code} disagrees with result.json status ${result.status}`));
 
   const last = join(dir, "last");
@@ -238,6 +247,7 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, executor: Executo
   } catch (error) { return stateFailed(error); }
 
   if (result.status !== "ok") {
+    if (opts.after) return opts.after({ cfg, last, ok: false, result, files, log });
     const step = result.steps.find(s => s.exitCode !== 0);
     if (opts.json) io.out(`${JSON.stringify({ v: 1, status: "failed", steps: result.steps, omitted: result.omitted })}\n`);
     return fail(io, 1, `${step?.name ?? "the build"} failed${step ? ` (exit ${step.exitCode})` : " (an output was over its cap)"}; no PDF was changed`,
@@ -267,6 +277,7 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, executor: Executo
     return fail(io, 3, restored(`could not write the receipt (${errno(error)})`, commit.rollback()), `check that ${cfg.stateDir} is writable, or set XDG_STATE_HOME`);
   }
   commit.finish();
+  if (opts.after) return opts.after({ cfg, last, ok: true, result, files, log });
   if (opts.json) io.out(`${JSON.stringify({ v: 1, status: "ok", receipt: r, outputs: cfg.outputs, steps: result.steps })}\n`);
   else io.out(renderBuild(cfg.outputs, r.outputs.map(output => output.pages), r.id, io.stdout));
   return 0;
