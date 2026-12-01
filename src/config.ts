@@ -4,9 +4,12 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { DEFAULT_CHECK, isCheckCode, venueBlocking, type CheckConfig, type VenueConfig } from "./check/codes.ts";
 
+import { beamerVariant } from "./beamer/variants.ts";
+import { DEFAULT_DENSE_CHARS, type SlideChecks } from "./check/slides.ts";
+
 export const ENGINES = ["pdflatex", "xelatex", "lualatex"] as const;
 export type Engine = (typeof ENGINES)[number];
-export interface Variant { name: string; classOptions: string[] }
+export interface Variant { name: string; classOptions: string[]; beamerNotes?: "second-screen" | "only" }
 export interface Extra { path: string; as: string }
 export interface Limits { cpus: number; memory: string; pids: number }
 
@@ -15,6 +18,7 @@ export interface Config {
   main: string; // relative to root, posix
   engine: Engine;
   documentClass: string | null;
+  slides?: SlideChecks;
   variants: Variant[];
   dateEpoch: number;
   shellEscape: "restricted" | "unrestricted";
@@ -205,7 +209,7 @@ export function loadConfig(opts: LoadOptions): Config {
   const hint = "see atex.toml in the README";
   check(data, "atex.toml", {
     main: str, engine: v => (ENGINES as readonly unknown[]).includes(v), out: str, date: v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v),
-    shellEscape: v => v === "restricted" || v === "unrestricted", latexmkrc: bool, variants: v => Array.isArray(v) && v.every(isTable), snapshot: isTable, check: isTable,
+    shellEscape: v => v === "restricted" || v === "unrestricted", latexmkrc: bool, variants: v => Array.isArray(v) && v.every(isTable), snapshot: isTable, check: isTable, slides: isTable,
     venue: isTable, template: v => typeof v === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(v),
   }, hint);
   const venue = data.venue === undefined ? undefined : parseVenue(data.venue, "atex.toml");
@@ -226,6 +230,14 @@ export function loadConfig(opts: LoadOptions): Config {
     variants.push({ name: v.name, classOptions: (v.classOptions as string[] | undefined) ?? [] });
   }
   const cls = documentClass(text);
+  const slideTable = isTable(data.slides) ? data.slides : {};
+  if (data.slides && cls !== "beamer") throw new ConfigError("[slides] requires the beamer document class", "remove [slides] or use a Beamer main file");
+  check(slideTable, "atex.toml [slides]", { maxFrames: posInt, denseChars: posInt }, "set maxFrames and denseChars to positive integers");
+  const slides = cls === "beamer" ? {
+    maxFrames: slideTable.maxFrames as number | undefined,
+    denseChars: (slideTable.denseChars as number | undefined) ?? DEFAULT_DENSE_CHARS,
+  } : undefined;
+  if (slides) variants.splice(0, variants.length, ...variants.map(beamerVariant));
   if (variants.some(v => v.classOptions.length) && !cls) {
     throw new ConfigError(`${main} has no \\documentclass{...} to pass variant class options to`, "add \\documentclass to the main file or drop classOptions");
   }
@@ -275,7 +287,7 @@ export function loadConfig(opts: LoadOptions): Config {
   if (!Number.isInteger(dateEpoch) || dateEpoch < 0) throw new ConfigError(`atex.toml: date ${String(data.date)} is not a valid day`, "write date as YYYY-MM-DD");
 
   return {
-    root, main, engine: (data.engine as Engine | undefined) ?? detectEngine(text), documentClass: cls, variants, dateEpoch,
+    root, main, engine: (data.engine as Engine | undefined) ?? detectEngine(text), documentClass: cls, variants, slides, dateEpoch,
     shellEscape: (data.shellEscape as Config["shellEscape"] | undefined) ?? "restricted", latexmkrc: data.latexmkrc === true, outputs,
     snapshot: { exclude: (snap.exclude as string[] | undefined) ?? [], extra, maxBytes: (snap.maxBytes as number | undefined) ?? 200 << 20, maxFiles: (snap.maxFiles as number | undefined) ?? 5000 },
     ...userConfig(env),

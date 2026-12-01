@@ -170,3 +170,87 @@ describe.skipIf(!IMAGE)("built-in templates in the container", () => {
     }, LONG);
   }
 });
+
+describe.skipIf(!IMAGE)("Beamer variants and frames in the container (issue #7)", () => {
+  const frames = [{ frame: 1, first: 1, last: 2 }, { frame: 2, first: 3, last: 3 }];
+
+  async function beamer(root: string, args: string[]) {
+    const [repo, tag] = IMAGE!.split(":");
+    let out = "";
+    let err = "";
+    const code = await main([...args, "--json"], {
+      out: t => { out += t; }, err: t => { err += t; }, exec, cli: CLI, cwd: root, env: env(root),
+      image: { repo: repo!, tag: tag ?? "latest", digest: "" },
+    });
+    return { code, err, json: out ? JSON.parse(out) : null };
+  }
+
+  function deck(name: string, toml = "") {
+    return project({ "deck.tex": readFileSync(join(FIXTURES, name, "deck.tex"), "utf8"), "atex.toml": toml });
+  }
+
+  test("AC1/AC2/AC5: one build maps PDF-order frames including an unnumbered overlay and preserves inputs", async () => {
+    const config = ["slides", "handout", "notes", "notes-only"].map(name => `[[variants]]\nname = "${name}"\n`).join("\n");
+    const root = deck("beamer-frames", config);
+    const before = readdirSync(root).map(name => [name, readFileSync(join(root, name))] as const);
+    const result = await beamer(root, ["build"]);
+    expect(result).toMatchObject({ code: 0, err: "" });
+    expect(result.json.receipt.outputs.map((o: { name: string; pages: number }) => [o.name, o.pages])).toEqual([
+      ["deck-slides.pdf", 3], ["deck-handout.pdf", 2], ["deck-notes.pdf", 3], ["deck-notes-only.pdf", 3],
+    ]);
+    expect(result.json.frameMaps).toEqual({
+      slides: frames, handout: [{ frame: 1, first: 1, last: 1 }, { frame: 2, first: 2, last: 2 }], notes: frames,
+    });
+    for (const [name, bytes] of before) expect(readFileSync(join(root, name))).toEqual(bytes);
+  }, LONG);
+
+  test("AC3: out-of-box text is attributed to a frame even without an overfull log warning", async () => {
+    const root = deck("beamer-overflow", "[slides]\nmaxFrames = 1\ndenseChars = 20\n");
+    const checked = await beamer(root, ["check"]);
+    expect(checked.code).toBe(1);
+    expect(checked.json.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "outside-page-box", page: 2, frame: 2, severity: "warning" }),
+      expect.objectContaining({ code: "frame-count", severity: "blocking" }),
+      expect.objectContaining({ code: "dense-frame", page: 2, frame: 2, severity: "warning" }),
+    ]));
+    const log = await beamer(root, ["log"]);
+    expect(log.json.raw).not.toMatch(/Overfull/);
+  }, LONG);
+
+  test("AC4: sheet represents each frame once and sparse render follows the overlay ranges", async () => {
+    const root = deck("beamer-frames");
+    const sheet = await beamer(root, ["render", "--sheet"]);
+    expect(sheet).toMatchObject({ code: 0, json: { sheetFrames: [1, 2], frameMap: frames } });
+    expect(readFileSync(sheet.json.sheet).subarray(1, 4).toString()).toBe("PNG");
+    const selected = await beamer(root, ["render", "--frames", "1", "--dpi", "200"]);
+    expect(selected).toMatchObject({ code: 0, json: { pages: [
+      expect.objectContaining({ page: 1, frame: 1 }), expect.objectContaining({ page: 2, frame: 1 }),
+    ] } });
+    const missing = await beamer(root, ["render", "--frames", "3"]);
+    expect(missing.code).toBe(1);
+    expect(missing.err).toContain("requested frames 3 do not exist");
+    expect((await beamer(root, ["render", "--frames", "1", "--frames", "2"])).code).toBe(2);
+    const notes = deck("beamer-frames", '[[variants]]\nname = "notes-only"\n');
+    const notesRender = await beamer(notes, ["render", "--pages", "1"]);
+    expect(notesRender).toMatchObject({ code: 0, json: { pages: [expect.objectContaining({ page: 1 })] } });
+    expect(notesRender.json.pages[0]).not.toHaveProperty("frame");
+  }, LONG);
+
+  test("a deck that disables navigation keeps page rendering and has a document-level frame refusal", async () => {
+    const root = deck("beamer-frames", "[slides]\nmaxFrames = 2\n");
+    expect((await beamer(root, ["render", "--frames", "1"])).code).toBe(0);
+    const source = join(root, "deck.tex");
+    writeFileSync(source, readFileSync(source, "utf8").replace("\\begin{document}", "\\nofiles\n\\begin{document}"));
+    const pages = await beamer(root, ["render", "--pages", "1", "--sheet"]);
+    expect(pages).toMatchObject({ code: 0, json: { pages: [expect.objectContaining({ page: 1 })] } });
+    expect(pages.json.pages[0]).not.toHaveProperty("frame");
+    expect(readFileSync(pages.json.sheet).subarray(1, 4).toString()).toBe("PNG");
+    const frames = await beamer(root, ["render", "--frames", "1"]);
+    expect(frames.code).toBe(1);
+    expect(frames.err).toContain("deck produced no usable Beamer navigation map");
+    const checked = await beamer(root, ["check"]);
+    expect(checked).toMatchObject({ code: 1, json: { findings: expect.arrayContaining([
+      expect.objectContaining({ code: "frame-count", severity: "blocking", message: expect.stringContaining("deck produced no usable Beamer navigation map") }),
+    ]) } });
+  }, LONG);
+});

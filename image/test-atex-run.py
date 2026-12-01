@@ -10,6 +10,7 @@ import os
 import sys
 import tarfile
 import tempfile
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("atex_run", os.path.join(os.path.dirname(os.path.abspath(__file__)), "atex-run.py"))
 atex_run = importlib.util.module_from_spec(spec)
@@ -72,6 +73,9 @@ CASES = {
     "bad engine": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "engine": "tectonic"}', "file"), ("src/a.tex", b"x", "file")), "job.engine"),
     "check of the wrong type": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "check": 1}', "file"), ("src/a.tex", b"x", "file")), "job.check"),
     "render over the page cap": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "render": {"first": 1, "last": 21, "dpi": 110, "sheet": false}}', "file"), ("src/a.tex", b"x", "file")), "job.render"),
+    "render duplicate Beamer frames": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "beamer": true, "render": {"first": 1, "last": 3, "dpi": 110, "sheet": false, "frames": [1, 1]}}', "file"), ("src/a.tex", b"x", "file")), "distinct positive Beamer frame numbers"),
+    "render frames without Beamer capability": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "render": {"first": 1, "last": 3, "dpi": 110, "sheet": false, "frames": [2]}}', "file"), ("src/a.tex", b"x", "file")), "distinct positive Beamer frame numbers"),
+    "invalid Beamer notes mode": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "beamer": true, "variants": [{"name": "x", "beamerNotes": "bad"}]}', "file"), ("src/a.tex", b"x", "file")), "invalid Beamer notes mode"),
     "render dpi out of range": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "render": {"first": 1, "last": 1, "dpi": 2000, "sheet": false}}', "file"), ("src/a.tex", b"x", "file")), "job.render"),
     "render with extra keys": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "render": {"first": 1, "last": 1, "dpi": 110, "sheet": false, "out": "/"}}', "file"), ("src/a.tex", b"x", "file")), "job.render"),
     "unknown mode": (tar((".atex/job.json", b'{"v": 1, "mode": "shell"}', "file"),), "job.mode"),
@@ -110,6 +114,39 @@ def sync_ok():
     return ok
 
 
+def beamer_sheet_ok():
+    """Feed overlay ranges to the runner and verify the montage's actual input labels."""
+    with tempfile.TemporaryDirectory() as work:
+        use(work)
+        nav = os.path.join(work, "deck.nav")
+        with open(nav, "w") as f:
+            f.write(r"\headcommand {\beamer@framepages {1}{2}}" + "\n" + r"\headcommand {\beamer@framepages {3}{3}}" + "\n")
+        calls = []
+
+        def fake_tool(cmd, *_args, **_kwargs):
+            calls.append(cmd)
+            target = cmd[-1] + ".png" if cmd[0] == "pdftoppm" else cmd[-1]
+            with open(target, "wb") as f:
+                f.write(b"PNG")
+            return 0
+
+        output = io.BytesIO()
+        with patch.object(atex_run, "tool", fake_tool), tarfile.open(fileobj=output, mode="w") as archive:
+            atex_run.run_render(archive, [("deck", "slides", "deck.pdf")],
+                                {"first": 1, "last": 3, "dpi": 200, "sheet": True, "frames": [2]},
+                                {}, {"outputs": [{"pages": 3}], "omitted": []}, nav)
+        output.seek(0)
+        with tarfile.open(fileobj=output) as archive:
+            names = archive.getnames()
+        montage = calls[-1]
+        labels = [montage[i + 1] for i, arg in enumerate(montage) if arg == "-label"]
+        raster_pages = [cmd[cmd.index("-f") + 1] for cmd in calls[:-1]]
+    ok = labels == ["Frame 1", "Frame 2"] and raster_pages == ["3", "2", "3"] and names == [
+        "render/deck-3.png", "render/deck-sheet.png"]
+    print(f"{'ok  ' if ok else 'FAIL'} Beamer sheet labels and selected overlay pages")
+    return ok
+
+
 def main():
     failures = 0
     for label, (payload, expected) in CASES.items():
@@ -118,6 +155,7 @@ def main():
         failures += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {label}" + ("" if ok else f": exit {code}, stderr {err!r}"))
     failures += not sync_ok()
+    failures += not beamer_sheet_ok()
     atex_run.INPUT_ENTRIES_MAX = 2
     code, err = run(tar((".atex/job.json", JOB, "file"), ("src/a.tex", b"x", "file"), ("src/b.tex", b"x", "file")))
     ok = code == 2 and "exceeds" in err and "next: " in err

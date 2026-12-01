@@ -1,0 +1,15 @@
+\documentclass[aspectratio=169]{beamer}
+\usepackage{tikz}
+\begin{document}
+\begin{frame}{Safe frame}
+A short line.
+\end{frame}
+\begin{frame}{Overflowing block}
+\begin{block}{Results}
+\begin{tikzpicture}[remember picture,overlay]
+\node[anchor=west,xshift=-35pt] at (current page.east) {RESULTOVERFLOW};
+\end{tikzpicture}
+A block with text placed beyond its edge.
+\end{block}
+\end{frame}
+\end{document}

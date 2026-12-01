@@ -1,7 +1,7 @@
 // The closed list of atex check codes (issue #5). atex.toml [check] blocking picks the blocking ones; unknown codes are refused.
 export const CHECK_CODES = [
   "undefined-reference", "undefined-citation", "duplicate-label", "page-limit", "font-not-embedded", "type3-font",
-  "outside-page-box", "unknown-cite-key", "unused-bib-entry", "missing-input", "overfull-hbox", "chktex",
+  "outside-page-box", "unknown-cite-key", "unused-bib-entry", "missing-input", "overfull-hbox", "chktex", "frame-count", "dense-frame",
   // Venue rules (issue #14): they run only when atex.toml has a [venue] table.
   "identity-string", "identity-unset", "pdf-author-metadata", "acknowledgments-present", "identifying-link", "page-size",
   "layout-override", "locked-file-modified",
@@ -9,7 +9,7 @@ export const CHECK_CODES = [
 export type CheckCode = (typeof CHECK_CODES)[number];
 
 export const DEFAULT_BLOCKING: readonly CheckCode[] = [
-  "undefined-reference", "undefined-citation", "duplicate-label", "page-limit", "unknown-cite-key", "missing-input",
+  "undefined-reference", "undefined-citation", "duplicate-label", "page-limit", "unknown-cite-key", "missing-input", "frame-count",
 ];
 
 export interface CheckConfig {

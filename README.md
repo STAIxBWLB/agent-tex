@@ -22,7 +22,7 @@ atex template list | show ID [--guidelines] | add DIR_OR_URL | remove ID
 atex guidelines [DIR]     # the guidelines of the template recorded in atex.toml
 atex build [MAIN] [--out PATH] [--fresh] [--json]
 atex check [MAIN] [--executor NAME] [--json]  # build, then the checks below; exit 1 on a blocking finding
-atex render [MAIN] [--pages N-M] [--dpi N] [--sheet] [--out DIR] [--executor NAME] [--json]
+atex render [MAIN] [--pages N-M | --frames N,M] [--dpi N] [--sheet] [--out DIR] [--executor NAME] [--json]
 atex compare A.pdf B.pdf [--threshold X] [--executor NAME] [--json]  # not yet on the Apple container executor
 atex log [--json]         # diagnostics and raw log of the last build
 atex adopt [DIR] [--apply] [--json]          # inspect an existing project, propose atex.toml
@@ -82,6 +82,31 @@ Source findings carry file and line, PDF findings the page. Locked files are not
 
 `atex log` prints that raw log followed by its diagnostics. `--json` gives `{v, diagnostics, counts, unparsed, log, raw}`, each diagnostic `{file, line, kind, code, message, context}` with `kind` one of `error`, `warning`, `info` and `code` one of `tex-error`, `missing-file`, `missing-package`, `undefined-reference`, `undefined-citation`, `duplicate-label`, `overfull-hbox`, `overfull-vbox`, `underfull-box`, `font-substitution`, `package-warning`, `rerun-needed`. Errors inside `\input` and `\include` files name the included file. Warning and error lines the parser cannot classify are kept verbatim under `unparsed` with a count.
 
+## Beamer decks
+
+A Beamer project builds the normal slides PDF by default. To build multiple PDFs in one run, list variants in `atex.toml`:
+
+```toml
+[[variants]]
+name = "slides"
+
+[[variants]]
+name = "handout"
+
+[[variants]]
+name = "notes"
+
+[slides]
+maxFrames = 20
+denseChars = 600
+```
+
+`handout` collapses overlays, and `notes` puts speaker notes on the right of each slide. Add `notes-only` to build only the note pages as a separate PDF. Custom variants can set `classOptions`. The runner applies these settings without editing sources. Beamer's notes-only mode produces page diagnostics and page renders.
+
+`atex check` maps PDF page findings to frame numbers, checks an optional `maxFrames` limit, and warns when a page exceeds `denseChars` non-whitespace characters. The default density threshold is 600. The page-box check detects text crossing an edge. Inspect the slide contact sheet as well, since PDF text extraction can drop entirely clipped text.
+
+`atex render --sheet` labels one final overlay per frame, up to 200 frames. `atex render --frames 7,12 --dpi 200` renders the selected frames with all their overlays, up to 20 PDF pages per call. Rendering uses the first configured variant, or the default slides PDF. Frame numbers in check findings and renders are one-based ordinals in that variant’s PDF order, including unnumbered frames. The printed Beamer counter can differ. Findings carry `frame` next to `page` when a map is available. Log diagnostics with an identifiable page carry those fields after a single mapped variant build. If a deck disables navigation, `--pages` and page contact sheets still work, and `--frames` reports a document error.
+
 ## Adopting an existing project
 
 `atex adopt` reads a folder without running anything in it: it proposes the main file and engine, lists `\input`, `\include`, `\includegraphics` and bibliography references with any that are missing, local style files, external packages, a `latexmkrc` and its settings, and symlinks that leave the folder. The preview writes nothing. `--apply` writes only `atex.toml` (with `latexmkrc = false`, so a found latexmkrc never runs) and keeps an existing one. After a build it also lists project files the build never read. To check parity with an earlier PDF, build to a separate path and compare: `atex build --out atex-build`, then `atex compare <old>.pdf atex-build/<main>.pdf`.
@@ -102,6 +127,8 @@ Source findings carry file and line, PDF findings the page. Locked files are not
 | `outside-page-box` | words from `pdftotext -bbox` that cross the page box | warning |
 | `overfull-hbox` | log, boxes wider than `overfullPt` (default 5 pt) | warning |
 | `chktex` | chktex, a curated subset of its warnings | warning |
+| `frame-count` | Beamer navigation ranges and `[slides].maxFrames` | blocking when configured |
+| `dense-frame` | extracted characters per Beamer PDF page, including any note text | warning |
 
 `outside-page-box` sees text that an edge cuts: pdftotext drops glyphs lying wholly outside the page, so text placed entirely off the page does not show up there (an overfull box usually does).
 

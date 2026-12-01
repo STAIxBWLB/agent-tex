@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Report, errorLine, errorSpans, lineSpans, markerCell, paint, resolveColor, terminalText, wrap, wrapSpans, type MarkerName } from "@staix/cli-output";
+import { Report, cellWidth, errorLine, errorSpans, lineSpans, markerCell, paint, resolveColor, terminalText, wrap, wrapSpans, type MarkerName } from "@staix/cli-output";
 
 // Runs the CLI output standard v1 fixtures shipped inside the installed @staix/cli-output package
 // against its own renderer, so a broken install or pin drift fails here. No network, no copied fixtures.
@@ -10,10 +10,11 @@ const pkgRoot = dirname(dirname(fileURLToPath(import.meta.resolve("@staix/cli-ou
 const fixtures = join(pkgRoot, "fixtures", "v1");
 const load = (name: string): any => JSON.parse(readFileSync(join(fixtures, name), "utf8"));
 
-test("installed package is the pinned 0.1.4", () => {
-  expect(JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8")).version).toBe("0.1.4");
+test("installed package is the pinned 0.1.5", () => {
+  expect(JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8")).version).toBe("0.1.5");
 });
 const colors = load("color.json"), markers = load("markers.json"), errors = load("error-line.json");
+const widths = load("width.json");
 const texts = load("text.json"), wraps = load("wrap.json"), spanWraps = load("span-wrap.json");
 for (const c of colors) test(`color ${c.id}`, () => {
   const actual = resolveColor(c.flag, c.env, "tool");
@@ -27,6 +28,7 @@ for (const c of errors) test(`error ${c.id}`, () => {
   expect<unknown>(spans).toEqual(c.spans);
   expect(spans.map(line => paint(line, true))).toEqual(c.colored);
 });
+for (const c of widths) test(`width ${c.id}`, () => expect(cellWidth(c.text)).toBe(c.cells));
 for (const c of texts) test(`text ${c.id}`, () => expect(terminalText(c.input, c.options)).toBe(c.expected));
 for (const c of wraps) test(`wrap ${c.id}`, () => expect(wrap(c.input, c.columns, c.hang, undefined, false, c.split as Parameters<typeof wrap>[5])).toEqual(c.expected));
 for (const c of spanWraps) test(`span wrap ${c.id}`, () => {
@@ -36,6 +38,11 @@ for (const c of spanWraps) test(`span wrap ${c.id}`, () => {
 });
 const reports = readdirSync(join(fixtures, "report")).filter(f => f.endsWith(".json")).sort();
 test("report fixtures are present", () => expect(reports.length).toBeGreaterThan(0));
+test("0.1.5 conformance cases are included", () => {
+  expect(widths.length).toBeGreaterThan(0);
+  expect(texts.some((entry: { id: string }) => entry.id === "esc-before-astral")).toBe(true);
+  expect(reports).toContain("empty-style.json");
+});
 for (const file of reports) {
   const fixture = load(join("report", file));
   test(`report ${fixture.id}`, () => {
@@ -54,7 +61,7 @@ for (const file of reports) {
         case "next": report.next(operation.command); break;
         case "table": report.table(operation.head, operation.rows, operation.flexible, operation.options); break;
         case "summary": report.summary(operation.counts); break;
-        default: throw new Error(`fixture report/${file}: unknown operation ${operation.op}; the installed @staix/cli-output fixtures are newer than this runner: add the operation here or keep the pin at 0.1.4`);
+        default: throw new Error(`fixture report/${file}: unknown operation ${operation.op}; the installed @staix/cli-output fixtures are newer than this runner: add the operation here or keep the pin at 0.1.5`);
       }
     }
     expect(report.render(false)).toEqual(fixture.plain); expect(report.render(true)).toEqual(fixture.colored);

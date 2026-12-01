@@ -1,3 +1,4 @@
+import { readFrameMap, type FrameRange } from "./beamer/framemap.ts";
 // atex build (issue #3): config → snapshot → container → validated output → PDFs, state and receipt.
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -152,6 +153,10 @@ export async function build(opts: BuildOptions, io: BuildIo): Promise<number> {
   let snap;
   try {
     cfg = loadConfig(opts);
+    if (opts.job?.render?.frames) {
+      if (!cfg.slides) return fail(io, 2, "--frames requires a Beamer project", "use --pages for other document classes");
+      if (cfg.variants[0]?.beamerNotes === "only") return fail(io, 2, "notes-only has no Beamer frame map", "use --pages or list a non-notes-only variant first in atex.toml");
+    }
     snap = scan(cfg);
   } catch (error) {
     if (error instanceof ConfigError || error instanceof SnapshotError) return fail(io, 2, error.message, error.next);
@@ -202,9 +207,10 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, executor: Executo
   const docker = dockerArgv(executor.cli, volume, cfg.limits, image);
   if (remote) docker.splice(2, 0, "--name", name);
   const argv = apple ? containerArgv(volume, cfg.limits, image) : executor.command(docker.slice(1));
+  const beamer = cfg.slides && (cfg.variants.length > 0 || opts.job?.check || opts.job?.render);
   const job: Job = {
     v: 1, main: cfg.main, engine: cfg.engine, variants: cfg.variants, dateEpoch: cfg.dateEpoch,
-    shellEscape: cfg.shellEscape, latexmkrc: cfg.latexmkrc, fresh: opts.fresh === true, ...opts.job,
+    shellEscape: cfg.shellEscape, latexmkrc: cfg.latexmkrc, fresh: opts.fresh === true, ...opts.job, ...(beamer ? { beamer: true } : {}),
   };
   const rejected = (error: ProtocolError) => fail(io, 3, `rejected the container output: ${error.message}`, "atex env check; report it if the pinned image is in place");
   let tree = "";
@@ -239,12 +245,19 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, executor: Executo
   if ((res.code === 0) !== (result.status === "ok")) return rejected(new ProtocolError(`exit status ${res.code} disagrees with result.json status ${result.status}`));
 
   const last = join(dir, "last");
+  const frameMaps: Record<string, FrameRange[]> = Object.fromEntries(result.outputs.flatMap(output => {
+    const ranges = readFrameMap(files, output.path.slice(4, -4), output.pages ?? undefined);
+    return ranges.length ? [[output.variant === "default" ? "slides" : output.variant, ranges]] : [];
+  }));
   const stateFailed = (error: unknown) => fail(io, 3, `could not write the build state (${errno(error)})`, `check that ${cfg.stateDir} is writable, or set XDG_STATE_HOME`);
   try {
     mkdirSync(last, { recursive: true });
     writeFileSync(join(last, "log"), log);
     // The recorder file lists what the build read; atex adopt (issue #8) uses it for the unused-file report.
     for (const [name, bytes] of files) if (/^deps\/[^/]+\.fls$/.test(name)) writeFileSync(join(last, name.slice(5)), bytes);
+    const frameFile = join(last, "frames.json");
+    if (beamer) writeFileSync(frameFile, JSON.stringify(frameMaps) + "\n");
+    else rmSync(frameFile, { force: true });
     writeFileSync(join(last, "result.json"), JSON.stringify(result, null, 2) + "\n");
   } catch (error) { return stateFailed(error); }
 
@@ -280,7 +293,7 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, executor: Executo
   }
   commit.finish();
   if (opts.after) return opts.after({ cfg, last, ok: true, result, files, log });
-  if (opts.json) io.out(`${JSON.stringify({ v: 1, status: "ok", receipt: r, outputs: cfg.outputs, steps: result.steps })}\n`);
+  if (opts.json) io.out(`${JSON.stringify({ v: 1, status: "ok", receipt: r, outputs: cfg.outputs, steps: result.steps, ...(beamer ? { frameMaps } : {}) })}\n`);
   else io.out(renderBuild(cfg.outputs, r.outputs.map(output => output.pages), r.id, io.stdout));
   return 0;
 }
