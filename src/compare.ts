@@ -1,6 +1,6 @@
 // atex compare (issue #5): page counts and per-page text similarity of two PDFs. pdftotext runs in the container on a
 // throwaway tmpfs /work (no project cache volume); the host compares the text.
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { resolve } from "node:path";
 import { fail, type BuildIo } from "./build.ts";
 import { ConfigError, userConfig } from "./config.ts";
@@ -77,7 +77,8 @@ export function compareText(a: { path: string; text: string }, b: { path: string
 
 function readPdf(path: string): Uint8Array | string {
   let fd: number;
-  try { fd = openSync(path, "r"); } catch { return `${path} cannot be opened`; }
+  // Nonblocking, so a FIFO or device fails the regular-file check instead of hanging the open (as config.ts reads).
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK); } catch { return `${path} cannot be opened`; }
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) return `${path} is not a regular file`;
@@ -151,6 +152,9 @@ export async function compareCommand(args: string[], json: boolean, io: BuildIo 
   catch (error) {
     if (error instanceof ProtocolError) return fail(tio, 3, `rejected the container output: ${error.message}`, "atex env check");
     throw error;
+  }
+  if ((res.code === 0) !== (output.result.status === "ok")) {
+    return fail(tio, 3, `rejected the container output: exit status ${res.code} disagrees with result.json status ${output.result.status}`, "atex env check; report it with the image version");
   }
   const side = (name: string) => (name.endsWith(":b") || name.endsWith("/b.txt") ? b : a);
   if (output.result.status !== "ok") {

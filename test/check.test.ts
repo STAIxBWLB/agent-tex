@@ -200,4 +200,11 @@ test("AC3: a chktex that timed out or is missing is reported, never read as no w
   expect(run(124)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
   expect(run(124).findings[0]!.message).toContain("timed out");
   expect(run(127).findings[0]!.message).toContain("is not in the image");
+  // No exit record at all (an empty tools list, or none) is a failed check, not a clean one.
+  for (const missing of [[], undefined]) {
+    const r = analyze({ ok: true, requireEvidence: true, log: "", files: out, tools: missing, cfg: cfg({ blocking: ["chktex"] }) });
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r.incomplete).toContain("check/paper.chktex.txt");
+    expect(r.findings.find(f => f.code === "chktex")!.message).toContain("reported no exit code");
+  }
 });

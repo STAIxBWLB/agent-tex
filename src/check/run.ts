@@ -98,12 +98,13 @@ export function analyze(input: CheckInput): CheckReport {
   const pages: Record<string, number | null> = {};
   const incomplete: string[] = [];
   const NEXT = "rerun atex check; if it repeats, run atex env check and report it with the image version";
-  const evidence = (n: string, variant: string | null, entry: string, valid: (t: string) => boolean, codes: CheckCode[]) => {
+  // `tool` is false only for outputs no separate tool produces (the .aux); every other entry needs its own exit record.
+  const evidence = (n: string, variant: string | null, entry: string, valid: (t: string) => boolean, codes: CheckCode[], tool = true) => {
     if (!input.ok || !input.requireEvidence) return;
     const t = text(entry);
     const exit = input.tools?.find(x => x.path === entry)?.exitCode;
     // chktex exits 2 when it prints warnings; every other tool must exit 0.
-    const toolFailed = exit === undefined ? !input.tools : entry.endsWith(".chktex.txt") ? ![0, 1, 2].includes(exit) : exit !== 0;
+    const toolFailed = !tool ? false : exit === undefined ? true : entry.endsWith(".chktex.txt") ? ![0, 1, 2].includes(exit) : exit !== 0;
     if (t !== null && valid(t) && !toolFailed) return;
     incomplete.push(entry);
     const why = t === null ? "missing from the container output" : toolFailed ? `from a tool that ${exit === 124 ? "timed out" : exit === 127 ? "is not in the image" : exit === undefined ? "reported no exit code" : `exited ${exit}`}` : "unreadable";
@@ -112,7 +113,7 @@ export function analyze(input: CheckInput): CheckReport {
   for (const n of names) {
     const variant = variantOf(n);
     evidence(n, variant, `check/${n}.pdfinfo.txt`, t => parsePdfinfo(t).pages !== null, conf.maxPages !== undefined ? ["page-limit"] : []);
-    if (conf.bodyEndLabel) evidence(n, variant, `aux/${n}.aux`, () => true, ["page-limit"]);
+    if (conf.bodyEndLabel) evidence(n, variant, `aux/${n}.aux`, () => true, ["page-limit"], false);
     evidence(n, variant, `check/${n}.pdffonts.txt`, t => /^-+( -+)+\s*$/m.test(t), ["font-not-embedded", "type3-font"]);
     evidence(n, variant, `check/${n}.bbox.html`, t => /<page width=/.test(t), ["outside-page-box"]);
     if (n === names[0]) evidence(n, variant, `check/${n}.chktex.txt`, () => true, ["chktex"]);

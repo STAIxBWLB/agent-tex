@@ -35,7 +35,14 @@ export function missingRender(files: Map<string, Uint8Array>, jobname: string, j
  * staging area, so any failure puts every earlier file back. In the default directory (clean), older PNGs are removed
  * only after the new set is in place. Rename replaces a symlink at a destination instead of following it.
  */
-export function writeRender(files: Map<string, Uint8Array>, dir: string, clean: boolean): RenderReport {
+export class RestoreError extends Error {
+  constructor(readonly files: string[], readonly kept: string, readonly dir: string) {
+    super(`could not put back ${files.join(", ")}; the previous images are kept in ${kept}`);
+  }
+}
+
+/** `rename` exists so a test can fail a restore; callers use the default. */
+export function writeRender(files: Map<string, Uint8Array>, dir: string, clean: boolean, rename: (from: string, to: string) => void = renameSync): RenderReport {
   mkdirSync(dir, { recursive: true });
   const stage = join(dir, `.atex-render-${randomUUID()}`);
   mkdirSync(join(stage, "old"), { recursive: true, mode: 0o700 });
@@ -49,19 +56,29 @@ export function writeRender(files: Map<string, Uint8Array>, dir: string, clean: 
       let existing;
       try { existing = lstatSync(dest); } catch { existing = null; }
       if (existing?.isDirectory()) throw Object.assign(new Error(`${dest} is a directory`), { code: "EISDIR" });
-      try { renameSync(dest, join(stage, "old", e.base)); saved.push(e.base); }
+      try { rename(dest, join(stage, "old", e.base)); saved.push(e.base); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-      renameSync(join(stage, e.base), dest);
+      rename(join(stage, e.base), dest);
       placed.push(e.base);
     }
   } catch (error) {
     for (const base of placed) rmSync(join(dir, base), { force: true });
-    for (const base of saved) { try { renameSync(join(stage, "old", base), join(dir, base)); } catch { /* reported by the caller's error */ } }
+    const unrestored = saved.filter(base => {
+      try { rename(join(stage, "old", base), join(dir, base)); return false; } catch { return true; }
+    });
+    // The staging area holds the only copy of an image that could not be put back: keep it and name it.
+    if (unrestored.length) throw new RestoreError(unrestored, join(stage, "old"), dir);
     rmSync(stage, { recursive: true, force: true });
     throw error;
   }
-  rmSync(stage, { recursive: true, force: true });
-  if (clean) for (const e of readdirSync(dir)) if (e.endsWith(".png") && !placed.includes(e)) rmSync(join(dir, e), { force: true });
+  // The new set is published from here on: leftover cleanup never turns it into a failure.
+  try { rmSync(stage, { recursive: true, force: true }); } catch { /* an empty staging directory is harmless */ }
+  if (clean) {
+    for (const e of readdirSync(dir)) {
+      if (!e.endsWith(".png") || placed.includes(e)) continue;
+      try { if (!lstatSync(join(dir, e)).isDirectory()) rmSync(join(dir, e), { force: true }); } catch { /* a stale image that cannot be removed stays */ }
+    }
+  }
   const pages: { page: number; path: string }[] = [];
   let sheet: string | null = null;
   for (const base of placed) {
@@ -118,7 +135,10 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
       const dir = out ? resolve(cwd, out) : join(ctx.cfg.stateDir, "projects", projectId(ctx.cfg.root), "render");
       let report: RenderReport;
       try { report = writeRender(ctx.files, dir, !out); }
-      catch (error) { return fail(tio, 3, `could not write the page images (${(error as NodeJS.ErrnoException).code ?? String(error)})`, "check that the output directory is writable, or choose another --out"); }
+      catch (error) {
+        if (error instanceof RestoreError) return fail(tio, 3, `could not write the page images, and ${error.message}`, `move the files in ${error.kept} back into ${error.dir}`);
+        return fail(tio, 3, `could not write the page images (${(error as NodeJS.ErrnoException).code ?? String(error)})`, "check that the output directory is writable, or choose another --out");
+      }
       io.out(json ? `${JSON.stringify(report)}\n` : renderRender(report, io.stdout ?? {}));
       return 0;
     },

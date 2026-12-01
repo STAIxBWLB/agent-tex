@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main, type Io } from "../src/cli.ts";
 import { compareArgv, compareText, pagesOf, similarity } from "../src/compare.ts";
 import type { Runner } from "../src/executor/docker.ts";
-import { parsePages, writeRender } from "../src/render.ts";
+import { parsePages, RestoreError, writeRender } from "../src/render.ts";
 import { allowedOutputs, readOutput, readTar, sha256, tar, type Job } from "../src/protocol.ts";
 import { DOC, env, project } from "./helpers.ts";
 
@@ -171,6 +171,20 @@ test("AC6: compare never reads a missing text as an unchanged page, and names th
   const over = cli(root, reply("failed", [["pdftotext:a", 0], ["pdftotext:b", 0]], [], [{ path: "compare/b.txt", bytes: 9, cap: 1, next: "x" }]));
   expect(await main(["compare", "a.pdf", "b.pdf", "--json"], over.io)).toBe(1);
   expect(over.err.join("")).toContain(`text of ${join(root, "b.pdf")}`);
+  // A complete ok tar from a process that exited 1 is refused, as build refuses it.
+  const okTexts = reply("ok", [["pdftotext:a", 0], ["pdftotext:b", 0]], [["compare/a.txt", "x"], ["compare/b.txt", "x"]]);
+  const split = cli(root, async (argv, input) => ({ ...(await okTexts(argv, input)), code: 1 }));
+  expect(await main(["compare", "a.pdf", "b.pdf", "--json"], split.io)).toBe(3);
+  expect(split.err.join("")).toContain("disagrees with result.json status ok");
+});
+
+test("compare refuses a FIFO without blocking on its open", async () => {
+  const root = project({});
+  writeFileSync(join(root, "b.pdf"), "%PDF-1.5 b");
+  expect(Bun.spawnSync(["mkfifo", join(root, "a.pdf")]).exitCode).toBe(0);
+  const c = cli(root, async () => { throw new Error("the container must not start"); });
+  expect(await main(["compare", "a.pdf", "b.pdf", "--json"], c.io)).toBe(2);
+  expect(c.err.join("")).toContain("is not a regular file");
 });
 
 test("AC5: a placement failure puts every earlier file back; an unknown page count writes nothing", async () => {
@@ -200,4 +214,26 @@ test("AC6: thresholds use the exact similarity; a changed page never displays as
   expect(r.pages[0]!.similarity).toBeLessThan(1);
   expect(r).toMatchObject({ status: "changed", changed: [1], failed: true });
   expect(compareText({ path: "a", text: long }, { path: "b", text: edited }, 0.9999).failed).toBe(false);
+});
+
+test("AC5: an image that cannot be put back is kept and named, never deleted", () => {
+  const dir = project({ "paper-1.png": "old1" });
+  mkdirSync(join(dir, "paper-2.png", "x"), { recursive: true });
+  // Fail only the restore of the saved original.
+  const rename = (from: string, to: string) => { if (from.includes("/old/")) throw new Error("EIO"); renameSync(from, to); };
+  let error: unknown;
+  try { writeRender(new Map([["render/paper-1.png", PNG], ["render/paper-2.png", PNG]]), dir, false, rename); } catch (e) { error = e; }
+  expect(error).toBeInstanceOf(RestoreError);
+  const kept = (error as RestoreError).kept;
+  expect((error as RestoreError).files).toEqual(["paper-1.png"]);
+  expect(readFileSync(join(kept, "paper-1.png"), "utf8")).toBe("old1");
+});
+
+test("a stale .png directory in the default render directory does not fail a published render", () => {
+  const dir = project({ "paper-9.png": "stale" });
+  mkdirSync(join(dir, "old-2.png", "x"), { recursive: true });
+  const report = writeRender(new Map([["render/paper-1.png", PNG]]), dir, true);
+  expect(report.pages.map(p => p.page)).toEqual([1]);
+  expect(existsSync(join(dir, "paper-9.png"))).toBe(false);
+  expect(existsSync(join(dir, "paper-1.png"))).toBe(true);
 });
