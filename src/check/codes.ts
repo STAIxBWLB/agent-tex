@@ -5,6 +5,8 @@ export const CHECK_CODES = [
   // Venue rules (issue #14): they run only when atex.toml has a [venue] table.
   "identity-string", "identity-unset", "pdf-author-metadata", "acknowledgments-present", "identifying-link", "page-size",
   "layout-override", "locked-file-modified",
+  // atex ares build (issue #10): a Markdown sentence that is not in the PDF text.
+  "dropped-sentence",
 ] as const;
 export type CheckCode = (typeof CHECK_CODES)[number];
 

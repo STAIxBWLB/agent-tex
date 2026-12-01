@@ -26,6 +26,9 @@ export interface Job {
 /** Issue #5: pdftotext of two PDFs, with no sources and no cache volume. */
 export interface CompareJob { v: 1; mode: "compare" }
 
+/** Issue #10: pandoc of md/manuscript.md to a LaTeX body (natbib citations) and to pandoc JSON, with no sources and no cache volume. */
+export interface PandocJob { v: 1; mode: "pandoc" }
+
 export interface Output { variant: string; path: string; sha256: string; pages: number | null }
 
 export interface Result {
@@ -46,6 +49,7 @@ const enc = new TextEncoder();
 // Caps on what the container may send back. A larger output fails the build instead of being written.
 export const OUTPUT_CAPS = {
   total: 640 << 20, pdf: 512 << 20, log: 64 << 20, fls: 16 << 20, result: 1 << 20, txt: 16 << 20, html: 64 << 20, aux: 16 << 20, png: 32 << 20,
+  tex: 16 << 20, json: 64 << 20,
 } as const;
 
 function octal(buf: Uint8Array, offset: number, width: number, value: number) {
@@ -154,7 +158,7 @@ export function readTar(data: Uint8Array, caps: (name: string) => number): Map<s
 }
 
 /** The output names a job may produce: one jobname per variant, or the main file's name. */
-export function jobnames(job: Job | CompareJob): string[] {
+export function jobnames(job: Job | CompareJob | PandocJob): string[] {
   if ("mode" in job) return [];
   const base = job.main.split("/").pop()!.replace(/\.tex$/, "");
   return job.variants.length ? job.variants.map(v => `${base}-${v.name}`) : [base];
@@ -166,8 +170,13 @@ export async function sha256(data: Uint8Array): Promise<string> {
 
 /** Validate the container's output tar for this job. Returns the result and the PDF bytes by jobname. */
 /** The entries a job may return besides result.json, with their caps. */
-export function allowedOutputs(job: Job | CompareJob): Map<string, number> {
+export function allowedOutputs(job: Job | CompareJob | PandocJob): Map<string, number> {
   const allowed = new Map<string, number>();
+  if ("mode" in job && job.mode === "pandoc") {
+    allowed.set("pandoc/body.tex", OUTPUT_CAPS.tex);
+    allowed.set("pandoc/ast.json", OUTPUT_CAPS.json);
+    return allowed;
+  }
   if ("mode" in job) {
     allowed.set("compare/a.txt", OUTPUT_CAPS.txt);
     allowed.set("compare/b.txt", OUTPUT_CAPS.txt);
@@ -193,7 +202,7 @@ export function allowedOutputs(job: Job | CompareJob): Map<string, number> {
   return allowed;
 }
 
-export async function readOutput(data: Uint8Array, job: Job | CompareJob): Promise<{ result: Result; pdfs: Map<string, Uint8Array>; log: string; files: Map<string, Uint8Array> }> {
+export async function readOutput(data: Uint8Array, job: Job | CompareJob | PandocJob): Promise<{ result: Result; pdfs: Map<string, Uint8Array>; log: string; files: Map<string, Uint8Array> }> {
   if (data.length > OUTPUT_CAPS.total) throw new ProtocolError(`output tar is over ${OUTPUT_CAPS.total} bytes`);
   const names = jobnames(job);
   const allowed = allowedOutputs(job);

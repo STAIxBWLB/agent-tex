@@ -6,6 +6,7 @@ import { envCheck, envPull, exec, type Exec } from "./env.ts";
 import type { Runner } from "./executor/docker.ts";
 import { imageRef, IMAGE, type ImagePin } from "./image.ts";
 import { adoptCommand } from "./adopt/command.ts";
+import { aresCommand } from "./ares/build.ts";
 import { checkCommand } from "./check/run.ts";
 import { cleanCommand } from "./clean.ts";
 import { compareCommand } from "./compare.ts";
@@ -60,6 +61,7 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
   if (args[0] === "compare") return compareCommand(args.slice(1), json, cmdIo, usageOf("atex compare"));
   if (args[0] === "adopt") return adoptCommand(args.slice(1), json, cmdIo, usageOf("atex adopt"));
   if (args[0] === "clean") return cleanCommand(args.slice(1), json, cmdIo, usageOf("atex clean"));
+  if (args[0] === "ares") return aresCommand(args.slice(1), json, cmdIo, usageOf("atex ares build"));
   if (args[0] === "log") return logCommand(args.slice(1), { cwd: io.cwd ?? process.cwd(), json, env: io.env }, io);
   const [command, sub, ...rest] = args;
   if (command === "executor" && sub === "check" && rest.length <= 1 && !rest[0]?.startsWith("-")) {

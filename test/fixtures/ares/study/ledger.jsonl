@@ -1,0 +1,2 @@
+{"v":1,"seq":1,"at":"2026-12-01T00:00:00.000Z","actor":"fixture","type":"study.created","data":{}}
+{"v":1,"seq":2,"at":"2026-12-01T00:01:00.000Z","actor":"fixture","type":"paper.built","data":{"manuscriptSha256":"055714a3929a68122c96c3dad6c04b1a21971b3ca1e2dae6849a94177a7dac12","evidenceSha256":"98e572d18061cf73dcddff315101fa88b740124e607e9d260952f74eda0f60f7","sourceManuscriptSha256":"0027081adf2c959002fb87db4a29b19642c17f0494206e4abfcc376066facd74"}}

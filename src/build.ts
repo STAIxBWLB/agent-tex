@@ -105,7 +105,7 @@ function restored(cause: string, lost: string[]): string {
 }
 
 /** Lock the existing project directory inode. The kernel releases it on close or process exit. */
-function lock(root: string): (() => void) | null {
+export function lock(root: string): (() => void) | null {
   const darwin = process.platform === "darwin";
   if (!darwin && process.platform !== "linux") throw new Error("directory locking requires macOS or Linux");
   const lib = dlopen(darwin ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {

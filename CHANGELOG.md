@@ -5,6 +5,7 @@
 - Add Beamer build variants, frame-aware checks, labelled contact sheets and selected-frame rendering (#7).
 
 - Add `atex new` with eight paper and Beamer starters, and `atex template` to manage local and HTTPS-supplied kits (#6).
+- `atex ares build` (#10): typeset an ares study's built manuscript (pandoc in the container, `article` or `acmart`), refuse stale inputs by the ares ledger hashes, check that every Markdown sentence reaches the PDF (`dropped-sentence`), and write a renderReceipt v1 for `ares paper render record`. Needs an environment image with the pandoc job.
 - `atex adopt` and `atex clean` (#8): read-only project inspection with a proposed `atex.toml` (`--apply` writes only that file), unused-file report from the last build, and fingerprint-confirmed removal of intermediates.
 - Venue rules (#14): template guidelines files (`atex template show ID --guidelines`, `atex guidelines`), a `[venue]` table copied by `atex new`, and eight check codes for anonymity, page size and layout integrity.
 
