@@ -1,6 +1,6 @@
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { ConfigError, findRoot, loadConfig } from "./config.ts";
+import { ConfigError, findRoot, readBounded } from "./config.ts";
 import { renderError, renderFields, renderGuidelines, type OutputStream } from "./output.ts";
 import { addTemplate, findTemplate, listTemplates, lockedHashes, removeTemplate, safePath } from "./templates.ts";
 
@@ -155,7 +155,7 @@ export async function templateCommand(args: string[], json: boolean, io: Templat
 
 function printGuidelines(io: TemplateIo, command: string, json: boolean, bundle: ReturnType<typeof findTemplate>): number {
   if (!bundle.guidelines) throw new ConfigError(`template ${bundle.template.id} has no guidelines file`, `atex template show ${bundle.template.id}`);
-  const text = new TextDecoder().decode(bundle.guidelines);
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bundle.guidelines);
   // Byte for byte: the human form is the file itself, with no framing.
   io.out(json ? `${JSON.stringify({ v: 1, template: bundle.template.id, file: bundle.template.guidelines, guidelines: text })}\n` : renderGuidelines(text));
   return 0;
@@ -166,14 +166,15 @@ export async function guidelinesCommand(args: string[], json: boolean, io: Templ
   if (args.length > 1 || args[0]?.startsWith("-")) return usage("expected at most one project directory");
   try {
     const dir = resolve(io.cwd, args[0] ?? ".");
-    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new ConfigError(`not a directory: ${dir}`, "pass a project directory");
-    const root = findRoot(dir);
-    let id: string | null;
-    try { id = loadConfig({ cwd: root, env: io.env }).template; }
-    catch (error) {
-      if (error instanceof ConfigError && /main/.test(error.message)) id = null; else throw error;
+    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new ConfigError(`not a directory: ${args[0] ?? "."}`, "pass a project directory");
+    // Only the template key is needed, so a project whose main file cannot be resolved still gets its guidelines.
+    const file = join(findRoot(dir), "atex.toml");
+    let id: unknown;
+    if (existsSync(file)) {
+      try { id = (Bun.TOML.parse(readBounded(file, 64 << 10, "atex.toml")) as Record<string, unknown>).template; }
+      catch (error) { if (error instanceof ConfigError) throw error; throw new ConfigError("atex.toml is not valid TOML", "fix the syntax of atex.toml"); }
     }
-    if (!id) throw new ConfigError("atex.toml records no template", "set template = \"<id>\" in atex.toml, or use atex template show ID --guidelines");
+    if (typeof id !== "string" || !id) throw new ConfigError("atex.toml records no template", "set template = \"<id>\" in atex.toml, or use atex template show ID --guidelines");
     return printGuidelines(io, "guidelines", json, findTemplate(id, io.env ?? process.env));
   } catch (error) { return refused(io, "guidelines", json, error); }
 }

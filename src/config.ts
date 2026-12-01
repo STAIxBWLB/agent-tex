@@ -106,7 +106,7 @@ export function parseVenue(value: unknown, where: string, inTemplate = false): V
   const lockedFiles = (value.lockedFiles as string[] | undefined) ?? [];
   const lockedSha256 = (value.lockedSha256 as Record<string, string> | undefined) ?? {};
   if (!inTemplate) for (const f of lockedFiles) if (!lockedSha256[f]) {
-    throw new ConfigError(`${where} [venue]: locked file ${f} has no recorded lockedSha256`, "add its hash from the template, or remove it from lockedFiles");
+    throw new ConfigError(`${where} [venue]: locked file ${f} has no recorded lockedSha256`, "run atex new with the template in an empty folder and copy lockedSha256 from its atex.toml, or remove the file from lockedFiles");
   }
   return {
     anonymous: value.anonymous === true, identity: (value.identity as string[] | undefined) ?? [], allowHosts: ((value.allowHosts as string[] | undefined) ?? []).map(h => h.toLowerCase()),

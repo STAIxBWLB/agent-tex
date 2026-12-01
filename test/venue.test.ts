@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { analyze, projectBytes, projectReader, projectTexFiles, type CheckInput } from "../src/check/run.ts";
 import { bboxPages, layoutOverrides, pdfVenueFindings } from "../src/check/venue.ts";
@@ -39,7 +39,7 @@ function venueReport(root: string, files: Record<string, string>) {
   const cfg = loadConfig({ cwd: root, env: env(root) });
   const input: CheckInput = {
     cfg, ok: true, log: "", files: new Map(Object.entries(files).map(([k, v]) => [k, enc.encode(v)])),
-    read: projectReader(root), texFiles: () => projectTexFiles(root), readBytes: projectBytes(root),
+    read: projectReader(root), texFiles: () => projectTexFiles(cfg), readBytes: projectBytes(root),
   };
   return analyze(input);
 }
@@ -109,12 +109,23 @@ test("AC3: each layout-override class is flagged with file and line; commented a
     ["paper.tex", 2, "space-saving package"], ["paper.tex", 3, "space-saving package"],
     ["paper.tex", 6, "layout dimension assignment"], ["paper.tex", 7, "layout dimension assignment"], ["paper.tex", 8, "layout dimension assignment"],
     ["paper.tex", 9, "line spacing change"], ["paper.tex", 10, "line spacing change"],
-    ["paper.tex", 12, "negative \\vspace, \\vskip or \\hspace"], ["paper.tex", 14, "negative \\vspace, \\vskip or \\hspace"],
-    ["paper.tex", 15, "negative \\vspace, \\vskip or \\hspace"], ["paper.tex", 17, "\\geometry call"],
+    ["paper.tex", 12, "negative \\vspace, \\vskip, \\hspace or \\hskip"], ["paper.tex", 14, "negative \\vspace, \\vskip, \\hspace or \\hskip"],
+    ["paper.tex", 15, "negative \\vspace, \\vskip, \\hspace or \\hskip"], ["paper.tex", 17, "\\geometry call"],
+    ["paper.tex", 18, "space-saving package"], ["paper.tex", 21, "space-saving package"],
+    ["paper.tex", 23, "layout dimension assignment"], ["paper.tex", 24, "layout dimension assignment"],
+    ["paper.tex", 25, "layout dimension assignment"], ["paper.tex", 26, "line spacing change"],
   ]);
   expect(report.findings.filter(f => f.code === "layout-override").every(f => f.severity === "blocking")).toBe(true);
   expect(report.findings.some(f => f.file === "venue-layout.tex")).toBe(false);
   expect(report.findings.filter(f => f.code === "locked-file-modified")).toEqual([]);
+});
+
+test("the layout scan covers exactly the files the snapshot sends", () => {
+  const root = copy("layout");
+  writeFileSync(join(root, "draft.tex"), "\\vspace{-1cm}\n");
+  writeFileSync(join(root, ".atexignore"), "draft.tex\n");
+  const report = venueReport(root, {});
+  expect(report.findings.some(f => f.file === "draft.tex")).toBe(false);
 });
 
 test("layout-override is a warning without layoutLock", () => {
@@ -129,9 +140,29 @@ test("AC4: editing a locked style file yields locked-file-modified; a missing on
   const root = copy("layout");
   writeFileSync(join(root, "venue.sty"), readFileSync(join(root, "venue.sty"), "utf8").replace("6.5in", "7in"));
   const report = venueReport(root, {});
-  expect(report.findings.filter(f => f.code === "locked-file-modified")).toMatchObject([{ file: "venue.sty", severity: "blocking", message: "locked file venue.sty differs from the template's copy" }]);
+  expect(report.findings.filter(f => f.code === "locked-file-modified")).toMatchObject([{ file: "venue.sty", severity: "blocking", message: expect.stringContaining("locked file venue.sty differs from the template's copy; restore") }]);
   expect(layoutOverrides("venue.sty", readFileSync(join(root, "venue.sty"), "utf8"))).toHaveLength(1); // .sty files are never scanned
   expect(report.findings.some(f => f.code === "layout-override" && f.file === "venue.sty")).toBe(false);
+});
+
+test("a locked file under a symlinked directory is never read from outside the root", () => {
+  const root = copy("layout");
+  const outside = project({ "venue.sty": readFileSync(join(root, "venue.sty"), "utf8") });
+  mkdirSync(join(root, "styles"));
+  renameSync(join(root, "venue.sty"), join(root, "styles", "venue.sty"));
+  symlinkSync(outside, join(root, "linked"));
+  writeFileSync(join(root, "atex.toml"), readFileSync(join(root, "atex.toml"), "utf8").replaceAll("\"venue.sty\"", "\"linked/venue.sty\""));
+  expect(projectBytes(root)("linked/venue.sty")).toBe("resolves outside the project");
+});
+
+test("two-column pages: a right-column heading and a name broken across right-column lines are found", () => {
+  const venue = { anonymous: true, identity: ["Ada Example"], allowHosts: [], layoutLock: false, lockedFiles: [], lockedSha256: {} };
+  const word = (x: number, y: number, t: string) => `<word xMin="${x}" yMin="${y - 8}" xMax="${x + 30}" yMax="${y}">${t}</word>`;
+  const left = [0, 1, 2, 3, 4].map(i => word(60, 100 + i * 12, `left${i}`) + word(95, 100 + i * 12, "text"));
+  const right = [word(320, 100, "ACKNOWLEDGMENTS"), word(320, 112, "We"), word(355, 112, "thank"), word(390, 112, "Ada"), word(320, 124, "Example"), word(355, 124, "here."), word(320, 136, "More.")];
+  const html = `<doc><page width="612" height="792">${[...left, ...right].join("")}</page></doc>`;
+  const codes = pdfVenueFindings(venue, bboxPages(html), "").map(f => f.code).sort();
+  expect(codes).toEqual(["acknowledgments-present", "identity-string"]);
 });
 
 test("AC5 (unit): a page that is not the configured size yields page-size, blocking", () => {
@@ -215,6 +246,27 @@ test("a template with locked files records their SHA-256 in atex.toml, and its g
   const report = venueReport(join(kit, "p"), {});
   expect(report.findings.filter(f => f.code === "locked-file-modified")).toEqual([]);
   expect(existsSync(join(kit, "p", "guidelines.md"))).toBe(false);
+});
+
+test("a guidelines file with a UTF-8 BOM prints byte for byte", async () => {
+  const kit = project({
+    "template.toml": "id = \"bomkit\"\nkind = \"paper\"\nengine = \"pdflatex\"\ndescription = \"b\"\nfiles = [\"paper.tex\"]\nguidelines = \"g.md\"\n",
+    "paper.tex": "x", "g.md": "\ufeff# Guidelines\n",
+  });
+  const run = cli(kit);
+  run.io.env = { ...env(kit), XDG_CONFIG_HOME: `${kit}-config` };
+  expect(await main(["template", "add", kit], run.io)).toBe(0);
+  run.out.length = 0;
+  expect(await main(["template", "show", "bomkit", "--guidelines"], run.io)).toBe(0);
+  expect(Buffer.from(run.text())).toEqual(readFileSync(join(kit, "g.md")));
+});
+
+test("locked files must match a files entry exactly", async () => {
+  const kit = project({
+    "template.toml": "id = \"casekit\"\nkind = \"paper\"\nengine = \"pdflatex\"\ndescription = \"c\"\nfiles = [\"paper.tex\", \"Venue.sty\"]\n\n[venue]\nlockedFiles = [\"venue.sty\"]\n",
+    "paper.tex": "x", "Venue.sty": "y",
+  });
+  await expect(main(["template", "add", kit], cli(kit).io)).resolves.toBe(2);
 });
 
 test("guidelines files: at most 64 KiB, UTF-8, not listed in files", async () => {

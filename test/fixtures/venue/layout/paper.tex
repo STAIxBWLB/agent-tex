@@ -15,4 +15,14 @@ More text. % \vspace{-5mm} in a comment is not flagged
 \vskip -3pt
 Fine: \vspace{2mm}\includegraphics[width=0.5\textwidth]{x}
 \geometry{top=1cm}
+\usepackage[
+  margin=1cm
+]{geometry}
+\usepackage{amsmath,
+  titlesec}
+\textwidth=\dimexpr\linewidth-1cm\relax
+\topmargin=-\baselineskip
+\advance\textheight by 1cm
+\linespread 0.9
+Reads are fine: \hsize=\dimexpr\textwidth-4pt\relax \the\textwidth. 0.5\textwidth and \setlength{\parindent}{0.1\textwidth}
 \end{document}

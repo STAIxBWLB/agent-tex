@@ -111,7 +111,7 @@ function parseManifest(bytes: Uint8Array): Template {
   }
   if (data.venue !== undefined) {
     const { identity: _i, lockedSha256: _h, ...venue } = parseVenue(data.venue, "template.toml", true);
-    for (const f of venue.lockedFiles) if (entries.get(f.normalize("NFC").toLowerCase()) !== false) throw invalid(`template locked file is not in files: ${f}`);
+    for (const f of venue.lockedFiles) if (!data.files.includes(f) || f.endsWith("/")) throw invalid(`template locked file is not in files: ${f}`);
     data.venue = venue;
   }
   return data as Template;
@@ -120,7 +120,11 @@ function parseManifest(bytes: Uint8Array): Template {
 /** SHA-256 of each locked file as the template ships it, for atex new to record. */
 export function lockedHashes(bundle: TemplateBundle): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const f of bundle.template.venue?.lockedFiles ?? []) out[f] = createHash("sha256").update(bundle.files.get(f) ?? new Uint8Array()).digest("hex");
+  for (const f of bundle.template.venue?.lockedFiles ?? []) {
+    const bytes = bundle.files.get(f);
+    if (!bytes) throw invalid(`template locked file is not in files: ${f}`);
+    out[f] = createHash("sha256").update(bytes).digest("hex");
+  }
   return out;
 }
 
