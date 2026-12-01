@@ -71,7 +71,7 @@ export function renderLog(value: LogReport, raw: string, file: string, stream: O
     .bullet(error ? "fail" : warning ? "warn" : "ok", `${error} errors, ${warning} warnings, ${info} info`);
   for (const d of value.diagnostics) {
     const where = d.file ? `${d.file}${d.line === null ? "" : `:${d.line}`}: ` : "";
-    report.bullet(d.kind === "error" ? "fail" : d.kind === "warning" ? "warn" : "unknown", `${where}${d.code}: ${d.message}`, true);
+    report.bullet(d.kind === "error" ? "fail" : d.kind === "warning" ? "warn" : "unknown", `${where}${d.code}: ${d.message}${d.frame ? ` (frame ${d.frame})` : ""}`, true);
   }
   report.kv([["unparsed", String(value.unparsed.count)], ["log", file]]);
   return `${raw}${raw.endsWith("\n") ? "" : "\n"}${render(report, stream)}`;
@@ -89,7 +89,7 @@ export function renderCheck(value: CheckReport, log: string, stream: OutputStrea
     for (const d of value.errors) report.bullet("fail", `${d.file ?? "?"}${d.line === null ? "" : `:${d.line}`}: ${d.message}`, true);
   } else report.bullet(blocking ? "fail" : warning ? "warn" : "ok", `${blocking} blocking, ${warning} warnings`);
   for (const f of value.findings) {
-    const where = f.file ? `${f.file}${f.line ? `:${f.line}` : ""}: ` : f.page ? `page ${f.page}: ` : "";
+    const where = f.file ? `${f.file}${f.line ? `:${f.line}` : ""}: ` : f.page ? `page ${f.page}${f.frame ? ` (frame ${f.frame})` : ""}: ` : "";
     report.bullet(f.severity === "blocking" ? "fail" : "warn", `${f.code}: ${where}${f.message}${f.variant ? ` [${f.variant}]` : ""}`, true);
   }
   const pages = Object.entries(value.pages).map(([k, v]) => (k === "default" ? `${v ?? "?"}` : `${k} ${v ?? "?"}`)).join(", ");
@@ -98,7 +98,7 @@ export function renderCheck(value: CheckReport, log: string, stream: OutputStrea
 
 export function renderRender(value: RenderReport, stream: OutputStream = {}): string {
   const report = reportFor(stream).header("atex", "render");
-  for (const p of value.pages) report.bullet("ok", p.path);
+  for (const p of value.pages) report.bullet("ok", p.frame ? `${p.path} (frame ${p.frame}, page ${p.page})` : p.path);
   if (value.sheet) report.bullet("ok", `${value.sheet} (contact sheet)`);
   return render(report, stream);
 }
@@ -187,9 +187,9 @@ const COMMANDS = {
     example: "atex check --json",
   },
   render: {
-    usage: "atex render [MAIN] [--pages N-M] [--dpi N] [--sheet] [--out DIR] [--executor NAME] [--json]",
+    usage: "atex render [MAIN] [--pages N-M | --frames N,M] [--dpi N] [--sheet] [--out DIR] [--executor NAME] [--json]",
     summary: "Build, then render pages to PNG (state directory by default)",
-    flags: [["--pages N-M", "Pages to render, at most 20 (default 1-3)"], ["--dpi N", "Resolution, 30 to 300 (default 110)"], ["--sheet", "Add a contact sheet"], ["--out DIR", "Write the PNGs to DIR"], ["--executor NAME", "Select a build executor"], ["--json", "Emit the PNG paths"]],
+    flags: [["--frames N,M", "Render selected Beamer frames and overlays"], ["--pages N-M", "Pages to render, at most 20 (default 1-3)"], ["--dpi N", "Resolution, 30 to 300 (default 110)"], ["--sheet", "Add a contact sheet"], ["--out DIR", "Write the PNGs to DIR"], ["--executor NAME", "Select a build executor"], ["--json", "Emit the PNG paths"]],
     example: "atex render --pages 1-3 --sheet",
   },
   compare: {

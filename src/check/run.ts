@@ -1,3 +1,5 @@
+import { frameForPage, parseFrameMap, type FrameRange } from "../beamer/framemap.ts";
+import { slideFindings } from "./slides.ts";
 // atex check (issue #5): a build with the check step, then host-side findings from the log, the raw PDF tool outputs and the sources.
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
@@ -16,6 +18,7 @@ export interface Finding {
   file: string | null;
   line: number | null;
   page: number | null;
+  frame?: number | null;
   variant: string | null;
   message: string;
 }
@@ -25,6 +28,7 @@ export interface CheckReport {
   status: "ok" | "failed" | "build-failed";
   counts: { blocking: number; warning: number };
   pages: Record<string, number | null>;
+  frameMaps?: Record<string, FrameRange[]>;
   findings: Finding[];
   /** Log errors of a failed build, which stop the PDF checks. */
   errors: Diagnostic[];
@@ -37,7 +41,7 @@ const GENERATED = /\.(aux|bbl|toc|lof|lot|ind|idx|gls|glo|nav|snm|out|bcf|run\.x
 const dec = new TextDecoder();
 
 export interface CheckInput {
-  cfg: Pick<Config, "root" | "main" | "variants" | "check">;
+  cfg: Pick<Config, "root" | "main" | "variants" | "check" | "slides">;
   ok: boolean;
   /** Exit codes of the container tools, from result.json. */
   tools?: { path: string; exitCode: number }[];
@@ -66,8 +70,9 @@ export function analyze(input: CheckInput): CheckReport {
   const conf = cfg.check;
   const findings: Finding[] = [];
   const seen = new Set<string>();
+  const maps = new Map<string, FrameRange[]>();
   const add = (f: Omit<Finding, "severity" | "page" | "variant"> & { page?: number | null; variant?: string | null }) => {
-    const key = `${f.code}\0${f.file}\0${f.line}\0${f.page ?? ""}\0${f.message}`;
+    const key = `${f.code}\0${f.file}\0${f.line}\0${f.variant ?? ""}\0${f.page ?? ""}\0${f.message}`;
     if (seen.has(key)) return;
     seen.add(key);
     findings.push({ page: null, variant: null, ...f, severity: conf.blocking.includes(f.code) ? "blocking" : "warning" });
@@ -120,6 +125,10 @@ export function analyze(input: CheckInput): CheckReport {
     const info = text(`check/${n}.pdfinfo.txt`);
     const total = info === null ? null : parsePdfinfo(info).pages;
     if (info !== null) pages[variant ?? "default"] = total;
+    const notesOnly = cfg.variants.find(v => v.name === variant)?.beamerNotes === "only";
+    const frames = cfg.slides && !notesOnly
+      ? parseFrameMap(text(`nav/${n}.nav`) ?? "", total ?? undefined) : [];
+    if (frames.length) maps.set(variant ?? "slides", frames);
     if (conf.maxPages !== undefined && info !== null) {
       let counted = total;
       let what = "the PDF";
@@ -137,7 +146,23 @@ export function analyze(input: CheckInput): CheckReport {
       if (/^Type 3$/i.test(font.type)) add({ code: "type3-font", file: null, line: null, variant, message: `font ${font.name} is a Type 3 (bitmap or drawn) font` });
     }
     for (const w of outsidePageBox(text(`check/${n}.bbox.html`) ?? "")) {
-      add({ code: "outside-page-box", file: null, line: null, variant, page: w.page, message: `text "${w.text}" crosses the page box (${w.box.map(v => v.toFixed(1)).join(", ")} on ${w.pageSize[0].toFixed(1)} x ${w.pageSize[1].toFixed(1)} pt)` });
+      add({ code: "outside-page-box", file: null, line: null, variant, page: w.page, ...(cfg.slides && !notesOnly ? { frame: frameForPage(frames, w.page) } : {}), message: `text "${w.text}" crosses the page box (${w.box.map(v => v.toFixed(1)).join(", ")} on ${w.pageSize[0].toFixed(1)} x ${w.pageSize[1].toFixed(1)} pt)` });
+    }
+    if (cfg.slides && input.ok) {
+      if (!notesOnly && !frames.length) {
+        const nav = `nav/${n}.nav`;
+        incomplete.push(nav);
+        if (cfg.slides.maxFrames !== undefined) add({
+          code: "frame-count", file: null, line: null, variant,
+          message: "could not verify maxFrames because the Beamer frame map is missing or invalid. Run atex env check and rebuild",
+        });
+      }
+      const entry = `check/${n}.text.txt`;
+      evidence(n, variant, entry, () => true, ["dense-frame"]);
+      const pageText = input.requireEvidence && input.tools?.find(tool => tool.path === entry)?.exitCode !== 0 ? null : text(entry);
+      for (const finding of slideFindings(frames, pageText, cfg.slides)) {
+        add({ ...finding, variant, file: null, line: null, ...(notesOnly ? {} : { frame: finding.page === null ? null : frameForPage(frames, finding.page) }) });
+      }
     }
     for (const c of parseChktex(text(`check/${n}.chktex.txt`) ?? "")) {
       add({ code: "chktex", file: rel(c.file), line: c.line, message: `warning ${c.number}: ${c.message}` });
@@ -174,6 +199,7 @@ export function analyze(input: CheckInput): CheckReport {
   return {
     v: 1, status: !input.ok ? "build-failed" : blocking ? "failed" : "ok", counts: { blocking, warning: findings.length - blocking }, pages, findings,
     errors: input.ok ? [] : report.diagnostics.filter(d => d.kind === "error"), incomplete,
+    ...(cfg.slides ? { frameMaps: Object.fromEntries(maps) } : {}),
   };
 }
 

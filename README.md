@@ -21,7 +21,7 @@ atex new paper|slides DIR [--template ID] [--title TITLE] [--author AUTHOR] [--f
 atex template list | show ID | add DIR_OR_URL | remove ID
 atex build [MAIN] [--out PATH] [--fresh] [--json]
 atex check [MAIN] [--executor NAME] [--json]  # build, then the checks below; exit 1 on a blocking finding
-atex render [MAIN] [--pages N-M] [--dpi N] [--sheet] [--out DIR] [--executor NAME] [--json]
+atex render [MAIN] [--pages N-M | --frames N,M] [--dpi N] [--sheet] [--out DIR] [--executor NAME] [--json]
 atex compare A.pdf B.pdf [--threshold X] [--executor NAME] [--json]  # not yet on the Apple container executor
 atex log [--json]         # diagnostics and raw log of the last build
 atex adopt [DIR] [--apply] [--json]          # inspect an existing project, propose atex.toml
@@ -50,6 +50,31 @@ User templates live under `$XDG_CONFIG_HOME/atex/templates` (default `~/.config/
 `atex build` copies the project into the container as a tar stream, runs latexmk there, and writes back only the PDF. Intermediates stay in a per-project cache volume, so an unchanged rebuild is fast; `--fresh` starts that cache over. A failed build leaves an existing PDF untouched. The last log, result and receipt go to `$XDG_STATE_HOME/atex/projects/<id>/last/` (default `~/.local/state`).
 
 `atex log` prints that raw log followed by its diagnostics. `--json` gives `{v, diagnostics, counts, unparsed, log, raw}`, each diagnostic `{file, line, kind, code, message, context}` with `kind` one of `error`, `warning`, `info` and `code` one of `tex-error`, `missing-file`, `missing-package`, `undefined-reference`, `undefined-citation`, `duplicate-label`, `overfull-hbox`, `overfull-vbox`, `underfull-box`, `font-substitution`, `package-warning`, `rerun-needed`. Errors inside `\input` and `\include` files name the included file. Warning and error lines the parser cannot classify are kept verbatim under `unparsed` with a count.
+
+## Beamer decks
+
+A Beamer project builds the normal slides PDF by default. To build multiple PDFs in one run, list variants in `atex.toml`:
+
+```toml
+[[variants]]
+name = "slides"
+
+[[variants]]
+name = "handout"
+
+[[variants]]
+name = "notes"
+
+[slides]
+maxFrames = 20
+denseChars = 600
+```
+
+`handout` collapses overlays, and `notes` puts speaker notes on the right of each slide. Add `notes-only` to build only the note pages as a separate PDF. Custom variants can set `classOptions`. The runner applies these settings without editing sources. Beamer's notes-only mode produces page diagnostics and page renders.
+
+`atex check` maps PDF page findings to frame numbers, checks an optional `maxFrames` limit, and warns when a page exceeds `denseChars` non-whitespace characters. The default density threshold is 600. The page-box check detects text crossing an edge. Inspect the slide contact sheet as well, since PDF text extraction can drop entirely clipped text.
+
+`atex render --sheet` labels one final overlay per frame, up to 200 frames. `atex render --frames 7,12 --dpi 200` renders the selected frames with all their overlays, up to 20 PDF pages per call. Rendering uses the first configured variant, or the default slides PDF.
 
 ## Adopting an existing project
 
