@@ -1,6 +1,6 @@
 // Container tests for P4 (issue #5): opt-in, they run only with ATEX_TEST_IMAGE (CI sets atex:test after building it).
 import { describe, expect, test } from "bun:test";
-import { cpSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main, type Io } from "../src/cli.ts";
 import { exec } from "../src/env.ts";
@@ -82,5 +82,24 @@ describe.skipIf(!IMAGE)("atex check, render and compare in the container", () =>
     const changed = await atex(root, ["compare", "first.pdf", "paper.pdf", "--threshold", "0.99"]);
     expect(changed.code).toBe(1);
     expect(changed.json).toMatchObject({ status: "changed", changed: [2] });
+  }, LONG);
+});
+
+describe.skipIf(!IMAGE)("atex adopt parity flow in the container (issue #8)", () => {
+  test("AC3/AC5: the adopted multi-file fixture builds, matches its reference PDF's page count, and its latexmkrc never runs", async () => {
+    const root = project({});
+    cpSync(join(import.meta.dir, "fixtures", "adopt", "article"), root, { recursive: true });
+    const adopted = await atex(root, ["adopt", ".", "--apply"]);
+    expect(adopted.json.status).toBe("applied");
+    const built = await atex(root, ["build", "--out", "atex-build"]);
+    expect(built.code).toBe(0);
+    expect(existsSync(join(root, "ATEX_LATEXMKRC_RAN"))).toBe(false);
+    const parity = await atex(root, ["compare", "main.pdf", "atex-build/main.pdf"]);
+    expect(parity.code).toBe(0);
+    expect(parity.json.a.pages).toBe(parity.json.b.pages);
+    expect(parity.json.a.pages).toBeGreaterThan(0);
+    // The unused-file report sees what the build read.
+    const after = await atex(root, ["adopt", "."]);
+    expect(after.json.unused).toEqual([]);
   }, LONG);
 });

@@ -5,3 +5,4 @@ node_modules/
 .agenthub/config.local.json
 .agenthub/routing.local.toml
 !test/fixtures/log/*.log
+!test/fixtures/adopt/**/*.log

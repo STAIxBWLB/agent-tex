@@ -10,7 +10,9 @@ export class SnapshotError extends Error {
 
 // Never sent, whatever .atexignore says (AGENTS.md: secrets and .git never enter the snapshot).
 const SECRETS = [".git", ".env*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ecdsa*", "id_ed25519*", ".npmrc", ".netrc"];
-const DEFAULTS = ["node_modules", ...["aux", "log", "fls", "fdb_latexmk", "synctex.gz", "out", "toc", "nav", "snm", "vrb", "blg", "bcf", "run.xml"].map(ext => `*.${ext}`)];
+/** LaTeX intermediates left out of the snapshot; atex clean (issue #8) deletes only files with these extensions. */
+export const INTERMEDIATE_EXTS = ["aux", "log", "fls", "fdb_latexmk", "synctex.gz", "out", "toc", "nav", "snm", "vrb", "blg", "bcf", "run.xml"] as const;
+export const DEFAULTS = ["node_modules", ...INTERMEDIATE_EXTS.map(ext => `*.${ext}`)];
 
 interface Rule { glob: Bun.Glob; negate: boolean; dirOnly: boolean }
 

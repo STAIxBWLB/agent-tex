@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add `atex new` with eight paper and Beamer starters, and `atex template` to manage local and HTTPS-supplied kits (#6).
+- `atex adopt` and `atex clean` (#8): read-only project inspection with a proposed `atex.toml` (`--apply` writes only that file), unused-file report from the last build, and fingerprint-confirmed removal of intermediates.
 
 ## [0.2.0] - 2026-12-01
 

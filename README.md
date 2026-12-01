@@ -24,6 +24,8 @@ atex check [MAIN] [--executor NAME] [--json]  # build, then the checks below; ex
 atex render [MAIN] [--pages N-M] [--dpi N] [--sheet] [--out DIR] [--executor NAME] [--json]
 atex compare A.pdf B.pdf [--threshold X] [--executor NAME] [--json]  # not yet on the Apple container executor
 atex log [--json]         # diagnostics and raw log of the last build
+atex adopt [DIR] [--apply] [--json]          # inspect an existing project, propose atex.toml
+atex clean [DIR] [--confirm FINGERPRINT] [--json]  # list intermediates; delete them only with the fingerprint
 atex env check [--json]   # container runtime, pinned image present or not
 atex env pull [--json]    # pull the pinned image
 atex --version
@@ -48,6 +50,12 @@ User templates live under `$XDG_CONFIG_HOME/atex/templates` (default `~/.config/
 `atex build` copies the project into the container as a tar stream, runs latexmk there, and writes back only the PDF. Intermediates stay in a per-project cache volume, so an unchanged rebuild is fast; `--fresh` starts that cache over. A failed build leaves an existing PDF untouched. The last log, result and receipt go to `$XDG_STATE_HOME/atex/projects/<id>/last/` (default `~/.local/state`).
 
 `atex log` prints that raw log followed by its diagnostics. `--json` gives `{v, diagnostics, counts, unparsed, log, raw}`, each diagnostic `{file, line, kind, code, message, context}` with `kind` one of `error`, `warning`, `info` and `code` one of `tex-error`, `missing-file`, `missing-package`, `undefined-reference`, `undefined-citation`, `duplicate-label`, `overfull-hbox`, `overfull-vbox`, `underfull-box`, `font-substitution`, `package-warning`, `rerun-needed`. Errors inside `\input` and `\include` files name the included file. Warning and error lines the parser cannot classify are kept verbatim under `unparsed` with a count.
+
+## Adopting an existing project
+
+`atex adopt` reads a folder without running anything in it: it proposes the main file and engine, lists `\input`, `\include`, `\includegraphics` and bibliography references with any that are missing, local style files, external packages, a `latexmkrc` and its settings, and symlinks that leave the folder. The preview writes nothing. `--apply` writes only `atex.toml` (with `latexmkrc = false`, so a found latexmkrc never runs) and keeps an existing one. After a build it also lists project files the build never read. To check parity with an earlier PDF, build to a separate path and compare: `atex build --out atex-build`, then `atex compare <old>.pdf atex-build/<main>.pdf`.
+
+`atex clean` lists TeX intermediates in the folder (the snapshot's intermediate patterns; never PDFs, `.bbl`, `.git` or symlinks) with a fingerprint over their paths, sizes and times. `--confirm FINGERPRINT` deletes them only when the list is unchanged since the preview, and exits 2 otherwise.
 
 ## Checks, page images and compare
 

@@ -243,6 +243,8 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, executor: Executo
   try {
     mkdirSync(last, { recursive: true });
     writeFileSync(join(last, "log"), log);
+    // The recorder file lists what the build read; atex adopt (issue #8) uses it for the unused-file report.
+    for (const [name, bytes] of files) if (/^deps\/[^/]+\.fls$/.test(name)) writeFileSync(join(last, name.slice(5)), bytes);
     writeFileSync(join(last, "result.json"), JSON.stringify(result, null, 2) + "\n");
   } catch (error) { return stateFailed(error); }
 

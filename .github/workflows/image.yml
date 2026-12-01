@@ -4,7 +4,7 @@ name: Image
 # The pin job fails when src/image.ts and the registry disagree (issue #2 AC4).
 on:
   pull_request:
-    paths: [image/**, src/**, templates/**, test/container.test.ts, test/container-check.test.ts, test/fixtures/check/**, test/executor/**, .github/workflows/image.yml]
+    paths: [image/**, src/**, templates/**, test/container.test.ts, test/container-check.test.ts, test/fixtures/check/**, test/fixtures/adopt/**, test/executor/**, .github/workflows/image.yml]
   push:
     branches: [main]
     paths: [image/**, src/image.ts, .github/workflows/image.yml]
