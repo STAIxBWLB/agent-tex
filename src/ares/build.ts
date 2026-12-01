@@ -1,5 +1,6 @@
 // atex ares build (issue #10): an ares study's built manuscript to a venue PDF and a renderReceipt v1 for `ares paper render record`.
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { bibKeys } from "../bib.ts";
@@ -44,6 +45,12 @@ function canonical(path: string): string {
   return join(realpathSync(dir), ...rest);
 }
 const inside = (path: string, root: string) => path === root || path.startsWith(root + sep);
+/** The first link under an atex-owned state directory (atex creates none, so one could redirect a write), or null. */
+function linkIn(dir: string): string | null {
+  if (!existsSync(dir)) return null;
+  const hit = readdirSync(dir, { recursive: true, withFileTypes: true }).find(e => e.isSymbolicLink());
+  return hit ? join(hit.parentPath, hit.name) : null;
+}
 const shellQuote = (arg: string) => /^[A-Za-z0-9_./:@%+=,-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, "'\\''")}'`;
 
 /** pandoc in a throwaway container (no project cache), like atex compare. */
@@ -121,6 +128,8 @@ export async function aresCommand(args: string[], json: boolean, io: AresIo, usa
     if ([home, state, buildState].some(p => inside(canonical(p), inputs.root))) {
       return fail(tio, 2, "the atex state directory is inside the study", "set XDG_STATE_HOME to a directory outside the study");
     }
+    const link = linkIn(state) ?? linkIn(buildState);
+    if (link) return fail(tio, 2, `the atex state has a link at ${link}, which could redirect writes`, `remove ${link}; atex creates no links in its state`);
     if (inside(canonical(outPath), canonical(state))) return fail(tio, 2, "--out points into the atex state directory, which atex ares build replaces", "choose an --out outside the atex state directory");
     const chosen = template ?? inputs.meta.template ?? "article";
     if (!(ARES_TEMPLATES as readonly string[]).includes(chosen)) {
@@ -207,7 +216,10 @@ export async function aresCommand(args: string[], json: boolean, io: AresIo, usa
                 atexReceipt: (JSON.parse(readFileSync(join(ctx.last, "receipt.json"), "utf8")) as { id: string }).id,
               };
               receiptPath = join(state, "render-receipt.json");
-              writeFileSync(receiptPath, JSON.stringify(receipt, null, 2) + "\n");
+              // Staged and renamed: the rename replaces whatever sits at the path instead of writing through it.
+              const staged = join(state, `.render-receipt-${randomUUID()}.tmp`);
+              writeFileSync(staged, JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
+              renameSync(staged, receiptPath);
             } catch (error) { return fail(tio, 3, `could not write the render receipt (${(error as Error).message})`, STATE_NEXT); }
           }
           const next = receiptPath ? ["ares", "paper", "render", "record", inputs.root, "--file", ctx.cfg.outputs[0]!, "--receipt", receiptPath].map(shellQuote).join(" ") : null;

@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { citedKeys, droppedSentences, imageTargets, paragraphs, texEscape, wrap } from "../src/ares/convert.ts";
 import { AresError, readAsset, sha256 } from "../src/ares/inputs.ts";
 import { lock, projectId } from "../src/build.ts";
@@ -206,6 +206,17 @@ test("the state directory may not lie inside the study, directly or through a li
   mkdirSync(join(home, "atex"));
   symlinkSync(join(study, "paper"), join(home, "atex", "projects"));
   expect((await ares(study, [], runner(), { env: { XDG_STATE_HOME: home } })).code).toBe(2);
+  // Links at the leaves (the receipt, build()'s last directory) are refused too.
+  for (const leaf of ["receipt", "last"]) {
+    const h = realpathSync(mkdtempSync(join(tmpdir(), "atex-ares-leaf-")));
+    const state = join(h, "atex", "ares", projectId(study));
+    const at = leaf === "receipt" ? join(state, "render-receipt.json") : join(h, "atex", "projects", projectId(join(state, "project")), "last");
+    mkdirSync(dirname(at), { recursive: true });
+    symlinkSync(join(study, leaf === "receipt" ? "ledger.jsonl" : "paper"), at);
+    const r = await ares(study, [], runner(), { env: { XDG_STATE_HOME: h } });
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("the atex state has a link");
+  }
   expect(tree(study)).toEqual(before);
 });
 
