@@ -21,6 +21,7 @@ function appleVersion(status: string): string | null {
   return /^server\.version\s+(\S+)/m.exec(status)?.[1] ?? null;
 }
 
+// Apple container v0.6.0 added --network none. https://github.com/apple/container/discussions/743
 function appleSupportsIsolation(version: string | null): boolean {
   const [major, minor] = (version ?? "").split(".").map(Number);
   return (major ?? 0) > 0 || major === 0 && (minor ?? 0) >= 6;
@@ -47,17 +48,31 @@ export async function selectExecutor(
   throw new ExecutorError("no running local container runtime found");
 }
 
-export async function checkExecutor(executor: Executor, image: string, run: Exec) {
+interface ExecutorReport {
+  v: 1;
+  executor: string;
+  status: "ready" | "unreachable" | "runtime-missing" | "image-missing";
+  networkIsolated: boolean;
+  runtimeVersion: string | null;
+  volumeDriver: string | null;
+  image: string;
+  imagePresent: boolean;
+  detail?: string;
+}
+
+export async function checkExecutor(executor: Executor, image: string, run: Exec): Promise<ExecutorReport> {
   const call = (args: string[]) => run(executor.command(args), probeOptions);
   const apple = executor.kind === "container";
   const runtime = await call(apple ? ["system", "status"] : ["info", "--format", "{{json .}}"]);
-  const base = { v: 1, executor: executor.name, networkIsolated: !apple, runtimeVersion: null as string | null, volumeDriver: null as string | null, image, imagePresent: false };
+  const base: Omit<ExecutorReport, "status"> = { v: 1, executor: executor.name, networkIsolated: !apple, runtimeVersion: null, volumeDriver: null, image, imagePresent: false };
   const failure = (code: number) => executor.kind === "ssh" && code === 255 ? "unreachable" : "runtime-missing";
   if (runtime.code !== 0) return { ...base, status: failure(runtime.code) };
   if (apple) {
     base.runtimeVersion = appleVersion(runtime.stdout);
     base.networkIsolated = appleSupportsIsolation(base.runtimeVersion);
-    if (!base.networkIsolated) return { ...base, status: "runtime-missing" };
+    if (!base.networkIsolated) return {
+      ...base, status: "runtime-missing", detail: "network isolation is unsupported; upgrade Apple container to v0.6.0 or later",
+    };
     base.volumeDriver = "local";
   } else {
     try {

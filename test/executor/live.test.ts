@@ -3,6 +3,7 @@ import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { build } from "../../src/build.ts";
 import { exec } from "../../src/env.ts";
+import { imageRef } from "../../src/image.ts";
 import { sshArgv } from "../../src/executor/ssh.ts";
 import { DOC, env, project } from "../helpers.ts";
 
@@ -48,9 +49,8 @@ test.skipIf(!host && !apple)("live: matching PDF text and pages, isolated build,
       const receipt = JSON.parse(out).receipt;
       expect(receipt.networkIsolated).toBe(true);
       const pdf = join(root, "paper.pdf");
-      const text = apple
-        ? await exec(["pdftotext", pdf, "-"])
-        : await readWithDocker(pdf);
+      const runtime = executor === "container" ? "container" : "docker";
+      const text = await readInContainer(runtime, imageRef(image), pdf);
       expect(text.code).toBe(0);
       observed.push({ pages: receipt.outputs[0].pages, text: text.stdout.trim() });
     } finally {
@@ -68,8 +68,9 @@ test.skipIf(!host && !apple)("live: matching PDF text and pages, isolated build,
   rmSync(config, { recursive: true, force: true });
 }, timeout);
 
-async function readWithDocker(pdf: string) {
-  const proc = Bun.spawn(["docker", "run", "--rm", "-i", "--network", "none", `${tag}:test`, "pdftotext", "-", "-"], {
+async function readInContainer(runtime: string, image: string, pdf: string) {
+  const proc = Bun.spawn([runtime, "run", "--rm", "-i", "--network", "none", "--read-only", "--tmpfs", "/tmp",
+    "--cap-drop", "ALL", "--user", "1000:1000", "--cpus", "2", "--memory", "4g", image, "pdftotext", "-", "-"], {
     stdin: Bun.file(pdf), stdout: "pipe", stderr: "inherit",
   });
   const stdout = await new Response(proc.stdout).text();

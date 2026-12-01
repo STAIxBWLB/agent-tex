@@ -3,7 +3,7 @@ import { build } from "../../src/build.ts";
 import { cache } from "../../src/cache.ts";
 import { ConfigError, loadConfig, userConfig } from "../../src/config.ts";
 import type { Exec } from "../../src/env.ts";
-import { containerArgv } from "../../src/executor/container.ts";
+import { containerArgv, prepareAppleCache } from "../../src/executor/container.ts";
 import { checkExecutor, localExecutor, selectExecutor } from "../../src/executor/select.ts";
 import { sshArgv } from "../../src/executor/ssh.ts";
 import { DOC, env, project } from "../helpers.ts";
@@ -114,4 +114,34 @@ test("an atomic remote name collision exits 75 even if the competing container h
     },
   });
   expect(code).toBe(75);
+});
+
+test("Apple initializes ownership only for a new volume and removes a failed initialization", async () => {
+  const name = "atex-owned";
+  const executor = localExecutor("container");
+  for (const [exists, fails] of [[false, false], [true, false], [false, true]]) {
+    const calls: string[][] = [];
+    const run: Exec = async argv => {
+      calls.push(argv.slice(1));
+      if (argv[2] === "create" && exists) return response(1);
+      if (argv[2] === "ls") return response(0, JSON.stringify([{ configuration: { name, labels: { "dev.atex.cache": "1" } } }]));
+      if (argv[1] === "run" && fails) return response(1);
+      return response(0);
+    };
+    const prepared = prepareAppleCache(executor, run, name, { cpus: 2, memory: "4g", pids: 512 }, "img");
+    if (fails) {
+      await expect(prepared).rejects.toThrow("could not initialize");
+      expect(calls.at(-1)).toEqual(["volume", "rm", name]);
+    } else {
+      await prepared;
+    }
+    const runCalls = calls.filter(args => args[0] === "run");
+    expect(runCalls).toHaveLength(exists ? 0 : 1);
+    if (!exists) expect(runCalls[0]?.slice(-5)).toEqual(["--entrypoint", "/bin/chown", "img", "1000:1000", "/work"]);
+  }
+});
+
+test("Apple check explains when network isolation is unsupported", async () => {
+  const report = await checkExecutor(localExecutor("container"), "img", async () => response(0, "server.version 0.5.0"));
+  expect(report).toMatchObject({ status: "runtime-missing", networkIsolated: false, detail: expect.stringContaining("unsupported") });
 });

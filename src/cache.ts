@@ -8,13 +8,14 @@ export async function runtimeCommand(executor: Executor, run: Exec, args: string
   return run(executor.command(args), { timeoutMs: 20_000 });
 }
 
-export async function createCache(executor: Executor, run: Exec, name: string): Promise<void> {
+export async function createCache(executor: Executor, run: Exec, name: string): Promise<boolean> {
   const result = await runtimeCommand(executor, run, ["volume", "create", "--label", `${LABEL}=1`, name]);
   if (result.code !== 0) {
     // Apple reports an existing volume as an error. Inspect it before reusing it.
-    if (executor.kind === "container" && (await cacheVolumes(executor, run)).includes(name)) return;
+    if (executor.kind === "container" && (await cacheVolumes(executor, run)).includes(name)) return false;
     throw new ExecutorError(`could not create cache on ${executor.name}`);
   }
+  return true;
 }
 
 async function cacheVolumes(executor: Executor, run: Exec): Promise<string[]> {

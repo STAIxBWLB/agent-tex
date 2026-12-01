@@ -92,6 +92,7 @@ async function executorCommand(action: "check" | "list" | "prune", name: string 
         ["executor", report.executor], ["status", report.status], ["runtime", report.runtimeVersion ?? "unknown"],
         ["volume driver", report.volumeDriver ?? "unknown"], ["image", report.image],
         ["image present", String(report.imagePresent)], ["networkIsolated", String(report.networkIsolated)],
+        ...(report.detail ? [["detail", report.detail]] as const : []),
       ], io.stdout));
       return report.status === "ready" ? 0 : 3;
     }

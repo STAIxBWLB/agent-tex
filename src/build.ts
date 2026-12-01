@@ -8,7 +8,7 @@ import { sshAccount } from "./executor/ssh.ts";
 import { ConfigError, loadConfig, type Config } from "./config.ts";
 import { dockerArgv, runContainer, volumeName, type Runner } from "./executor/docker.ts";
 import { exec, type Exec } from "./env.ts";
-import { containerArgv } from "./executor/container.ts";
+import { containerArgv, prepareAppleCache } from "./executor/container.ts";
 import { ExecutorError, localExecutor, selectExecutor, type Executor } from "./executor/select.ts";
 import { imageRef, IMAGE, type ImagePin } from "./image.ts";
 import { renderBuild, renderError, type OutputStream } from "./output.ts";
@@ -186,19 +186,9 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, executor: Executo
     if (!account) throw new ExecutorError(`could not identify the SSH account for ${executor.name}`);
     volume = `atex-${projectId(account)}-${volume.slice("atex-".length)}`;
   }
-  if (apple && !io.run) {
-    const imageCheck = await runtimeCommand(executor, command, ["image", "inspect", image]);
-    if (imageCheck.code !== 0) throw new ExecutorError(`pinned image is unavailable on ${executor.name}`);
-  }
-  if (!io.run) await createCache(executor, command, volume);
-  if (apple && !io.run) {
-    // Apple's empty ext4 volumes start out owned by root and do not copy the image's /work metadata.
-    const prepared = await runtimeCommand(executor, command, [
-      "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--cap-add", "CHOWN",
-      "--user", "0:0", "--cpus", String(cfg.limits.cpus), "--memory", cfg.limits.memory,
-      "--mount", `type=volume,source=${volume},target=/work`, "--entrypoint", "/bin/chown", image, "1000:1000", "/work",
-    ]);
-    if (prepared.code !== 0) throw new ExecutorError("could not initialize the Apple container cache");
+  if (!io.run) {
+    if (apple) await prepareAppleCache(executor, command, volume, cfg.limits, image);
+    else await createCache(executor, command, volume);
   }
   const docker = dockerArgv(executor.cli, volume, cfg.limits, image);
   if (remote) docker.splice(2, 0, "--name", name);
