@@ -24,6 +24,7 @@
   "files": [
     "src/",
     "bin/",
+    "templates/",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"

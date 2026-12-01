@@ -10,7 +10,8 @@ import { plain, readBytesBounded, readTextBounded, writeAtomic } from "./release
 export const METADATA_BYTES = 65_536, CHANGELOG_BYTES = 1024 * 1024, ARCHIVE_BYTES = 16 * 1024 * 1024, OUTPUT_BYTES = 4 * 1024 * 1024;
 export interface ReleaseManifest { name: string; version: string; tag: string; commit: string; sha256: string; distTag: "latest" | "next" }
 export interface ReleaseIdentity { name: string; version: string; tag: string; commit: string }
-const required = ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "bin/atex.js", "src/cli.ts", "src/index.ts"];
+const required = ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "bin/atex.js", "src/cli.ts", "src/index.ts", "templates/LICENSES.md", "templates/article/template.toml"];
+const packageRoots = ["src/", "bin/", "templates/"];
 function fail(message: string): never { throw new ReleaseError(`release: ${message}; correct the candidate and stage a new artifact before publishing`); }
 function json(file: string, bound = METADATA_BYTES): unknown {
   try { return JSON.parse(readTextBounded(file, bound, { noFollow: true })); } catch { fail(`${file} is unreadable, oversized or invalid JSON`); }
@@ -60,13 +61,13 @@ export function assertPackageFiles(files: string[], expected?: string[]): void {
   if (!files.length || files.length > 4096 || new Set(files).size !== files.length) fail("archive file list is empty, duplicated or exceeds 4096 entries");
   for (const file of files) {
     if (!/^[A-Za-z0-9._/-]+$/.test(file) || file.startsWith("/") || file.split("/").some(part => !part || part === "." || part === "..")) fail("unsafe archive member path");
-    if (!file.startsWith("src/") && !file.startsWith("bin/") && !["package.json", "README.md", "CHANGELOG.md", "LICENSE"].includes(file)) fail(`unexpected packed path ${file}`);
+    if (!packageRoots.some(prefix => file.startsWith(prefix)) && !["package.json", "README.md", "CHANGELOG.md", "LICENSE"].includes(file)) fail(`unexpected packed path ${file}`);
   }
   for (const file of required) if (!files.includes(file)) fail(`package is missing ${file}`);
-  if (expected && JSON.stringify([...files].sort()) !== JSON.stringify([...expected].sort())) fail("packed files differ from the reviewed tracked src/bin/doc file list");
+  if (expected && JSON.stringify([...files].sort()) !== JSON.stringify([...expected].sort())) fail("packed files differ from the reviewed tracked package file list");
 }
 function trackedFiles(root: string): string[] {
-  return command("git", ["ls-files", "--", "src", "bin", "package.json", "README.md", "CHANGELOG.md", "LICENSE"], root).trim().split("\n").filter(Boolean);
+  return command("git", ["ls-files", "--", "src", "bin", "templates", "package.json", "README.md", "CHANGELOG.md", "LICENSE"], root).trim().split("\n").filter(Boolean);
 }
 function archiveFiles(archive: string, root: string): string[] {
   let names: string[], modes: string[];
@@ -80,7 +81,7 @@ function archiveFiles(archive: string, root: string): string[] {
     if (!member.startsWith("package/")) fail("archive member is outside package/");
     const file = member.slice("package/".length);
     if (member.endsWith("/")) {
-      if (file && (!/^[A-Za-z0-9._/-]+$/.test(file) || file.split("/").some(part => part === "." || part === "..") || !["src/", "bin/"].some(prefix => file.startsWith(prefix)))) fail("unexpected archive directory");
+      if (file && (!/^[A-Za-z0-9._/-]+$/.test(file) || file.split("/").some(part => part === "." || part === "..") || !packageRoots.some(prefix => file.startsWith(prefix)))) fail("unexpected archive directory");
     } else files.push(file);
   }
   assertPackageFiles(files, trackedFiles(root)); return files;

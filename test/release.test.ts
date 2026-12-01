@@ -6,7 +6,7 @@ import { assertPackageFiles, distTagFor, inspectStaged, releaseSection } from ".
 import { main } from "../src/cli.ts";
 import pkg from "../package.json";
 
-const FILES = ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "bin/atex.js", "src/cli.ts", "src/index.ts"];
+const FILES = ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "bin/atex.js", "src/cli.ts", "src/index.ts", "templates/LICENSES.md", "templates/article/template.toml"];
 
 test("dist-tag follows the prerelease marker", () => {
   expect(distTagFor("0.1.0")).toBe("latest");
@@ -21,7 +21,7 @@ test("a release needs exactly one dated changelog section", () => {
   expect(() => releaseSection("## [0.1.0] - 2026-02-30\n\n- x\n", "0.1.0")).toThrow("valid YYYY-MM-DD");
 });
 
-test("the packed file list is limited to src, bin and the four documents", () => {
+test("the packed file list is limited to src, bin, templates and the four documents", () => {
   expect(() => assertPackageFiles(FILES)).not.toThrow();
   expect(() => assertPackageFiles([...FILES, "test/env.test.ts"])).toThrow("unexpected packed path");
   expect(() => assertPackageFiles(FILES.filter(f => f !== "bin/atex.js"))).toThrow("missing bin/atex.js");

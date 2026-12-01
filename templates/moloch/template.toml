@@ -1,0 +1,5 @@
+id = "moloch"
+kind = "slides"
+engine = "pdflatex"
+description = "Beamer presentation with the Moloch theme"
+files = ["slides.tex", "sections/overview.tex", "sections/results.tex"]

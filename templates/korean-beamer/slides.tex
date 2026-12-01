@@ -1,0 +1,19 @@
+\documentclass[aspectratio=169]{beamer}
+\usepackage{iftex}
+\usepackage{kotex}
+\ifXeTeX
+  \setmainhangulfont{Noto Serif CJK KR}
+  \setsanshangulfont{Noto Sans CJK KR}
+\fi
+
+\title{{{title}}}
+\author{{{author}}}
+\date{{{date}}}
+
+\begin{document}
+\begin{frame}
+  \titlepage
+\end{frame}
+\input{sections/overview}
+\input{sections/results}
+\end{document}

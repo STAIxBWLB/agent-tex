@@ -17,6 +17,8 @@ atex env check
 ## Commands
 
 ```sh
+atex new paper|slides DIR [--template ID] [--title TITLE] [--author AUTHOR] [--force]
+atex template list | show ID | add DIR_OR_URL | remove ID
 atex build [MAIN] [--out PATH] [--fresh] [--json]
 atex check [MAIN] [--executor NAME] [--json]  # build, then the checks below; exit 1 on a blocking finding
 atex render [MAIN] [--pages N-M] [--dpi N] [--sheet] [--out DIR] [--executor NAME] [--json]
@@ -32,6 +34,14 @@ Exit codes: 0 ok, 1 document problem (no PDF changes), 2 usage or config error, 
 ## Output
 
 Human output uses the shared CLI output standard. Use `atex help <command>` (for example `atex help check`) for options and examples. Colors follow the output stream and environment. Use `--color=auto|always|never` to override detection or `NO_COLOR=1` to disable automatic color. Use `--json` for machine-readable output.
+
+## Templates
+
+`atex new paper draft --template article --title "Research draft"` creates a project. Paper templates are `article`, `ieeetran`, `acmart`, `lncs` and `korean-article`. Slide templates are `beamer`, `moloch` and `korean-beamer`. The defaults are `article` and `beamer`. Korean templates default to pdfLaTeX and also support XeLaTeX by setting `engine = "xelatex"` in the generated config. The IEEEtran starter sets a six-page check that can be adjusted for the venue.
+
+`atex template add` accepts a directory or an HTTPS URL to its `template.toml`. URL imports fetch only the declared files relative to that manifest, with no redirects and a 32 MiB total limit. The manifest declares `id`, `kind`, `engine`, `description`, `files` and optional `[checks]` with `maxPages`. List one top-level `.tex` main, use relative paths, and end directory entries with `/`. UTF-8 TeX, BibTeX and text sources can use `{{title}}`, `{{author}}` and `{{date}}`. Template sources are copied as data.
+
+User templates live under `$XDG_CONFIG_HOME/atex/templates` (default `~/.config/atex/templates`). `atex template remove ID` removes a user template. Create the target's parent first. Existing targets must be empty unless you pass `--force`, which replaces the generated paths and preserves unrelated files.
 
 ## Building
 

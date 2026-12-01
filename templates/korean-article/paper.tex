@@ -1,0 +1,22 @@
+\documentclass{article}
+\usepackage{iftex}
+\usepackage{kotex}
+\ifXeTeX
+  \setmainhangulfont{Noto Serif CJK KR}
+  \setsanshangulfont{Noto Sans CJK KR}
+\fi
+\title{{{title}}}
+\author{{{author}}}
+\date{{{date}}}
+\begin{document}
+\maketitle
+\begin{abstract}Summarize the question, method, and main result.\end{abstract}
+
+\input{sections/introduction}
+\input{sections/method}
+\input{sections/results}
+\input{sections/conclusion}
+
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}

@@ -76,6 +76,8 @@ export async function smokeStagedPackage(dir: string, root = process.cwd()): Pro
     const executable = join(prefix, "bin", "atex"); contained(privatePrefix, executable);
     requireValue((await ok("--version", executable, ["--version"], cwd, env)).trim() === metadata.version, "installed CLI version mismatch");
     requireValue((await ok("--help", executable, ["--help"], cwd, env)).includes("atex env check"), "installed CLI help lacks env check");
+    await ok("new paper", executable, ["new", "paper", "starter", "--template", "article", "--json"], cwd, env);
+    requireValue(readTextBounded(join(cwd, "starter", "paper.tex"), PACKAGE_BYTES).includes("\\documentclass{article}"), "installed starter is missing its LaTeX source");
     // env check reads only: whatever this host has, the answer is a v1 report with exit 0 (ready) or 3.
     const check = await smokeChild("env check", executable, ["env", "check", "--json"], cwd, env, 60_000);
     const report = json(check.stdout, "env check");

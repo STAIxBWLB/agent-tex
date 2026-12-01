@@ -112,6 +112,18 @@ export function renderCompare(value: CompareReport, stream: OutputStream = {}): 
 }
 
 const COMMANDS = {
+  new: {
+    usage: "atex new paper|slides DIR [--template ID] [--title TITLE] [--author AUTHOR] [--force] [--json]",
+    summary: "Create a TeX project from a template",
+    flags: [["--template ID", "Select a template"], ["--title TITLE", "Set the title"], ["--author AUTHOR", "Set the author"], ["--force", "Allow a non-empty target"], ["--json", "Emit the target and template ID"]],
+    example: "atex new paper draft --template article",
+  },
+  template: {
+    usage: "atex template list | show ID | add DIR_OR_URL | remove ID",
+    summary: "List, inspect or manage templates",
+    flags: [["--json", "Emit a machine-readable result"]],
+    example: "atex template show article",
+  },
   build: {
     usage: "atex build [MAIN] [--out PATH] [--fresh] [--executor NAME] [--json]",
     summary: "Build a PDF in the pinned container",

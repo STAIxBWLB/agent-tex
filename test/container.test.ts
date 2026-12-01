@@ -5,6 +5,8 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, w
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { build } from "../src/build.ts";
+import { main } from "../src/cli.ts";
+import { exec } from "../src/env.ts";
 import { env, project } from "./helpers.ts";
 
 const IMAGE = process.env.ATEX_TEST_IMAGE;
@@ -123,4 +125,45 @@ describe.skipIf(!IMAGE)("atex build in the container", () => {
     const big = performance.now() - t;
     console.log(`T6: up-to-date rebuild ${(small / 1000).toFixed(1)} s; with 100 MiB more in the snapshot ${(big / 1000).toFixed(1)} s`);
   }, LONG);
+});
+
+describe.skipIf(!IMAGE)("built-in templates in the container", () => {
+  const cases = [
+    ["paper", "article", "pdflatex"], ["paper", "ieeetran", "pdflatex"],
+    ["paper", "acmart", "pdflatex"], ["paper", "lncs", "pdflatex"],
+    ["paper", "korean-article", "pdflatex"], ["paper", "korean-article", "xelatex"],
+    ["slides", "beamer", "pdflatex"], ["slides", "moloch", "pdflatex"],
+    ["slides", "korean-beamer", "pdflatex"], ["slides", "korean-beamer", "xelatex"],
+  ] as const;
+  for (const [kind, id, engine] of cases) {
+    test(`AC1/AC4: ${id} builds with ${engine} and passes blocking checks`, async () => {
+      const parent = project({});
+      const root = join(parent, "starter");
+      const [repo, tag] = IMAGE!.split(":");
+      const image = { repo: repo!, tag: tag ?? "latest", digest: "" };
+      let out = "";
+      let err = "";
+      const io = {
+        out: (text: string) => { out += text; },
+        err: (text: string) => { err += text; },
+        exec, cli: CLI, cwd: parent, env: env(parent), image,
+      };
+      try {
+        expect(await main(["new", kind, "starter", "--template", id, "--json"], io)).toBe(0);
+        if (engine === "xelatex") {
+          const config = join(root, "atex.toml");
+          writeFileSync(config, readFileSync(config, "utf8").replace('engine = "pdflatex"', 'engine = "xelatex"'));
+        }
+        out = "";
+        const code = await main(["check", "--json"], { ...io, cwd: root });
+        expect({ code, err, report: out ? JSON.parse(out) : null }).toMatchObject({
+          code: 0, err: "", report: { status: "ok", counts: { blocking: 0 }, errors: [], incomplete: [] },
+        });
+        expect(readFileSync(join(root, kind === "paper" ? "paper.pdf" : "slides.pdf")).subarray(0, 5).toString()).toBe("%PDF-");
+      } finally {
+        rmSync(parent, { recursive: true, force: true });
+        rmSync(`${parent}-state`, { recursive: true, force: true });
+      }
+    }, LONG);
+  }
 });
