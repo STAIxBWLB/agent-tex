@@ -1,5 +1,6 @@
 import { Report, asciiMarkers, errorSpans, paint, resolveColor, streamEnv, streamWidth } from "@staix/cli-output";
 import type { EnvReport } from "./env.ts";
+import type { LogReport } from "./log/parse.ts";
 
 export interface OutputStream {
   isTTY?: boolean;
@@ -59,12 +60,30 @@ export function renderBuild(outputs: string[], pages: readonly (number | null)[]
   return render(report.kv([["receipt", id]]), stream);
 }
 
+export function renderLog(value: LogReport, raw: string, file: string, stream: OutputStream = {}): string {
+  const { error, warning, info } = value.counts;
+  const report = reportFor(stream).header("atex", "log")
+    .bullet(error ? "fail" : warning ? "warn" : "ok", `${error} errors, ${warning} warnings, ${info} info`);
+  for (const d of value.diagnostics) {
+    const where = d.file ? `${d.file}${d.line === null ? "" : `:${d.line}`}: ` : "";
+    report.bullet(d.kind === "error" ? "fail" : d.kind === "warning" ? "warn" : "unknown", `${where}${d.code}: ${d.message}`, true);
+  }
+  report.kv([["unparsed", String(value.unparsed.count)], ["log", file]]);
+  return `${raw}${raw.endsWith("\n") ? "" : "\n"}${render(report, stream)}`;
+}
+
 const COMMANDS = {
   build: {
     usage: "atex build [MAIN] [--out PATH] [--fresh] [--json]",
     summary: "Build a PDF in the pinned container",
     flags: [["--out PATH", "Write the PDF to a file or directory"], ["--fresh", "Reset the build cache"], ["--json", "Emit a machine-readable result"]],
     example: "atex build paper.tex --out build",
+  },
+  log: {
+    usage: "atex log [--json]",
+    summary: "Print the raw log and diagnostics of the last build",
+    flags: [["--json", "Emit the diagnostics, the log path and the raw log as JSON"]],
+    example: "atex log --json",
   },
   "env check": {
     usage: "atex env check [--json]",

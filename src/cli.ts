@@ -2,12 +2,13 @@ import { build } from "./build.ts";
 import { envCheck, envPull, exec, type Exec } from "./env.ts";
 import type { Runner } from "./executor/docker.ts";
 import { IMAGE, type ImagePin } from "./image.ts";
+import { logCommand } from "./log/command.ts";
 import { colorError, renderEnv, renderError, renderHelp, type OutputStream } from "./output.ts";
 import { version } from "../package.json";
 
 // `image` exists so CI can drive the real CLI path against a small pinned image; the CLI itself always uses IMAGE.
 // `run` and `cli` let tests drive build without a container runtime.
-export interface Io { out: (text: string) => void; err: (text: string) => void; exec: Exec; image?: ImagePin; run?: Runner; cli?: string; stdout?: OutputStream; stderr?: OutputStream }
+export interface Io { out: (text: string) => void; err: (text: string) => void; exec: Exec; image?: ImagePin; run?: Runner; cli?: string; stdout?: OutputStream; stderr?: OutputStream; cwd?: string; env?: Record<string, string | undefined> }
 
 const defaultIo: Io = {
   out: text => process.stdout.write(text), err: text => process.stderr.write(text), exec,
@@ -40,6 +41,7 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
     return 0;
   }
   if (args[0] === "build") return buildCommand(args.slice(1), json, io);
+  if (args[0] === "log") return logCommand(args.slice(1), { cwd: io.cwd ?? process.cwd(), json, env: io.env }, io);
   const [command, sub, ...rest] = args;
   if (command !== "env" || (sub !== "check" && sub !== "pull") || rest.length) {
     return usageError(io, `unknown command or argument: ${args.join(" ")}`, json);

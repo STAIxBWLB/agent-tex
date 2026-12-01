@@ -1,0 +1,40 @@
+This is pdfTeX, Version 3.141592653-2.6-1.40.27 (TeX Live 2026)  1 DEC 2026 09:00
+ file:line:error style messages enabled.
+**main.tex
+(./main.tex
+LaTeX2e <2025-11-01>
+(/usr/local/texlive/2026/texmf-dist/tex/latex/base/article.cls
+Document Class: article 2024/06/29 v1.4n Standard LaTeX document class
+(/usr/local/texlive/2026/texmf-dist/tex/latex/base/size10.clo))
+(/usr/local/texlive/2026/texmf-dist/tex/latex/hyperref/hyperref.sty
+Package: hyperref 2025-07-12 v7.01o Hypertext links for LaTeX
+)
+(./main.aux)
+LaTeX Font Warning: Font shape `OT1/cmr/bx/sc' undefined
+(Font)              using `OT1/cmr/bx/n' instead on input line 12.
+
+Package hyperref Warning: Token not allowed in a PDF string (Unicode):
+(hyperref)                removing `math shift' on input line 14.
+
+Underfull \hbox (badness 10000) in paragraph at lines 20--21
+
+ []
+
+Overfull \vbox (3.2pt too high) has occurred while \output is active []
+
+Package natbib Warning: Citation `smith99' on page 1 undefined on input line 30.
+
+Package biblatex Warning: Please rerun LaTeX.
+(biblatex)                Page breaks have changed.
+
+LaTeX Warning: Some brand new warning nobody classified.
+
+Some Random Error text from a package.
+[1
+
+{/usr/local/texlive/2026/texmf-var/fonts/map/pdftex/updmap/pdftex.map}] (./main.aux)
+
+LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.
+
+ )
+Output written on main.pdf (1 page, 24411 bytes).

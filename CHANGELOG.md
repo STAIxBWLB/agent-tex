@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `atex log` (#5): the raw log of the last build and its diagnostics from a host-side TeX log parser, with `--json` output, a closed code list and unclassified lines counted under `unparsed`.
 - Standardize human output for build, environment commands, help, and usage errors with `@staix/cli-output`. Help includes command examples, and color follows each output stream (#20).
 - Environment image `2026.3`, pinned in `src/image.ts`: `atex-run` builds only a `main` sent in the current snapshot and drops the cached sources when it refuses an input (#3).
 
