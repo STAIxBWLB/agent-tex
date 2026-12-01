@@ -7,6 +7,7 @@
 - Add SSH and Apple container executors, executor selection and diagnostics, and per-executor labelled cache management (#4).
 - Standardize human output for build, environment commands, help, and usage errors with `@staix/cli-output`. Help includes command examples, and color follows each output stream (#20).
 - Environment image `2026.3`, pinned in `src/image.ts`: `atex-run` builds only a `main` sent in the current snapshot and drops the cached sources when it refuses an input (#3).
+- Environment image `2026.4`, pinned in `src/image.ts`: `atex-run` with the `check`, `render` and compare jobs that `atex check`, `atex render` and `atex compare` need (#5).
 
 ## [0.1.0] - 2026-11-26
 
