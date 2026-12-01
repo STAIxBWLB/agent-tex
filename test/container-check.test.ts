@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { cpSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main, type Io } from "../src/cli.ts";
+import { exec } from "../src/env.ts";
 import { env, project } from "./helpers.ts";
 
 const IMAGE = process.env.ATEX_TEST_IMAGE;
@@ -15,7 +16,7 @@ async function atex(root: string, args: string[]) {
   let out = "";
   let err = "";
   const io: Io = {
-    out: t => { out += t; }, err: t => { err += t; }, exec: async () => ({ code: 1, stdout: "", stderr: "" }),
+    out: t => { out += t; }, err: t => { err += t; }, exec,
     cli: CLI, image: { repo: repo!, tag: tag ?? "latest", digest: "" }, cwd: root, env: env(root),
   };
   const code = await main([...args, "--json"], io);
