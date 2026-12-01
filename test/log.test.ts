@@ -60,7 +60,19 @@ test("every emitted code is in the closed list", () => {
   for (const f of readdirSync(DIR)) for (const d of parseLog(readFileSync(join(DIR, f), "utf8")).diagnostics) expect(CODES).toContain(d.code);
 });
 
-// AC8: mutated real-shaped logs never crash the parser.
+// Real logs from the pinned image (2026.3) building the public image/fixtures/pdflatex-bibtex, clean and with appended
+// errors in chapters/intro.tex (halt-on-error stops at the first error, hence the warnings build).
+test("real logs from the pinned image", () => {
+  const pick = (name: string) => parseLog(fixture(name)).diagnostics.map(d => [d.file, d.line, d.code]);
+  expect(pick("real-pdflatex-bibtex")).toEqual([]);
+  expect(pick("real-pdflatex-errors")).toEqual([["chapters/intro.tex", 3, "tex-error"]]);
+  expect(pick("real-pdflatex-warnings")).toEqual([
+    ["paper.aux", null, "duplicate-label"], ["chapters/intro.tex", 3, "undefined-reference"], ["chapters/intro.tex", 3, "undefined-citation"],
+  ]);
+  expect(parseLog(fixture("real-pdflatex-bibtex")).unparsed.lines).toEqual(["LaTeX Warning: No \\author given."]);
+});
+
+// AC8: mutated real and synthetic logs never crash the parser.
 test("AC8 fuzz: the parser never throws on mutated or random input", () => {
   let seed = 42;
   const rand = (n: number) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return seed % n; };

@@ -1,0 +1,27 @@
+This is pdfTeX, Version 3.141592653-2.6-1.40.27 (TeX Live 2026)  1 DEC 2026 09:00
+ file:line:error style messages enabled.
+**main.tex
+(./main.tex
+LaTeX2e <2025-11-01>
+(/usr/local/texlive/2026/texmf-dist/tex/latex/base/article.cls
+Document Class: article 2024/06/29 v1.4n Standard LaTeX document class
+(/usr/local/texlive/2026/texmf-dist/tex/latex/base/size10.clo))
+(./main.aux (./chapters/intro.aux)) (./sections/one.tex
+LaTeX Warning: Reference `fig:x' on page 1 undefined on input line 4.
+
+./sections/one.tex:6: Undefined control sequence.
+l.6 \oops
+         
+The control sequence at the end of the top line
+of your error message was never \def'ed.
+
+) [1
+
+] (./chapters/intro.tex
+LaTeX Warning: Citation `doe2020' on page 2 undefined on input line 3.
+
+)
+LaTeX Warning: Reference `eq:last' on page 2 undefined on input line 20.
+
+[2] (./main.aux (./chapters/intro.aux)) )
+Output written on main.pdf (2 pages, 30000 bytes).

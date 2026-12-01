@@ -28,7 +28,7 @@ export function logCommand(args: string[], opts: LogOptions, io: LogIo): number 
   }
   const file = join(dir, "log");
   if (!existsSync(file)) return fail(io, opts.json, 2, "no build log for this project yet", "atex build");
-  if (statSync(file).size > MAX_LOG) return fail(io, opts.json, 3, `the last build log is over ${MAX_LOG} bytes`, `read ${file} directly`);
+  if (statSync(file).size > MAX_LOG) return fail(io, opts.json, 1, `the last build log is over ${MAX_LOG} bytes`, `read ${file} directly`);
   const raw = readFileSync(file, "utf8");
   const report = parseLog(raw);
   io.out(opts.json ? `${JSON.stringify({ ...report, log: file, raw })}\n` : renderLog(report, raw, file, io.stdout ?? {}));

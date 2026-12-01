@@ -143,7 +143,7 @@ export function parseLog(log: string): LogReport {
       const fl = FILE_LINE.exec(line);
       if (fl) {
         // The fatal stop after an error repeats it; its context is skipped with it.
-        if (/^(Emergency stop|==> Fatal error occurred)/.test(fl[3]!)) { i = Math.max(errorContext(i + 1).next, i + 1); continue; }
+        if (/^(Emergency stop|==> Fatal error occurred)/.test(fl[3]!.trim())) { i = Math.max(errorContext(i + 1).next, i + 1); continue; }
         i = Math.max(errorDiagnostic(clean(fl[1]!), Number(fl[2]), fl[3]!, i), i + 1);
         continue;
       }
@@ -166,7 +166,8 @@ export function parseLog(log: string): LogReport {
           j++;
         }
         add({ file: current(), line: at ? Number(at) : null, kind: code === "underfull-box" ? "info" : "warning", code, message: line, context });
-        // A trailing ")" on the box line itself still closes a file.
+        // The box line itself is tracked, so a trailing ")" on it still closes a file.
+        track(line);
         i = j;
         continue;
       }

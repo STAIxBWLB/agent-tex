@@ -1,0 +1,28 @@
+This is pdfTeX, Version 3.141592653-2.6-1.40.27 (TeX Live 2026) (preloaded format=pdflatex 2026.3.1)  1 DEC 2026 09:00
+entering extended mode
+ restricted \write18 enabled.
+ file:line:error style messages enabled.
+ %&-line parsing enabled.
+**main.tex
+(./main.tex
+LaTeX2e <2025-11-01>
+L3 programming layer <2025-11-20>
+(/usr/local/texlive/2026/texmf-dist/tex/latex/base/article.cls
+Document Class: article 2024/06/29 v1.4n Standard LaTeX document class
+(/usr/local/texlive/2026/texmf-dist/tex/latex/base/size10.clo
+File: size10.clo 2024/06/29 v1.4n Standard LaTeX file (size option)
+)
+\c@part=\count275
+)
+(./main.aux)
+Overfull \hbox (15.11214pt too wide) in paragraph at lines 10--12
+[]\OT1/cmr/m/n/10 Averyveryveryveryveryverylongwordthatdoesnotbreak (see
+ []
+
+
+[1
+
+{/usr/local/texlive/2026/texmf-var/fonts/map/pdftex/updmap/pdftex.map}] (./main.aux) )
+Here is how much of TeX's memory you used:
+ 2065 strings out of 473190
+Output written on main.pdf (1 page, 24411 bytes).
