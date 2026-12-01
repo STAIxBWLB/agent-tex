@@ -2,12 +2,13 @@
 
 ## Unreleased
 
-- `atex check`, `atex render` and `atex compare` (#5): closed check codes with an `atex.toml` `[check]` table, PNG page renders to the state directory, and per-page text comparison of two PDFs. `atex-run` gains optional `check`, `render` and compare jobs, so these commands need an image published after this change (older images refuse the new job fields).
+## [0.2.0] - 2026-12-01
+
+- `atex check`, `atex render` and `atex compare` (#5): closed check codes with an `atex.toml` `[check]` table, PNG page renders to the state directory, and per-page text comparison of two PDFs. They need the environment image 2026.4 or later; older images refuse the new jobs.
 - `atex log` (#5): the raw log of the last build and its diagnostics from a host-side TeX log parser, with `--json` output, a closed code list and unclassified lines counted under `unparsed`.
 - Add SSH and Apple container executors, executor selection and diagnostics, and per-executor labelled cache management (#4).
 - Standardize human output for build, environment commands, help, and usage errors with `@staix/cli-output`. Help includes command examples, and color follows each output stream (#20).
-- Environment image `2026.3`, pinned in `src/image.ts`: `atex-run` builds only a `main` sent in the current snapshot and drops the cached sources when it refuses an input (#3).
-- Environment image `2026.4`, pinned in `src/image.ts`: `atex-run` with the `check`, `render` and compare jobs that `atex check`, `atex render` and `atex compare` need (#5).
+- Environment image `2026.4`, pinned in `src/image.ts`: `atex-run` with the `check`, `render` and compare jobs (#5); it builds only a `main` sent in the current snapshot and drops the cached sources when it refuses an input (#3). Image 2026.3 carried the second change and was never pinned by a release.
 
 ## [0.1.0] - 2026-11-26
 
