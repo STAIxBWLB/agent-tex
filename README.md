@@ -59,6 +59,25 @@ maxFiles = 5000
 
 Never sent, whatever the rules say: `.git`, `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ecdsa*`, `id_ed25519*`, `.npmrc`, `.netrc`. Also left out by default: `node_modules`, LaTeX intermediates (`.bbl` is kept) and the output PDFs. A symlink leaving the project fails the build before any container starts.
 
+### Executors and caches
+
+Executor selection follows `atex build --executor NAME`, `ATEX_EXECUTOR`, the user config's `defaultExecutor`, then a running local Docker-compatible runtime or Apple `container`. Use `docker`, `podman`, `nerdctl`, or `container` to select a local runtime explicitly.
+
+Add SSH executors to `$XDG_CONFIG_HOME/atex/config.toml` (default `~/.config/atex/config.toml`):
+
+```toml
+defaultExecutor = "compute"
+
+[executors.compute]
+type = "ssh"
+host = "tex-builder"
+cli = "docker"
+```
+
+`host` is an SSH config alias. The connection uses batch mode and the configured SSH credentials. Prepare the pinned image on the remote runtime, or pull it with Apple `container image pull` for a local Apple executor. `atex executor check compute` reports runtime version, image availability, volume driver, and network isolation. It exits 3 if the connection, runtime, or image is unavailable. Apple `container` needs support for `--network none`.
+
+`atex cache list --executor compute` lists caches carrying the atex label. `atex cache prune --executor compute` removes unused labelled volumes. Both commands also accept the default selection. Older Docker caches receive no retroactive label and remain outside pruning. Builds on all executors hold the project lock and record `networkIsolated` in the receipt.
+
 Builds are reproducible for a fixed `date`: a `--fresh` rebuild gives the same PDF bytes and receipt id. CI asserts this for pdfLaTeX and measured it for XeLaTeX (fontspec) and LuaLaTeX, identical on amd64 and arm64 with image `2026.2`.
 
 Container limits come from `~/.config/atex/config.toml`:

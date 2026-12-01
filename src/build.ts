@@ -3,35 +3,34 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dlopen, FFIType, read } from "bun:ffi";
 import { basename, dirname, join } from "node:path";
+import { createCache, runtimeCommand } from "./cache.ts";
+import { sshAccount } from "./executor/ssh.ts";
 import { ConfigError, loadConfig, type Config } from "./config.ts";
 import { dockerArgv, runContainer, volumeName, type Runner } from "./executor/docker.ts";
-import { RUNTIMES } from "./env.ts";
+import { exec, type Exec } from "./env.ts";
+import { containerArgv, prepareAppleCache } from "./executor/container.ts";
+import { ExecutorError, localExecutor, selectExecutor, type Executor } from "./executor/select.ts";
 import { imageRef, IMAGE, type ImagePin } from "./image.ts";
 import { renderBuild, renderError, type OutputStream } from "./output.ts";
 import { ProtocolError, readOutput, type Job, type Result } from "./protocol.ts";
 import { scan, SnapshotError, stream } from "./snapshot.ts";
 
-export interface BuildOptions { cwd: string; main?: string; out?: string; fresh?: boolean; json?: boolean; env?: Record<string, string | undefined>; now?: number }
-export interface BuildIo { out: (text: string) => void; err: (text: string) => void; image?: ImagePin; run?: Runner; cli?: string; stdout?: OutputStream; stderr?: OutputStream; json?: boolean }
+export interface BuildOptions { cwd: string; main?: string; out?: string; fresh?: boolean; executor?: string; json?: boolean; env?: Record<string, string | undefined>; now?: number }
+export interface BuildIo { out: (text: string) => void; err: (text: string) => void; image?: ImagePin; run?: Runner; exec?: Exec; cli?: string; stdout?: OutputStream; stderr?: OutputStream; json?: boolean }
 
 export interface Receipt {
-  v: 1; tool: "atex"; id: string; sourceTreeSha256: string; image: string; engine: string; dateEpoch: number;
+  v: 1; tool: "atex"; id: string; sourceTreeSha256: string; image: string; engine: string; dateEpoch: number; networkIsolated?: boolean;
   outputs: { name: string; sha256: string; pages: number | null }[];
 }
 
 export function receipt(fields: Omit<Receipt, "id">): Receipt {
-  const { v, tool, sourceTreeSha256, image, engine, dateEpoch, outputs } = fields;
-  const body = { v, tool, sourceTreeSha256, image, engine, dateEpoch, outputs };
+  const { v, tool, sourceTreeSha256, image, engine, dateEpoch, outputs, networkIsolated } = fields;
+  const body = { v, tool, sourceTreeSha256, image, engine, dateEpoch, outputs, networkIsolated };
   const id = createHash("sha256").update(JSON.stringify(body)).digest("hex").slice(0, 16);
-  return { v, tool, id, sourceTreeSha256, image, engine, dateEpoch, outputs };
+  return { v, tool, id, sourceTreeSha256, image, engine, dateEpoch, outputs, networkIsolated };
 }
 
 export const projectId = (root: string) => createHash("sha256").update(root).digest("hex").slice(0, 16);
-
-/** The first Docker-compatible CLI on PATH; `atex env check` explains a missing or stopped engine. */
-function findCli(): string | null {
-  return RUNTIMES.find(cli => Bun.which(cli)) ?? null;
-}
 
 class OutputError extends Error {
   constructor(message: string, readonly next: string) { super(message); }
@@ -149,23 +148,51 @@ export async function build(opts: BuildOptions, io: BuildIo): Promise<number> {
     if (error instanceof ConfigError || error instanceof SnapshotError) return fail(io, 2, error.message, error.next);
     throw error;
   }
-  const cli = io.cli ?? findCli();
-  if (!cli) return fail(io, 3, `none of ${RUNTIMES.join(", ")} is installed`, "atex env check");
   const dir = join(cfg.stateDir, "projects", projectId(cfg.root));
   let release;
   try { release = lock(cfg.root); }
   catch (error) { return fail(io, 3, `could not acquire the build lock (${error instanceof Error ? error.message : errno(error)})`, "check project directory permissions and filesystem support for flock"); }
   if (!release) return fail(io, 75, "another atex build of this project is running", "wait for it to finish, then rerun atex build");
   try {
-    return await run(cfg, snap, cli, dir, opts, io);
+    const executor = io.cli ? localExecutor(io.cli) : await selectExecutor(opts.executor, cfg, opts.env ?? process.env, io.exec ?? exec);
+    return await run(cfg, snap, executor, dir, opts, io);
+  } catch (error) {
+    if (error instanceof ConfigError) return fail(io, 2, error.message, error.next);
+    if (error instanceof ExecutorError) return fail(io, 3, error.message, "atex executor check");
+    throw error;
   } finally {
     try { release(); }
     catch (error) { reportError(io, `could not release the project lock (${errno(error)})`, "retry after checking the project directory"); }
   }
 }
 
-async function run(cfg: Config, snap: ReturnType<typeof scan>, cli: string, dir: string, opts: BuildOptions, io: BuildIo): Promise<number> {
+async function run(cfg: Config, snap: ReturnType<typeof scan>, executor: Executor, dir: string, opts: BuildOptions, io: BuildIo): Promise<number> {
   const image = imageRef(io.image ?? IMAGE);
+  const command = io.exec ?? exec;
+  const name = `atex-build-${projectId(cfg.root)}`;
+  const remote = executor.kind === "ssh";
+  const apple = executor.kind === "container";
+  const existing = () => runtimeCommand(executor, command, ["container", "inspect", name]);
+  const busy = () => fail(io, 75, "another atex build of this project is running on the executor", "wait for it to finish, then rerun atex build");
+  let volume = volumeName(executor.cli, cfg.root);
+  if (executor.kind === "ssh") {
+    const current = await existing();
+    if (current.code === 0) return busy();
+    if (current.code === 255) throw new ExecutorError(`could not reach ${executor.name}`);
+    if (!/no such (object|container)|no container with (name or )?id|container.*not found/i.test(current.stderr)) {
+      throw new ExecutorError(`could not check for an active build on ${executor.name}`);
+    }
+    const account = await sshAccount(executor.host, command);
+    if (!account) throw new ExecutorError(`could not identify the SSH account for ${executor.name}`);
+    volume = `atex-${projectId(account)}-${volume.slice("atex-".length)}`;
+  }
+  if (!io.run) {
+    if (apple) await prepareAppleCache(executor, command, volume, cfg.limits, image);
+    else await createCache(executor, command, volume);
+  }
+  const docker = dockerArgv(executor.cli, volume, cfg.limits, image);
+  if (remote) docker.splice(2, 0, "--name", name);
+  const argv = apple ? containerArgv(volume, cfg.limits, image) : executor.command(docker.slice(1));
   const job: Job = {
     v: 1, main: cfg.main, engine: cfg.engine, variants: cfg.variants, dateEpoch: cfg.dateEpoch,
     shellEscape: cfg.shellEscape, latexmkrc: cfg.latexmkrc, fresh: opts.fresh === true,
@@ -174,17 +201,23 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, cli: string, dir:
   let tree = "";
   let res;
   try {
-    res = await (io.run ?? runContainer)(dockerArgv(cli, volumeName(cli, cfg.root), cfg.limits, image), async write => { tree = await stream(snap, job, write); });
+    res = await (io.run ?? runContainer)(argv, async write => { tree = await stream(snap, job, write); }, remote);
   } catch (error) {
     if (error instanceof ProtocolError) return rejected(error);
     throw error;
+  }
+  if (remote && res.code !== 0 && res.stdout.length === 0) {
+    const stderr = res.stderr ?? "";
+    // Daemon name reservation is atomic. A racing build may already be gone by the follow-up inspect.
+    if (stderr.includes(name) && /already in use|already exists|already used/i.test(stderr)) return busy();
+    if ((await existing()).code === 0) return busy();
   }
   if (res.inputError instanceof SnapshotError) return fail(io, 2, res.inputError.message, res.inputError.next);
   if (res.code === 2) return fail(io, 3, "the image refused the build input", "atex env check; the pinned image and this atex release must match");
   if (res.code === 137) return fail(io, 3, "the container was killed (exit 137), usually by the memory limit", "raise [limits] memory in the user config");
   // A stopped engine or a missing image exits without writing a result tar (docker exits 1 or 125).
   if (res.code !== 0 && (res.code !== 1 || res.stdout.length === 0)) {
-    return fail(io, 3, `${cli} could not run the build container (exit ${res.code})`, "atex env check, then atex env pull if the image is missing");
+    return fail(io, 3, `${executor.name} could not run the build container (exit ${res.code})`, "atex env check, then atex env pull if the image is missing");
   }
   let output: { result: Result; pdfs: Map<string, Uint8Array>; log: string };
   try {
@@ -221,7 +254,7 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, cli: string, dir:
     return fail(io, 3, `could not prepare the PDF destinations (${errno(error)})`, "check the output paths and their permissions, or choose another --out");
   }
   const r = receipt({
-    v: 1, tool: "atex", sourceTreeSha256: tree, image, engine: cfg.engine, dateEpoch: cfg.dateEpoch,
+    v: 1, tool: "atex", sourceTreeSha256: tree, image, engine: cfg.engine, dateEpoch: cfg.dateEpoch, networkIsolated: true,
     outputs: listed.map((o, i) => ({ name: basename(cfg.outputs[i]!), sha256: o.sha256, pages: o.pages })),
   });
   // The PDFs and the receipt are published together: a receipt that cannot be written undoes the PDFs.

@@ -1,9 +1,12 @@
+import { cache } from "./cache.ts";
+import { ConfigError, userConfig } from "./config.ts";
+import { checkExecutor, ExecutorError, selectExecutor } from "./executor/select.ts";
 import { build } from "./build.ts";
 import { envCheck, envPull, exec, type Exec } from "./env.ts";
 import type { Runner } from "./executor/docker.ts";
-import { IMAGE, type ImagePin } from "./image.ts";
+import { imageRef, IMAGE, type ImagePin } from "./image.ts";
 import { logCommand } from "./log/command.ts";
-import { colorError, renderEnv, renderError, renderHelp, type OutputStream } from "./output.ts";
+import { colorError, renderEnv, renderFields, renderError, renderHelp, type OutputStream } from "./output.ts";
 import { version } from "../package.json";
 
 // `image` exists so CI can drive the real CLI path against a small pinned image; the CLI itself always uses IMAGE.
@@ -43,6 +46,15 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
   if (args[0] === "build") return buildCommand(args.slice(1), json, io);
   if (args[0] === "log") return logCommand(args.slice(1), { cwd: io.cwd ?? process.cwd(), json, env: io.env }, io);
   const [command, sub, ...rest] = args;
+  if (command === "executor" && sub === "check" && rest.length <= 1 && !rest[0]?.startsWith("-")) {
+    return executorCommand("check", rest[0], json, io);
+  }
+  if (command === "cache" && (sub === "list" || sub === "prune")) {
+    if (rest.length === 0) return executorCommand(sub, undefined, json, io);
+    if (rest.length === 2 && rest[0] === "--executor" && !rest[1]?.startsWith("-")) {
+      return executorCommand(sub, rest[1], json, io);
+    }
+  }
   if (command !== "env" || (sub !== "check" && sub !== "pull") || rest.length) {
     return usageError(io, `unknown command or argument: ${args.join(" ")}`, json);
   }
@@ -56,14 +68,44 @@ async function buildCommand(args: string[], json: boolean, io: Io): Promise<numb
   let main: string | undefined;
   let out: string | undefined;
   let fresh = false;
+  let executor: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--fresh") fresh = true;
     else if (arg === "--out" && args[i + 1] !== undefined && !args[i + 1]!.startsWith("-")) out = args[++i];
+    else if (arg === "--executor" && args[i + 1] !== undefined && !args[i + 1]!.startsWith("-")) executor = args[++i];
     else if (!arg.startsWith("-") && main === undefined) main = arg;
     else {
       return usageError(io, `unknown or incomplete argument: ${arg}`, json, "atex build");
     }
   }
-  return build({ cwd: process.cwd(), main, out, fresh, json }, io);
+  return build({ cwd: process.cwd(), main, out, fresh, executor, json }, io);
+}
+
+async function executorCommand(action: "check" | "list" | "prune", name: string | undefined, json: boolean, io: Io): Promise<number> {
+  const tool = action === "check" ? "executor check" : `cache ${action}`;
+  try {
+    const executor = await selectExecutor(name, userConfig(), process.env, io.exec);
+    if (action === "check") {
+      const report = await checkExecutor(executor, imageRef(io.image ?? IMAGE), io.exec);
+      io.out(json ? `${JSON.stringify(report)}\n` : renderFields(tool, [
+        ["executor", report.executor], ["status", report.status], ["runtime", report.runtimeVersion ?? "unknown"],
+        ["volume driver", report.volumeDriver ?? "unknown"], ["image", report.image],
+        ["image present", String(report.imagePresent)], ["networkIsolated", String(report.networkIsolated)],
+        ...(report.detail ? [["detail", report.detail]] as const : []),
+      ], io.stdout));
+      return report.status === "ready" ? 0 : 3;
+    }
+    const report = await cache(executor, action, io.exec);
+    io.out(json ? `${JSON.stringify(report)}\n` : renderFields(tool, [
+      ["executor", report.executor], ["volumes", report.volumes.join(", ") || "none"],
+      ...(action === "prune" ? [["removed", report.removed.join(", ") || "none"], ["retained", report.retained.join(", ") || "none"]] as const : []),
+    ], io.stdout));
+    return report.retained.length > 0 ? 3 : 0;
+  } catch (error) {
+    if (!(error instanceof ConfigError || error instanceof ExecutorError)) throw error;
+    const next = error instanceof ConfigError ? error.next : "check that the selected runtime is running and accessible";
+    io.err(json ? `atex ${tool}: ${error.message}\n  next: ${next}\n` : renderError(error.message, next, io.stderr, `atex ${tool}`));
+    return error instanceof ConfigError ? 2 : 3;
+  }
 }

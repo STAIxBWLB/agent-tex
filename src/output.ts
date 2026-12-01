@@ -72,11 +72,15 @@ export function renderLog(value: LogReport, raw: string, file: string, stream: O
   return `${raw}${raw.endsWith("\n") ? "" : "\n"}${render(report, stream)}`;
 }
 
+export function renderFields(command: string, fields: readonly (readonly [string, string])[], stream: OutputStream = {}): string {
+  return render(reportFor(stream).header("atex", command).kv(fields), stream);
+}
+
 const COMMANDS = {
   build: {
-    usage: "atex build [MAIN] [--out PATH] [--fresh] [--json]",
+    usage: "atex build [MAIN] [--out PATH] [--fresh] [--executor NAME] [--json]",
     summary: "Build a PDF in the pinned container",
-    flags: [["--out PATH", "Write the PDF to a file or directory"], ["--fresh", "Reset the build cache"], ["--json", "Emit a machine-readable result"]],
+    flags: [["--out PATH", "Write the PDF to a file or directory"], ["--fresh", "Reset the build cache"], ["--executor NAME", "Select a build executor"], ["--json", "Emit a machine-readable result"]],
     example: "atex build paper.tex --out build",
   },
   log: {
@@ -84,6 +88,24 @@ const COMMANDS = {
     summary: "Print the raw log and diagnostics of the last build",
     flags: [["--json", "Emit the diagnostics, the log path and the raw log as JSON"]],
     example: "atex log --json",
+  },
+  "executor check": {
+    usage: "atex executor check [NAME] [--json]",
+    summary: "Check an executor, the pinned image and network isolation",
+    flags: [["--json", "Emit a machine-readable report"]],
+    example: "atex executor check compute",
+  },
+  "cache list": {
+    usage: "atex cache list [--executor NAME] [--json]",
+    summary: "List atex cache volumes",
+    flags: [["--executor NAME", "Select an executor"], ["--json", "Emit a machine-readable report"]],
+    example: "atex cache list --executor docker",
+  },
+  "cache prune": {
+    usage: "atex cache prune [--executor NAME] [--json]",
+    summary: "Remove unused atex cache volumes",
+    flags: [["--executor NAME", "Select an executor"], ["--json", "Emit a machine-readable report"]],
+    example: "atex cache prune --executor compute",
   },
   "env check": {
     usage: "atex env check [--json]",
