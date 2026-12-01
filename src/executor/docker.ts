@@ -18,11 +18,25 @@ export function dockerArgv(cli: string, volume: string, limits: Limits, image: s
 }
 
 export type Writer = (write: (chunk: Uint8Array) => Promise<void>) => Promise<unknown>;
-export type Runner = (argv: string[], input: Writer) => Promise<{ code: number; stdout: Uint8Array; inputError?: unknown }>;
+export type Runner = (argv: string[], input: Writer, captureStderr?: boolean) => Promise<{
+  code: number; stdout: Uint8Array; inputError?: unknown; stderr?: string;
+}>;
 
 /** Run the container: stream the input, pass stderr through, and collect stdout up to the output cap. */
-export const runContainer: Runner = async (argv, input) => {
-  const proc = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+export const runContainer: Runner = async (argv, input, captureStderr = false) => {
+  const proc = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: captureStderr ? "pipe" : "inherit" });
+  const diagnostics = (async () => {
+    if (!proc.stderr) return undefined;
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    const cap = 16 << 10;
+    for await (const chunk of proc.stderr) {
+      process.stderr.write(chunk);
+      if (size < cap) chunks.push(chunk.subarray(0, cap - size));
+      size += chunk.length;
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  })();
   let inputError: unknown;
   const feed = (async () => {
     try {
@@ -42,7 +56,7 @@ export const runContainer: Runner = async (argv, input) => {
     chunks.push(chunk);
   }
   const code = await proc.exited;
-  await feed;
+  const [, stderr] = await Promise.all([feed, diagnostics]);
   if (over) throw new ProtocolError(`container output is over ${OUTPUT_CAPS.total} bytes`);
-  return { code, stdout: Buffer.concat(chunks), inputError };
+  return { code, stdout: Buffer.concat(chunks), inputError, stderr };
 };

@@ -22,8 +22,8 @@ test("help uses aligned command rows and command-specific flags and examples", a
   expect(await main(["--help"], overview.io)).toBe(0);
   const rows = overview.output.out.split("\n");
   expect(rows).toContain("▸ Commands");
-  expect(rows.find(line => line.includes("Build a PDF"))).toBe("  atex build      Build a PDF in the pinned container");
-  expect(rows).toContain("  atex env check  Check the container runtime and pinned image");
+  expect(rows.find(line => line.includes("Build a PDF"))).toBe("  atex build           Build a PDF in the pinned container");
+  expect(rows).toContain("  atex env check       Check the container runtime and pinned image");
   expect(rows.every(line => Bun.stringWidth(line) <= 80)).toBe(true);
 
   const detail = capture();

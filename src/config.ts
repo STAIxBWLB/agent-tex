@@ -21,6 +21,8 @@ export interface Config {
   outputs: string[]; // absolute PDF paths, one per variant (or one)
   snapshot: { exclude: string[]; extra: Extra[]; maxBytes: number; maxFiles: number };
   limits: Limits;
+  executors: UserConfig["executors"];
+  defaultExecutor?: string;
   stateDir: string;
 }
 
@@ -68,7 +70,7 @@ function parseToml(file: string): Table {
 /** Refuse unknown keys and wrong types, naming the key. */
 function check(table: Table, where: string, schema: Record<string, (v: unknown) => boolean>, hint: string): void {
   for (const [key, value] of Object.entries(table)) {
-    const ok = schema[key];
+    const ok = Object.hasOwn(schema, key) && schema[key];
     if (!ok) throw new ConfigError(`${where}: unknown key ${key}`, `remove ${key} or check its spelling (${hint})`);
     if (!ok(value)) throw new ConfigError(`${where}: ${key} has the wrong type or value`, hint);
   }
@@ -118,18 +120,46 @@ export function detectMain(root: string): string {
   );
 }
 
-function userConfig(env: Record<string, string | undefined>): Limits {
+export interface SshConfig {
+  host: string;
+  cli: "docker" | "podman" | "nerdctl";
+}
+
+interface UserConfig {
+  limits: Limits;
+  executors: Map<string, SshConfig>;
+  defaultExecutor?: string;
+}
+
+export function userConfig(env = process.env): UserConfig {
   const limits: Limits = { cpus: 2, memory: "4g", pids: 512 };
   const file = join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "atex", "config.toml");
-  if (!existsSync(file)) return limits;
+  const executors = new Map<string, SshConfig>();
+  if (!existsSync(file)) return { limits, executors };
   const data = parseToml(file);
-  check(data, "user config", { limits: isTable }, "see the user config section of the README");
+  check(data, "user config", { limits: isTable, executors: isTable, defaultExecutor: str }, "see the user config section of the README");
   if (isTable(data.limits)) {
     check(data.limits, "user config [limits]", { cpus: v => typeof v === "number" && v > 0, memory: v => typeof v === "string" && /^[0-9]+[kmg]?$/i.test(v), pids: posInt },
       "cpus is a number, memory like \"4g\", pids a whole number");
     Object.assign(limits, data.limits);
   }
-  return limits;
+  const hint = 'use [executors.NAME] with type = "ssh", host = "ssh-alias", and optional cli';
+  for (const [name, definition] of Object.entries(data.executors ?? {})) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name) ||
+        ["docker", "podman", "nerdctl", "container"].includes(name) || !isTable(definition)) {
+      throw new ConfigError(`invalid executor definition: ${name}`, hint);
+    }
+    check(definition, `user config [executors.${name}]`, {
+      type: v => v === "ssh",
+      host: v => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v),
+      cli: v => v === "docker" || v === "podman" || v === "nerdctl",
+    }, hint);
+    if (definition.type !== "ssh" || typeof definition.host !== "string") {
+      throw new ConfigError(`executor ${name} needs type and host`, hint);
+    }
+    executors.set(name, { host: definition.host, cli: (definition.cli ?? "docker") as SshConfig["cli"] });
+  }
+  return { limits, executors, defaultExecutor: data.defaultExecutor as string | undefined };
 }
 
 export interface LoadOptions { cwd: string; main?: string; out?: string; env?: Record<string, string | undefined>; now?: number }
@@ -195,7 +225,7 @@ export function loadConfig(opts: LoadOptions): Config {
     root, main, engine: (data.engine as Engine | undefined) ?? detectEngine(text), documentClass: cls, variants, dateEpoch,
     shellEscape: (data.shellEscape as Config["shellEscape"] | undefined) ?? "restricted", latexmkrc: data.latexmkrc === true, outputs,
     snapshot: { exclude: (snap.exclude as string[] | undefined) ?? [], extra, maxBytes: (snap.maxBytes as number | undefined) ?? 200 << 20, maxFiles: (snap.maxFiles as number | undefined) ?? 5000 },
-    limits: userConfig(env),
+    ...userConfig(env),
     stateDir: join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "atex"),
   };
 }
