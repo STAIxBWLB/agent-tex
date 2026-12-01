@@ -2,6 +2,8 @@
 export const CHECK_CODES = [
   "undefined-reference", "undefined-citation", "duplicate-label", "page-limit", "font-not-embedded", "type3-font",
   "outside-page-box", "unknown-cite-key", "unused-bib-entry", "missing-input", "overfull-hbox", "chktex",
+  // atex ares build (issue #10): a Markdown sentence that is not in the PDF text.
+  "dropped-sentence",
 ] as const;
 export type CheckCode = (typeof CHECK_CODES)[number];
 

@@ -80,6 +80,10 @@ CASES = {
     "compare input in a build": (tar((".atex/job.json", JOB, "file"), ("cmp/a.pdf", b"x", "file")), "does not belong"),
     "compare missing a side": (tar((".atex/job.json", b'{"v": 1, "mode": "compare"}', "file"), ("cmp/a.pdf", b"x", "file")), "cmp/a.pdf and cmp/b.pdf"),
     "compare input elsewhere": (tar((".atex/job.json", b'{"v": 1, "mode": "compare"}', "file"), ("cmp/c.pdf", b"x", "file")), "outside src/"),
+    "pandoc with sources": (tar((".atex/job.json", b'{"v": 1, "mode": "pandoc"}', "file"), ("src/a.tex", b"x", "file")), "does not belong"),
+    "pandoc input in a build": (tar((".atex/job.json", JOB, "file"), ("md/manuscript.md", b"x", "file")), "does not belong"),
+    "pandoc input in a compare": (tar((".atex/job.json", b'{"v": 1, "mode": "compare"}', "file"), ("md/manuscript.md", b"x", "file")), "does not belong"),
+    "pandoc without the manuscript": (tar((".atex/job.json", b'{"v": 1, "mode": "pandoc"}', "file"),), "md/manuscript.md"),
 }
 
 

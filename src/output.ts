@@ -210,6 +210,12 @@ const COMMANDS = {
     flags: [["--confirm FINGERPRINT", "Delete the listed files if the fingerprint still matches"], ["--json", "Emit the list and the fingerprint"]],
     example: "atex clean . --confirm 0123456789abcdef",
   },
+  "ares build": {
+    usage: "atex ares build STUDY --out FILE.pdf [--template article|acmart] [--executor NAME] [--json]",
+    summary: "Typeset an ares study's built manuscript, check it and write a render receipt",
+    flags: [["--out FILE.pdf", "Write the PDF here (required)"], ["--template ID", "article or acmart (default: paper/atex.toml, else article)"], ["--executor NAME", "Select a build executor"], ["--json", "Emit the findings, the receipt and the ares command to record it"]],
+    example: "atex ares build ~/studies/s1 --out paper.pdf --template acmart",
+  },
   log: {
     usage: "atex log [--json]",
     summary: "Print the raw log and diagnostics of the last build",

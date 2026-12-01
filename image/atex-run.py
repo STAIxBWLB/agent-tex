@@ -12,6 +12,8 @@ Optional job fields (issue #5), refused by older images as unsupported fields:
                 and result.json "tools": [{path, exitCode}] (124 timeout, 127 tool missing) so the host never reads a failed tool as clean.
   render: {first, last, dpi, sheet}   adds render/<name>-<page>.png (first variant only) and render/<name>-sheet.png.
   mode: "compare"   takes cmp/a.pdf and cmp/b.pdf instead of sources and returns compare/a.txt and compare/b.txt.
+  mode: "pandoc"    (issue #10) takes md/manuscript.md instead of sources and returns pandoc/body.tex (LaTeX, natbib
+                    citations) and pandoc/ast.json (pandoc JSON).
 Exit: 0 built, 1 document failure (tar still written), 2 bad job or input tar (no tar written; stderr names the cause and next step).
 Caps: input entries and bytes, and each output artifact (oversize artifacts are omitted and listed in result.json).
 """
@@ -36,6 +38,7 @@ ENGINES = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}
 JOB_KEYS = {"v", "main", "engine", "variants", "dateEpoch", "shellEscape", "latexmkrc", "fresh", "check", "render"}
 COMPARE_KEYS = {"v", "mode"}
 COMPARE_INPUTS = ("cmp/a.pdf", "cmp/b.pdf")
+MODE_INPUTS = {"compare": COMPARE_INPUTS, "pandoc": ("md/manuscript.md",)}
 RENDER_PAGES_MAX = 20
 TOOL_TIMEOUT = 120
 NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -48,7 +51,8 @@ INPUT_ENTRIES_MAX = 10_000
 # Raw stdin budget, enforced before tarfile parses anything: member data plus generous header room per entry.
 HEADER_ROOM = 8 << 10
 # Output caps per artifact; an oversize artifact is omitted and listed in result.json.
-OUTPUT_MAX = {"pdf": 512 << 20, "log": 64 << 20, "fls": 16 << 20, "txt": 16 << 20, "html": 64 << 20, "aux": 16 << 20, "png": 32 << 20}
+OUTPUT_MAX = {"pdf": 512 << 20, "log": 64 << 20, "fls": 16 << 20, "txt": 16 << 20, "html": 64 << 20, "aux": 16 << 20, "png": 32 << 20,
+              "tex": 16 << 20, "json": 64 << 20}
 PROTOCOL = "send the tar stream atex builds (stream protocol v1, issue #3)"
 SHRINK = "exclude large or generated files from the snapshot ([snapshot] exclude in atex.toml)"
 OVERSIZE_NEXT = {
@@ -59,6 +63,8 @@ OVERSIZE_NEXT = {
     "html": "reduce the amount of text in the PDF",
     "aux": "reduce the number of labels and references",
     "png": "render fewer pages or use a lower --dpi",
+    "tex": "shorten the manuscript",
+    "json": "shorten the manuscript",
 }
 
 
@@ -89,7 +95,7 @@ def safe_rel(name):
     norm = posixpath.normpath(name)
     if norm == ".atex/job.json":
         return None
-    if norm in COMPARE_INPUTS:
+    if any(norm in inputs for inputs in MODE_INPUTS.values()):
         return norm
     parts = norm.split("/")
     if ".." in parts or parts[0] not in ("src", "ext") or (parts[0] == "ext" and (len(parts) < 2 or not NAME.match(parts[1]))):
@@ -119,7 +125,8 @@ def read_input(stdin=None):
                 continue
             if job is None:
                 raise InputError("input tar must start with .atex/job.json")
-            if (rel in COMPARE_INPUTS) != (job.get("mode") == "compare"):
+            inputs = MODE_INPUTS.get(job.get("mode"))
+            if (rel not in inputs) if inputs else any(rel in v for v in MODE_INPUTS.values()):
                 raise InputError(f"input tar entry {member.name!r} does not belong to this job")
             target = os.path.join(WORK, rel)
             if member.isdir():
@@ -141,9 +148,10 @@ def read_input(stdin=None):
                                  "replace links and special files in the project with regular files")
     if job is None:
         raise InputError("input tar has no .atex/job.json")
-    if job.get("mode") == "compare":
-        if sorted(received_cmp(WORK)) != sorted(COMPARE_INPUTS):
-            raise InputError("a compare job needs cmp/a.pdf and cmp/b.pdf")
+    if "mode" in job:
+        inputs = MODE_INPUTS[job["mode"]]
+        if sorted(received_cmp(WORK, inputs)) != sorted(inputs):
+            raise InputError(f"a {job['mode']} job needs {' and '.join(inputs)}")
         return job
     main = job["main"]
     if main not in received:  # a source left from the previous build does not count
@@ -152,8 +160,8 @@ def read_input(stdin=None):
     return job
 
 
-def received_cmp(work):
-    return [rel for rel in COMPARE_INPUTS if os.path.isfile(os.path.join(work, rel))]
+def received_cmp(work, inputs=COMPARE_INPUTS):
+    return [rel for rel in inputs if os.path.isfile(os.path.join(work, rel))]
 
 
 def sync(received):
@@ -175,8 +183,8 @@ def check_job(job):
     if not isinstance(job, dict) or job.get("v") != 1:
         raise InputError("input tar has no .atex/job.json with v: 1")
     if "mode" in job:
-        if job["mode"] != "compare" or set(job) - COMPARE_KEYS:
-            raise InputError("job.mode must be compare, with no build fields", "use an atex release that matches this image (atex env check)")
+        if job["mode"] not in MODE_INPUTS or set(job) - COMPARE_KEYS:
+            raise InputError("job.mode must be compare or pandoc, with no build fields", "use an atex release that matches this image (atex env check)")
         return
     unknown = sorted(set(job) - JOB_KEYS)
     if unknown:
@@ -368,6 +376,27 @@ def run_compare():
     return 0 if result["status"] == "ok" else 1
 
 
+def run_pandoc():
+    result = {"v": 1, "status": "ok", "steps": [], "outputs": [], "omitted": []}
+    folder = os.path.join(WORK, "md")
+    outputs = []
+    for entry, args in (("pandoc/body.tex", ["-t", "latex", "--natbib", "--wrap=preserve"]), ("pandoc/ast.json", ["-t", "json"])):
+        started = time.monotonic()
+        path = scratch(entry)
+        code = tool(["pandoc", "-f", "markdown", *args, "manuscript.md"], path, cwd=folder)
+        result["steps"].append({"name": f"pandoc:{entry.rsplit('.', 1)[1]}", "exitCode": code, "seconds": round(time.monotonic() - started, 3), "upToDate": False})
+        outputs.append((entry, path))
+        if code != 0:
+            result["status"] = "failed"
+    with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+        if result["status"] == "ok":
+            for entry, path in outputs:
+                if add_file(tar, entry, path, result) is None:
+                    result["status"] = "failed"
+        add_bytes(tar, "result.json", json.dumps(result, separators=(",", ":")).encode())
+    return 0 if result["status"] == "ok" else 1
+
+
 def discard():
     """A refused input may have been half written: drop the cached sources so no partial snapshot is built later."""
     shutil.rmtree(SRC, ignore_errors=True)
@@ -389,6 +418,8 @@ def main():
         return 2
     if job.get("mode") == "compare":
         return run_compare()
+    if job.get("mode") == "pandoc":
+        return run_pandoc()
     main_tex = job["main"]
     engine = job.get("engine", "pdflatex")
     cwd = os.path.join(SRC, posixpath.dirname(main_tex))

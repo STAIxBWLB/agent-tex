@@ -4,7 +4,7 @@ name: Image
 # The pin job fails when src/image.ts and the registry disagree (issue #2 AC4).
 on:
   pull_request:
-    paths: [image/**, src/**, templates/**, test/container.test.ts, test/container-check.test.ts, test/fixtures/check/**, test/fixtures/adopt/**, test/executor/**, .github/workflows/image.yml]
+    paths: [image/**, src/**, templates/**, test/container.test.ts, test/container-check.test.ts, test/container-ares.test.ts, test/ares-study.ts, test/fixtures/check/**, test/fixtures/ares/**, test/fixtures/adopt/**, test/executor/**, .github/workflows/image.yml]
   push:
     branches: [main]
     paths: [image/**, src/image.ts, .github/workflows/image.yml]
@@ -58,7 +58,7 @@ jobs:
       - name: atex build, check, render and compare against the tested image (issues #3 and #5)
         env:
           ATEX_TEST_IMAGE: atex:test
-        run: bun test test/container.test.ts test/container-check.test.ts
+        run: bun test test/container.test.ts test/container-check.test.ts test/container-ares.test.ts
       - name: Compare local and SSH builds against the tested image
         if: matrix.arch == 'amd64'
         run: bash test/executor/fixtures/ssh-ci.sh

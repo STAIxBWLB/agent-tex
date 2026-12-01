@@ -29,7 +29,7 @@ export function parsePdffonts(text: string): PdfFont[] {
 export interface OutsideWord { page: number; text: string; box: [number, number, number, number]; pageSize: [number, number] }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'" };
-const unescape = (s: string) => s.replace(/&(amp|lt|gt|quot|apos|#\d+);/g, (_, e: string) =>
+export const unescape = (s: string) => s.replace(/&(amp|lt|gt|quot|apos|#\d+);/g, (_, e: string) =>
   e.startsWith("#") ? String.fromCodePoint(Math.min(Number(e.slice(1)), 0x10ffff)) : ENTITIES[e]!);
 
 /**

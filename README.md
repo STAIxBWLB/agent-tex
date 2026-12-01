@@ -26,6 +26,7 @@ atex compare A.pdf B.pdf [--threshold X] [--executor NAME] [--json]  # not yet o
 atex log [--json]         # diagnostics and raw log of the last build
 atex adopt [DIR] [--apply] [--json]          # inspect an existing project, propose atex.toml
 atex clean [DIR] [--confirm FINGERPRINT] [--json]  # list intermediates; delete them only with the fingerprint
+atex ares build STUDY --out FILE.pdf [--template article|acmart] [--executor NAME] [--json]  # an ares study's built manuscript
 atex env check [--json]   # container runtime, pinned image present or not
 atex env pull [--json]    # pull the pinned image
 atex --version
@@ -71,6 +72,7 @@ User templates live under `$XDG_CONFIG_HOME/atex/templates` (default `~/.config/
 | `outside-page-box` | words from `pdftotext -bbox` that cross the page box | warning |
 | `overfull-hbox` | log, boxes wider than `overfullPt` (default 5 pt) | warning |
 | `chktex` | chktex, a curated subset of its warnings | warning |
+| `dropped-sentence` | `atex ares build` only: a sentence of the Markdown that the PDF text lacks | warning |
 
 `outside-page-box` sees text that an edge cuts: pdftotext drops glyphs lying wholly outside the page, so text placed entirely off the page does not show up there (an overfull box usually does).
 
@@ -134,6 +136,16 @@ cpus = 2
 memory = "4g"
 pids = 512
 ```
+
+## ares studies
+
+`atex ares build STUDY --out FILE.pdf` typesets what `ares paper build` committed in an agent-research study. It reads `paper/build/manuscript.md`, `paper/build/evidence.json`, `refs/references.bib`, the figures the manuscript references under `paper/`, and optional metadata in `paper/atex.toml` (`template`, `title`, `authors`, `abstract`). It never writes inside the study unless `--out` points there.
+
+- Stale inputs are refused with exit 1 before anything runs: the manuscript and evidence hashes must equal the last `paper.built` event in `ledger.jsonl`, and `paper/manuscript.md` must still match the evidence. Rebuild with `ares paper check` and `ares paper build`. An evidence format or ledger event version newer than atex reads exits 3.
+- pandoc converts the Markdown in the container (natbib citations). A cited key missing from `refs/references.bib` fails with `unknown-cite-key` before the LaTeX build.
+- Templates: `article` (numeric citations) and `acmart` (sigconf, `nonacm`). The LaTeX is generated in the state directory, then built and checked as `atex check` does, without `chktex` and `unused-bib-entry`. Every Markdown sentence is looked up in the PDF text; a missing one is reported as `dropped-sentence`.
+- When no finding blocks, atex writes `ares/<id>/render-receipt.json` (renderReceipt v1) in the state directory and prints the `ares paper render record` command that stores the PDF and receipt in the study.
+- Limits: pandoc writes tables as `longtable`, which LaTeX refuses in two-column `acmart`; use a raw LaTeX table there. Raw LaTeX blocks pass through unchanged. Not yet on the Apple container executor.
 
 ## Environment image
 
