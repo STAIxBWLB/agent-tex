@@ -3,6 +3,12 @@ kind = "paper"
 engine = "pdflatex"
 description = "IEEEtran conference paper"
 files = ["paper.tex", "sections/introduction.tex", "sections/method.tex", "sections/results.tex", "sections/conclusion.tex", "refs.bib", "figures/"]
+guidelines = "guidelines.md"
 
 [checks]
 maxPages = 6
+
+[venue]
+anonymous = false
+pageSize = "letter"
+layoutLock = true

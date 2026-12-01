@@ -11,6 +11,8 @@ export type Kind = "error" | "warning" | "info";
 export interface Diagnostic {
   file: string | null;
   line: number | null;
+  page?: number;
+  frame?: number | null;
   kind: Kind;
   code: Code;
   message: string;

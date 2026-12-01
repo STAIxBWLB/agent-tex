@@ -2,9 +2,10 @@
 // The output tar is untrusted: readOutput accepts only regular files on the allow-list, within size caps,
 // and checks result.json against the bytes it describes. Any violation is a ProtocolError (exit 3).
 
-export interface Variant { name: string; classOptions: string[] }
+import { readFrameMap } from "./beamer/framemap.ts";
+import type { Variant } from "./config.ts";
 
-export interface RenderJob { first: number; last: number; dpi: number; sheet: boolean }
+export interface RenderJob { first: number; last: number; dpi: number; sheet: boolean; frames?: number[] }
 
 export interface Job {
   v: 1;
@@ -17,6 +18,7 @@ export interface Job {
   fresh: boolean;
   /** Issue #5: raw pdfinfo, pdffonts, pdftotext -bbox and chktex outputs and the .aux, after a successful build. */
   check?: boolean;
+  beamer?: boolean;
   /** Issue #5: PNGs of a page range of the first variant, and an optional contact sheet. */
   render?: RenderJob;
 }
@@ -185,14 +187,16 @@ export function allowedOutputs(job: Job | CompareJob | PandocJob): Map<string, n
     allowed.set(`out/${n}.pdf`, OUTPUT_CAPS.pdf);
     allowed.set(`log/${n}.log`, OUTPUT_CAPS.log);
     allowed.set(`deps/${n}.fls`, OUTPUT_CAPS.fls);
+    if (job.beamer) allowed.set(`nav/${n}.nav`, OUTPUT_CAPS.aux);
     if (job.check) {
       for (const t of ["pdfinfo", "pdffonts", "chktex"]) allowed.set(`check/${n}.${t}.txt`, OUTPUT_CAPS.txt);
       allowed.set(`check/${n}.bbox.html`, OUTPUT_CAPS.html);
       allowed.set(`aux/${n}.aux`, OUTPUT_CAPS.aux);
+      if (job.beamer) allowed.set(`check/${n}.text.txt`, OUTPUT_CAPS.txt);
     }
   }
   if (job.render && names[0]) {
-    for (let page = job.render.first; page <= job.render.last; page++) allowed.set(`render/${names[0]}-${page}.png`, OUTPUT_CAPS.png);
+    if (!job.render.frames) for (let page = job.render.first; page <= job.render.last; page++) allowed.set(`render/${names[0]}-${page}.png`, OUTPUT_CAPS.png);
     if (job.render.sheet) allowed.set(`render/${names[0]}-sheet.png`, OUTPUT_CAPS.png);
   }
   return allowed;
@@ -203,7 +207,15 @@ export async function readOutput(data: Uint8Array, job: Job | CompareJob | Pando
   const names = jobnames(job);
   const allowed = allowedOutputs(job);
   allowed.set("result.json", OUTPUT_CAPS.result);
-  const files = readTar(data, name => allowed.get(name) ?? -1);
+  // Frame renders are sparse. First cap their syntactically valid names, then verify the
+  // exact allowed pages against the separately validated job's nav and PDF page count.
+  const renderPrefix = !("mode" in job) && job.render?.frames && names[0] ? `render/${names[0]}-` : null;
+  const files = readTar(data, name => {
+    const size = allowed.get(name);
+    if (size !== undefined) return size;
+    if (renderPrefix && name.startsWith(renderPrefix) && /^[1-9][0-9]{0,4}\.png$/.test(name.slice(renderPrefix.length))) return OUTPUT_CAPS.png;
+    return -1;
+  });
   const raw = files.get("result.json");
   if (!raw) throw new ProtocolError("output tar has no result.json");
   let parsed: unknown;
@@ -219,6 +231,16 @@ export async function readOutput(data: Uint8Array, job: Job | CompareJob | Pando
   if (result.status === "ok" && pdfs.size !== names.length) throw new ProtocolError("result.json reports ok but lists fewer PDFs than the job builds");
   for (const name of files.keys()) {
     if (name.startsWith("out/") && !result.outputs.some(o => o.path === name)) throw new ProtocolError(`${name} is not listed in result.json`);
+  }
+  if (renderPrefix && !("mode" in job)) {
+    const count = result.outputs.find(out => out.path === `out/${names[0]}.pdf`)?.pages;
+    const frames = new Set(job.render?.frames);
+    const ranges = count == null ? [] : readFrameMap(files, names[0]!, count).filter(range => frames.has(range.frame));
+    const pngs = [...files.keys()].filter(name => name.startsWith(renderPrefix) && !name.endsWith("-sheet.png"));
+    if (pngs.length > 20 || pngs.some(name => {
+      const page = Number(name.slice(renderPrefix.length, -4));
+      return !ranges.some(range => page >= range.first && page <= range.last);
+    })) throw new ProtocolError("render reply includes pages outside the requested frames");
   }
   const log = names.map(n => files.get(`log/${n}.log`)).filter(Boolean).map(b => new TextDecoder().decode(b)).join("\n");
   return { result, pdfs, log, files };

@@ -1,3 +1,4 @@
+import { frameForPage, readFrameMap, type FrameRange } from "./beamer/framemap.ts";
 // atex render (issue #5): a build with the render step; PNGs of a page range go to the state directory unless --out is given.
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -18,7 +19,7 @@ export function parsePages(spec: string): { first: number; last: number } | null
   return { first, last };
 }
 
-export interface RenderReport { v: 1; status: "ok"; dir: string; pages: { page: number; path: string }[]; sheet: string | null }
+export interface RenderReport { v: 1; status: "ok"; dir: string; pages: { page: number; path: string; frame?: number | null }[]; sheet: string | null; frameMap?: FrameRange[]; sheetFrames?: number[] }
 
 /** The render entries a complete reply must hold: every page of the range that the PDF has, and the sheet when asked. */
 export function missingRender(files: Map<string, Uint8Array>, jobname: string, job: RenderJob, pageCount: number): string[] {
@@ -97,6 +98,8 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
   let range = { first: 1, last: 3 };
   let dpi = 110;
   let sheet = false;
+  let frames: number[] | undefined;
+  let pagesExplicit = false;
   let executor: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
@@ -105,7 +108,13 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
     else if (arg === "--pages" && value !== undefined) {
       const parsed = parsePages(value);
       if (!parsed) return usage(`--pages takes N or N-M with at most ${RENDER_PAGES_MAX} pages: ${value}`);
-      range = parsed; i++;
+      range = parsed; pagesExplicit = true; i++;
+    } else if (arg === "--frames" && value !== undefined) {
+      if (frames) return usage("--frames may only be specified once");
+      if (!/^[1-9][0-9]{0,4}(,[1-9][0-9]{0,4}){0,19}$/.test(value)) return usage("--frames takes up to 20 distinct frame numbers separated by commas");
+      frames = value.split(",").map(Number);
+      if (new Set(frames).size !== frames.length) return usage("--frames repeats a frame number");
+      i++;
     } else if (arg === "--dpi" && value !== undefined) {
       if (!/^\d{2,3}$/.test(value) || Number(value) < 30 || Number(value) > 300) return usage(`--dpi takes a number from 30 to 300: ${value}`);
       dpi = Number(value); i++;
@@ -114,8 +123,9 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
     else if (!arg.startsWith("-") && main === undefined) main = arg;
     else return usage(`unknown or incomplete argument: ${arg}`);
   }
+  if (frames && pagesExplicit) return usage("choose either --frames or --pages");
   const cwd = io.cwd ?? process.cwd();
-  const render: RenderJob = { ...range, dpi, sheet };
+  const render: RenderJob = { ...range, dpi, sheet, ...(frames ? { frames } : {}) };
   const tio = { ...io, tool: "atex render", json };
   return build({
     cwd, main, executor, json, env: io.env, job: { render },
@@ -125,8 +135,27 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
       const count = ctx.result.outputs[0]?.pages ?? null;
       // Without a page count the reply cannot be checked for completeness.
       if (count === null) return fail(tio, 3, "the container did not report the page count, so the render cannot be verified; nothing was written", "rerun atex render; if it repeats, run atex env check and report it with the image version");
-      if (range.first > count) return fail(tio, 1, `the PDF has ${count} pages, none in ${range.first}-${range.last}`, "choose --pages within the page count");
-      const missing = missingRender(ctx.files, jobname, render, count);
+      const map = readFrameMap(ctx.files, jobname, count);
+      const notesOnly = ctx.cfg.variants[0]?.beamerNotes === "only";
+      if (frames && !map.length) {
+        return fail(tio, 1, "the deck produced no usable Beamer navigation map", "use --pages, or let Beamer write its .nav file and rebuild");
+      }
+      if (sheet && map.length > 200) return fail(tio, 1, "the deck exceeds the 200-frame contact sheet cap", "split the deck or render selected frames without --sheet");
+      let missing: string[];
+      if (frames) {
+        const selected = map.filter(frame => frames.includes(frame.frame));
+        const unknown = frames.filter(frame => frame > map.length);
+        if (unknown.length) return fail(tio, 1, `requested frames ${unknown.join(", ")} do not exist in this ${map.length}-frame PDF`, "choose --frames within the PDF's frame count");
+        if (selected.reduce((total, frame) => total + frame.last - frame.first + 1, 0) > RENDER_PAGES_MAX) {
+          return fail(tio, 1, "the requested frames span more than 20 pages", "render fewer frames per command");
+        }
+        missing = selected.flatMap(frame => missingRender(ctx.files, jobname, { ...render, first: frame.first, last: frame.last, sheet: false }, count));
+        const sheetName = `render/${jobname}-sheet.png`;
+        if (sheet && !ctx.files.has(sheetName)) missing.push(sheetName);
+      } else {
+        if (range.first > count) return fail(tio, 1, `the PDF has ${count} pages, none in ${range.first}-${range.last}`, "choose --pages within the page count");
+        missing = missingRender(ctx.files, jobname, render, count);
+      }
       if (missing.length) {
         const omitted = ctx.result.omitted.find(o => missing.includes(o.path));
         return fail(tio, omitted ? 1 : 3, omitted ? `${omitted.path} is ${omitted.bytes} bytes, over its ${omitted.cap}-byte cap; nothing was written` : `the container returned an incomplete render (missing ${missing.join(", ")}); nothing was written`,
@@ -138,6 +167,11 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
       catch (error) {
         if (error instanceof RestoreError) return fail(tio, 3, `could not write the page images, and ${error.message}`, `move the files in ${error.kept} back into ${error.dir}`);
         return fail(tio, 3, `could not write the page images (${(error as NodeJS.ErrnoException).code ?? String(error)})`, "check that the output directory is writable, or choose another --out");
+      }
+      if (map.length && !notesOnly) {
+        report.pages = report.pages.map(page => ({ ...page, frame: frameForPage(map, page.page) }));
+        report.frameMap = map;
+        if (report.sheet && map.length) report.sheetFrames = map.map(frame => frame.frame);
       }
       io.out(json ? `${JSON.stringify(report)}\n` : renderRender(report, io.stdout ?? {}));
       return 0;

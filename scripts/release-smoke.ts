@@ -8,7 +8,7 @@ import { isolatedEnv, inspectStaged, type ReleaseManifest } from "./release.ts";
 const OUTPUT_BYTES = 2 * 1024 * 1024, PACKAGE_BYTES = 65_536;
 type ObjectValue = Record<string, unknown>;
 /** The one runtime dependency the package may carry (AGENTS.md, scripts/check-boundary.ts). */
-const PINNED = { name: "@staix/cli-output", version: "0.1.4" } as const;
+const PINNED = { name: "@staix/cli-output", version: "0.1.5" } as const;
 function object(value: unknown): value is ObjectValue { return value !== null && typeof value === "object" && !Array.isArray(value); }
 function requireValue(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`clean install smoke: ${message}; inspect the staged package and rebuild it`);
