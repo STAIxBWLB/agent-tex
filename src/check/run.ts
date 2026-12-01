@@ -39,6 +39,8 @@ const dec = new TextDecoder();
 export interface CheckInput {
   cfg: Pick<Config, "root" | "main" | "variants" | "check">;
   ok: boolean;
+  /** Exit codes of the container tools, from result.json. */
+  tools?: { path: string; exitCode: number }[];
   files: Map<string, Uint8Array>;
   log: string;
   /** A real build: a missing or unreadable tool output is reported, never read as a clean result. */
@@ -99,9 +101,13 @@ export function analyze(input: CheckInput): CheckReport {
   const evidence = (n: string, variant: string | null, entry: string, valid: (t: string) => boolean, codes: CheckCode[]) => {
     if (!input.ok || !input.requireEvidence) return;
     const t = text(entry);
-    if (t !== null && valid(t)) return;
+    const exit = input.tools?.find(x => x.path === entry)?.exitCode;
+    // chktex exits 2 when it prints warnings; every other tool must exit 0.
+    const toolFailed = exit === undefined ? !input.tools : entry.endsWith(".chktex.txt") ? ![0, 1, 2].includes(exit) : exit !== 0;
+    if (t !== null && valid(t) && !toolFailed) return;
     incomplete.push(entry);
-    for (const code of codes) add({ code, file: null, line: null, variant, message: `could not check: ${entry} is ${t === null ? "missing" : "unreadable"} from the container output; ${NEXT}` });
+    const why = t === null ? "missing from the container output" : toolFailed ? `from a tool that ${exit === 124 ? "timed out" : exit === 127 ? "is not in the image" : exit === undefined ? "reported no exit code" : `exited ${exit}`}` : "unreadable";
+    for (const code of codes) add({ code, file: null, line: null, variant, message: `could not check: ${entry} is ${why}; ${NEXT}` });
   };
   for (const n of names) {
     const variant = variantOf(n);
@@ -188,7 +194,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
   return build({
     cwd: io.cwd ?? process.cwd(), main, executor, json, env: io.env, job: { check: true },
     after: (ctx: AfterBuild) => {
-      const report = analyze({ cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, read: projectReader(ctx.cfg.root), requireEvidence: true });
+      const report = analyze({ cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: projectReader(ctx.cfg.root), requireEvidence: true });
       io.out(json ? `${JSON.stringify(report)}\n` : renderCheck(report, join(ctx.last, "log"), io.stdout ?? {}));
       return report.status === "ok" ? 0 : 1;
     },

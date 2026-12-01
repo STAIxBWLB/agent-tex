@@ -124,14 +124,15 @@ test("atex.toml [check]: unknown codes and keys are refused; bodyEndLabel needs 
 });
 
 /** A container stand-in for check: the build succeeds and the check outputs come back with it. */
-function checkRunner(outputs: Record<string, string>): Runner & { job?: Job } {
+function checkRunner(outputs: Record<string, string>, tools: Record<string, number> = {}): Runner & { job?: Job } {
   const run: Runner & { job?: Job } = async (_argv, input) => {
     const parts: Uint8Array[] = [];
     await input(async c => { parts.push(c); });
     const job = JSON.parse(new TextDecoder().decode(readTar(Buffer.concat(parts), () => Infinity).get(".atex/job.json")!)) as Job;
     run.job = job;
     const pdf = enc.encode("%PDF-1.5 checked");
-    const result = { v: 1, status: "ok", steps: [{ name: "latexmk", exitCode: 0, seconds: 1, upToDate: false }], outputs: [{ variant: "default", path: "out/paper.pdf", sha256: await sha256(pdf), pages: 3 }], omitted: [] };
+    const result = { v: 1, status: "ok", steps: [{ name: "latexmk", exitCode: 0, seconds: 1, upToDate: false }], outputs: [{ variant: "default", path: "out/paper.pdf", sha256: await sha256(pdf), pages: 3 }], omitted: [],
+      tools: Object.keys(outputs).filter(k => k.startsWith("check/")).map(path => ({ path, exitCode: tools[path] ?? 0 })) };
     return { code: 0, stdout: tar([["result.json", enc.encode(JSON.stringify(result))], ["out/paper.pdf", pdf], ...Object.entries(outputs).map(([k, v]) => [k, enc.encode(v)] as [string, Uint8Array])]) };
   };
   return run;
@@ -171,6 +172,7 @@ test("the output tar may not carry check files the job did not ask for", async (
 test("AC3/AC4: a missing or unreadable tool output is reported under the codes it feeds and never passes as clean", () => {
   const r = analyze({
     ok: true, requireEvidence: true, log: "", cfg: cfg({ maxPages: 2, blocking: ["page-limit", "outside-page-box"] }),
+    tools: [{ path: "check/paper.pdfinfo.txt", exitCode: 0 }, { path: "check/paper.pdffonts.txt", exitCode: 0 }, { path: "check/paper.chktex.txt", exitCode: 2 }],
     files: files({ "check/paper.pdfinfo.txt": "", "check/paper.pdffonts.txt": PDFFONTS.split("\n")[0]!, "check/paper.chktex.txt": "" }),
   });
   expect(r.status).toBe("failed");
@@ -187,4 +189,15 @@ test("check errors carry the atex check label", async () => {
   const c = cli(root, checkRunner({}));
   expect(await main(["check", "--json"], c.io)).toBe(2);
   expect(c.err.join("")).toStartWith("atex check: ");
+});
+
+test("AC3: a chktex that timed out or is missing is reported, never read as no warnings", () => {
+  const out = files({ "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS, "check/paper.bbox.html": "<page width=\"1\" height=\"1\">", "check/paper.chktex.txt": "" });
+  const tools = (chktex: number) => ["pdfinfo.txt", "pdffonts.txt", "bbox.html", "chktex.txt"].map(e => ({ path: `check/paper.${e}`, exitCode: e === "chktex.txt" ? chktex : 0 }));
+  const run = (chktex: number) => analyze({ ok: true, requireEvidence: true, log: "", files: out, tools: tools(chktex), cfg: cfg({ blocking: ["chktex"] }) });
+  expect(run(0).status).toBe("ok");
+  expect(run(2).status).toBe("ok");
+  expect(run(124)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
+  expect(run(124).findings[0]!.message).toContain("timed out");
+  expect(run(127).findings[0]!.message).toContain("is not in the image");
 });

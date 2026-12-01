@@ -1,6 +1,6 @@
 // atex render (issue #5): a build with the render step; PNGs of a page range go to the state directory unless --out is given.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { build, fail, projectId, type AfterBuild, type BuildIo } from "./build.ts";
 import { renderRender } from "./output.ts";
@@ -21,8 +21,8 @@ export function parsePages(spec: string): { first: number; last: number } | null
 export interface RenderReport { v: 1; status: "ok"; dir: string; pages: { page: number; path: string }[]; sheet: string | null }
 
 /** The render entries a complete reply must hold: every page of the range that the PDF has, and the sheet when asked. */
-export function missingRender(files: Map<string, Uint8Array>, jobname: string, job: RenderJob, pageCount: number | null): string[] {
-  const last = pageCount === null ? job.first : Math.min(job.last, pageCount);
+export function missingRender(files: Map<string, Uint8Array>, jobname: string, job: RenderJob, pageCount: number): string[] {
+  const last = Math.min(job.last, pageCount);
   const want: string[] = [];
   for (let page = job.first; page <= last; page++) want.push(`render/${jobname}-${page}.png`);
   if (job.sheet && last >= job.first) want.push(`render/${jobname}-sheet.png`);
@@ -30,30 +30,45 @@ export function missingRender(files: Map<string, Uint8Array>, jobname: string, j
 }
 
 /**
- * Write the validated PNGs (names from the protocol allow-list: render/<jobname>-<page|sheet>.png). They are staged in a
- * private directory first and renamed into place, so a failed write leaves no partial set and a symlink at a destination
- * name is replaced, never followed.
+ * Write the validated PNGs (names from the protocol allow-list: render/<jobname>-<page|sheet>.png) all or nothing. They are
+ * staged in a private directory, then renamed into place; a destination that already exists is first moved into the
+ * staging area, so any failure puts every earlier file back. In the default directory (clean), older PNGs are removed
+ * only after the new set is in place. Rename replaces a symlink at a destination instead of following it.
  */
 export function writeRender(files: Map<string, Uint8Array>, dir: string, clean: boolean): RenderReport {
   mkdirSync(dir, { recursive: true });
   const stage = join(dir, `.atex-render-${randomUUID()}`);
-  mkdirSync(stage, { mode: 0o700 });
+  mkdirSync(join(stage, "old"), { recursive: true, mode: 0o700 });
+  const entries = [...files].filter(([name]) => name.startsWith("render/")).map(([name, bytes]) => ({ base: basename(name), bytes }));
+  const placed: string[] = [];
+  const saved: string[] = [];
+  try {
+    for (const e of entries) writeFileSync(join(stage, e.base), e.bytes, { flag: "wx" });
+    for (const e of entries) {
+      const dest = join(dir, e.base);
+      let existing;
+      try { existing = lstatSync(dest); } catch { existing = null; }
+      if (existing?.isDirectory()) throw Object.assign(new Error(`${dest} is a directory`), { code: "EISDIR" });
+      try { renameSync(dest, join(stage, "old", e.base)); saved.push(e.base); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      renameSync(join(stage, e.base), dest);
+      placed.push(e.base);
+    }
+  } catch (error) {
+    for (const base of placed) rmSync(join(dir, base), { force: true });
+    for (const base of saved) { try { renameSync(join(stage, "old", base), join(dir, base)); } catch { /* reported by the caller's error */ } }
+    rmSync(stage, { recursive: true, force: true });
+    throw error;
+  }
+  rmSync(stage, { recursive: true, force: true });
+  if (clean) for (const e of readdirSync(dir)) if (e.endsWith(".png") && !placed.includes(e)) rmSync(join(dir, e), { force: true });
   const pages: { page: number; path: string }[] = [];
   let sheet: string | null = null;
-  try {
-    const entries = [...files].filter(([name]) => name.startsWith("render/"));
-    for (const [name, bytes] of entries) writeFileSync(join(stage, basename(name)), bytes, { flag: "wx" });
-    // The default directory belongs to atex: drop the PNGs of an earlier render so the listing matches this one.
-    if (clean) for (const e of readdirSync(dir)) if (e.endsWith(".png")) rmSync(join(dir, e), { force: true });
-    for (const [name] of entries) {
-      const path = join(dir, basename(name));
-      renameSync(join(stage, basename(name)), path);
-      const m = /-(\d+)\.png$/.exec(name);
-      if (m) pages.push({ page: Number(m[1]), path });
-      else if (name.endsWith("-sheet.png")) sheet = path;
-    }
-  } finally {
-    rmSync(stage, { recursive: true, force: true });
+  for (const base of placed) {
+    const path = join(dir, base);
+    const m = /-(\d+)\.png$/.exec(base);
+    if (m) pages.push({ page: Number(m[1]), path });
+    else if (base.endsWith("-sheet.png")) sheet = path;
   }
   pages.sort((a, b) => a.page - b.page);
   return { v: 1, status: "ok", dir, pages, sheet };
@@ -91,8 +106,10 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
       if (!ctx.ok) return fail(tio, 1, "the build failed; no pages were rendered", `atex log, then fix the first error (the full log is ${join(ctx.last, "log")})`);
       const jobname = ctx.result.outputs[0]?.path.slice(4, -4) ?? "";
       const count = ctx.result.outputs[0]?.pages ?? null;
-      if (count !== null && range.first > count) return fail(tio, 1, `the PDF has ${count} pages, none in ${range.first}-${range.last}`, "choose --pages within the page count");
-      const missing = missingRender(ctx.files, jobname, render, ctx.result.outputs[0]?.pages ?? null);
+      // Without a page count the reply cannot be checked for completeness.
+      if (count === null) return fail(tio, 3, "the container did not report the page count, so the render cannot be verified; nothing was written", "rerun atex render; if it repeats, run atex env check and report it with the image version");
+      if (range.first > count) return fail(tio, 1, `the PDF has ${count} pages, none in ${range.first}-${range.last}`, "choose --pages within the page count");
+      const missing = missingRender(ctx.files, jobname, render, count);
       if (missing.length) {
         const omitted = ctx.result.omitted.find(o => missing.includes(o.path));
         return fail(tio, omitted ? 1 : 3, omitted ? `${omitted.path} is ${omitted.bytes} bytes, over its ${omitted.cap}-byte cap; nothing was written` : `the container returned an incomplete render (missing ${missing.join(", ")}); nothing was written`,

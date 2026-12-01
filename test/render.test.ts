@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main, type Io } from "../src/cli.ts";
 import { compareArgv, compareText, pagesOf, similarity } from "../src/compare.ts";
@@ -171,4 +171,33 @@ test("AC6: compare never reads a missing text as an unchanged page, and names th
   const over = cli(root, reply("failed", [["pdftotext:a", 0], ["pdftotext:b", 0]], [], [{ path: "compare/b.txt", bytes: 9, cap: 1, next: "x" }]));
   expect(await main(["compare", "a.pdf", "b.pdf", "--json"], over.io)).toBe(1);
   expect(over.err.join("")).toContain(`text of ${join(root, "b.pdf")}`);
+});
+
+test("AC5: a placement failure puts every earlier file back; an unknown page count writes nothing", async () => {
+  const dir = project({ "paper-1.png": "old1" });
+  // A directory at the second destination makes its rename fail after the first file was placed.
+  mkdirSync(join(dir, "paper-2.png", "x"), { recursive: true });
+  expect(() => writeRender(new Map([["render/paper-1.png", PNG], ["render/paper-2.png", PNG]]), dir, false)).toThrow();
+  expect(readFileSync(join(dir, "paper-1.png"), "utf8")).toBe("old1");
+  expect(readdirSync(dir).sort()).toEqual(["paper-1.png", "paper-2.png"]);
+
+  const root = project({ "paper.tex": DOC });
+  const unknown: Runner = async (_argv, input) => {
+    await input(async () => {});
+    const pdf = enc.encode("%PDF-1.5 r");
+    const result = { v: 1, status: "ok", steps: [{ name: "latexmk", exitCode: 0, seconds: 1, upToDate: false }], outputs: [{ variant: "default", path: "out/paper.pdf", sha256: await sha256(pdf), pages: null }], omitted: [] };
+    return { code: 0, stdout: tar([["result.json", enc.encode(JSON.stringify(result))], ["out/paper.pdf", pdf], ["render/paper-1.png", PNG]]) };
+  };
+  const c = cli(root, unknown);
+  expect(await main(["render", "--out", "pages", "--json"], c.io)).toBe(3);
+  expect(existsSync(join(root, "pages"))).toBe(false);
+});
+
+test("AC6: thresholds use the exact similarity; a changed page never displays as 1", () => {
+  const long = Array.from({ length: 30000 }, (_, i) => `w${i}`).join(" ");
+  const edited = long.replace("w15000", "x");
+  const r = compareText({ path: "a", text: long }, { path: "b", text: edited }, 0.99999);
+  expect(r.pages[0]!.similarity).toBeLessThan(1);
+  expect(r).toMatchObject({ status: "changed", changed: [1], failed: true });
+  expect(compareText({ path: "a", text: long }, { path: "b", text: edited }, 0.9999).failed).toBe(false);
 });

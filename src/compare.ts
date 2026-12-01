@@ -61,12 +61,14 @@ export function compareText(a: { path: string; text: string }, b: { path: string
   const pa = pagesOf(a.text);
   const pb = pagesOf(b.text);
   const pages: { page: number; similarity: number }[] = [];
+  const raw: number[] = [];
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const s = pa[i] === undefined || pb[i] === undefined ? 0 : similarity(pa[i]!, pb[i]!);
-    pages.push({ page: i + 1, similarity: Math.round(s * 10000) / 10000 });
+    raw.push(pa[i] === undefined || pb[i] === undefined ? 0 : similarity(pa[i]!, pb[i]!));
+    // Rounded down for display, so a changed page never shows as 1; decisions below use the exact value.
+    pages.push({ page: i + 1, similarity: Math.floor(raw[i]! * 10000) / 10000 });
   }
-  const changed = pages.filter(p => p.similarity < 1).map(p => p.page);
-  const below = threshold !== null && (pa.length !== pb.length || pages.some(p => p.similarity < threshold));
+  const changed = pages.filter((_, i) => raw[i]! < 1).map(p => p.page);
+  const below = threshold !== null && (pa.length !== pb.length || raw.some(v => v < threshold));
   return {
     v: 1, status: changed.length || pa.length !== pb.length ? "changed" : "same",
     a: { path: a.path, pages: pa.length }, b: { path: b.path, pages: pb.length }, pages, changed, threshold, failed: below,
@@ -153,6 +155,8 @@ export async function compareCommand(args: string[], json: boolean, io: BuildIo 
   const side = (name: string) => (name.endsWith(":b") || name.endsWith("/b.txt") ? b : a);
   if (output.result.status !== "ok") {
     const step = output.result.steps.find(s => s.exitCode !== 0);
+    if (step?.exitCode === 124) return fail(tio, 3, `pdftotext timed out on ${side(step.name)}`, "compare smaller PDFs, or raise [limits] cpus in the user config");
+    if (step?.exitCode === 127) return fail(tio, 3, "pdftotext is missing from the image", "atex env check, then atex env pull");
     if (step) return fail(tio, 1, `pdftotext could not read ${side(step.name)} (exit ${step.exitCode})`, "check that the file opens in a PDF viewer; a damaged or encrypted PDF cannot be compared");
     const omitted = output.result.omitted[0];
     if (omitted) return fail(tio, 1, `the text of ${side(omitted.path)} is ${omitted.bytes} bytes, over its ${omitted.cap}-byte cap`, "compare smaller PDFs, or split them");

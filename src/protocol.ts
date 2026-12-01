@@ -32,6 +32,8 @@ export interface Result {
   steps: { name: string; exitCode: number; seconds: number; upToDate: boolean }[];
   outputs: Output[];
   omitted: { path: string; bytes: number; cap: number; next: string }[];
+  /** check jobs (issue #5): the exit code of the tool behind each check output. */
+  tools?: { path: string; exitCode: number }[];
 }
 
 export class ProtocolError extends Error {}
@@ -230,6 +232,7 @@ function checkResult(value: unknown, names: string[]): Result {
   // A successful latexmk step can still leave no PDF. The runner reports that as a failed build.
   if (r.status === "ok" && (!steps.length || steps.some(st => st.exitCode !== 0))) fail("status ok with a failed or missing step");
   if (r.status === "failed" && ((r.outputs as unknown[]).length || (!steps.length && !(r.omitted as unknown[]).length))) fail("status failed is inconsistent with its steps and outputs");
+  if (r.tools !== undefined && (!Array.isArray(r.tools) || (r.tools as Record<string, unknown>[]).some(t => typeof t?.path !== "string" || !Number.isInteger(t.exitCode)))) fail("malformed tools record");
   const paths = new Set(names.map(n => `out/${n}.pdf`));
   for (const o of r.outputs as unknown[]) {
     const out = o as Record<string, unknown>;

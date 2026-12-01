@@ -8,7 +8,8 @@ stdout: tar with `result.json`, `out/<name>.pdf` (only when every variant built)
 The /work volume keeps `src/` and the intermediates between builds; sources missing from a new snapshot are deleted.
 stderr: progress (latexmk output).
 Optional job fields (issue #5), refused by older images as unsupported fields:
-  check: true   adds check/<name>.{pdfinfo,pdffonts,chktex}.txt, check/<name>.bbox.html and aux/<name>.aux after a successful build.
+  check: true   adds check/<name>.{pdfinfo,pdffonts,chktex}.txt, check/<name>.bbox.html and aux/<name>.aux after a successful build,
+                and result.json "tools": [{path, exitCode}] (124 timeout, 127 tool missing) so the host never reads a failed tool as clean.
   render: {first, last, dpi, sheet}   adds render/<name>-<page>.png (first variant only) and render/<name>-sheet.png.
   mode: "compare"   takes cmp/a.pdf and cmp/b.pdf instead of sources and returns compare/a.txt and compare/b.txt.
 Exit: 0 built, 1 document failure (tar still written), 2 bad job or input tar (no tar written; stderr names the cause and next step).
@@ -314,7 +315,8 @@ def run_checks(tar, built, cwd, main_tex, env, result):
             outputs.append((f"check/{name}.chktex.txt", ["chktex", "-q", "-I", "-f", "%f:%l:%c:%n:%m\n", posixpath.basename(main_tex)]))
         for entry, cmd in outputs:
             path = scratch(entry)
-            tool(cmd, path, cwd=cwd, env=env)
+            code = tool(cmd, path, cwd=cwd, env=env)
+            result.setdefault("tools", []).append({"path": entry, "exitCode": code})
             add_file(tar, entry, path, result)
         aux = os.path.join(cwd, f"{name}.aux")
         if os.path.isfile(aux):
