@@ -2,15 +2,15 @@
 
 ## Unreleased
 
+## [0.4.0] - 2026-12-05
+
 - agent-console plugin (#13): `atex setup console`, `atex console add|remove|list`, Projects, Build, Pages and PDF panels with confirmed rebuild and render, and page-region notes read with `atex notes list|show|resolve` and MCP `atex_notes`. `atex check` keeps its report and word boxes in the build state.
-- Environment image `2026.7`, pinned in `src/image.ts`: `atex-run` with the float evidence of #15 (`links/<name>.json` from qpdf in the check job, `render.floatSheet`). Older images give no link data and refuse the float sheet.
+- Environment image `2026.7`, pinned in `src/image.ts`: `atex-run` with the `bbl` and `bibtex` job fields that `atex pack` needs (#11) and the float evidence of #15 (`links/<name>.json` from qpdf in the check job, `render.floatSheet`). Older images refuse `atex pack` and the float sheet and give no link data.
 - Float placement (#15): `atex floats` maps figures and tables, `atex check` checks their placement and expected labels, and `atex render` selects float pages or creates a labelled contact sheet.
 - The `tex` skill (#12): `skills/tex/` drives the CLI alone; `atex skill export --out DIR | --install AGENT` and `atex skill status`; `atex setup` also links the skill; `atex manifest` lists it; `scripts/check-skill.ts` keeps it in line with the CLI.
-- Pin `@staix/mcp-stdio` 1.4.1 for image-result validation and compatibility when the handler and server load separate copies.
-- Environment image `2026.6`, pinned in `src/image.ts`: `atex-run` with the `bbl` and `bibtex` job fields that `atex pack` needs (#11). Older images refuse them.
-- `atex pack` (#11): an arXiv bundle (`.tar.gz`) of the project files the build read plus the generated `.bbl`, written only after the bundle builds alone to the same pages and text. Warnings for the TeX Live year, the biblatex `.bbl` format, shell escape, hidden paths and file names. MCP tool `atex_pack`. It adds the `bbl` and `bibtex` job fields, which image 2026.6 supports.
+- `atex pack` (#11): an arXiv bundle (`.tar.gz`) of the project files the build read plus the generated `.bbl`, written only after the bundle builds alone to the same pages and text. Warnings for the TeX Live year, the biblatex `.bbl` format, shell escape, hidden paths and file names. MCP tool `atex_pack`.
 - `atex watch` (#11): rebuild once per burst of changes until interrupted.
-- `atex mcp` (#9): an MCP stdio server on `@staix/mcp-stdio` 1.4.0 with ten tools (`atex_build`, `atex_check`, `atex_render`, `atex_log`, `atex_compare`, `atex_new`, `atex_adopt`, `atex_clean`, `atex_env_check`, `atex_manifest`). Each tool runs its CLI command with `--json` and returns the exit code, the result and the error text; long lists and strings are cut and the cut is reported. `atex_render` also returns the rendered pages as image content, within the 1 MiB result.
+- `atex mcp` (#9): an MCP stdio server on `@staix/mcp-stdio` 1.4.1 with twelve tools (`atex_build`, `atex_check`, `atex_render`, `atex_log`, `atex_compare`, `atex_pack`, `atex_new`, `atex_adopt`, `atex_clean`, `atex_notes`, `atex_env_check`, `atex_manifest`). Each tool runs its CLI command with `--json` and returns the exit code, the result and the error text; long lists and strings are cut and the cut is reported. `atex_render` also returns the rendered pages as image content, within the 1 MiB result.
 - `atex setup claude|codex|kimi|pi|qwen|jcode|agy|all` (#9): preview, `--apply` and `--undo` of the MCP server entry through `@staix/agent-hosts` 0.6.1, with receipts under the state directory.
 - `atex manifest` (#9): version, commands, MCP tools, format versions and the pinned image, with no project and no container runtime.
 - `atex adopt` (#9): the preview carries a fingerprint of the proposal, and `--apply --confirm FINGERPRINT` refuses a proposal that changed. `--apply` alone works as before.
