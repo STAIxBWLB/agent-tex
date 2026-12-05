@@ -6,10 +6,11 @@ import {
   applyEntry, applySkillEntry, classifySkillTarget, EntryRefusal, planEntry, planSkillEntry, realPath, resolveHostPaths,
   resolveSkillRoots, undoEntry, undoSkillEntry,
 } from "@staix/agent-hosts";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readBounded } from "./config.ts";
 import { renderError, renderSetup, type OutputStream } from "./output.ts";
 
 /** Agents atex setup and atex skill serve (the setup help lists them too). */
@@ -55,7 +56,8 @@ export function bundledSkill(): string {
 /** The atex version a skill tree belongs to: the package two levels above it, or null for any other tree. */
 export function treeVersion(tree: string): string | null {
   try {
-    const pkg = JSON.parse(readFileSync(join(tree, "..", "..", "package.json"), "utf8")) as { name?: unknown; version?: unknown };
+    // Bounded and regular files only: the tree may be another install's, and its package.json anything.
+    const pkg = JSON.parse(readBounded(join(tree, "..", "..", "package.json"), 64 << 10, "package.json")) as { name?: unknown; version?: unknown };
     return pkg.name === "@staix/agent-tex" && typeof pkg.version === "string" ? pkg.version : null;
   } catch { return null; }
 }

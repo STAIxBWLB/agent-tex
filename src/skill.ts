@@ -1,7 +1,7 @@
 // atex skill export|status (issue #12): the tex skill shipped in skills/tex. --out copies the tree into a new folder;
 // --install links it into an agent's skill root through the same entries atex setup applies; status reports each agent.
-import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { renderError, renderFields, type OutputStream } from "./output.ts";
 import { bundledSkill, SETUP_TARGETS, SKILL_NAME, skillAction, skillStatus, treeVersion, type SetupTarget } from "./setup.ts";
 
@@ -28,8 +28,10 @@ export function skillCommand(args: string[], json: boolean, io: SkillIo, usage: 
     if (!isTarget(value)) return usage(`expected one of ${SETUP_TARGETS.join(", ")}`);
     const action = skillAction(value, "apply", options);
     if (action.change === "refused") {
-      return fail(action.code === "io-error" || action.code === "lock-held" ? 3 : 2, `${action.file}: ${action.reason ?? action.code}`,
-        "atex links only into an empty name or its own link; move the other skill away, or keep it and skip this agent");
+      const next = action.code === "lock-held" ? "another program is changing that skill root; run it again when it is done"
+        : action.code === "io-error" ? "check that the skill root exists and is writable, then run it again"
+        : "atex links only into a free name or its own link; move the other skill away, or keep it and skip this agent";
+      return fail(action.code === "io-error" || action.code === "lock-held" ? 3 : 2, `${action.file}: ${action.reason ?? action.code}`, next);
     }
     io.out(json ? `${JSON.stringify({ v: 1, agent: value, path: action.file, change: action.change, version: treeVersion(bundledSkill()) })}\n`
       : renderFields("skill export", [["agent", value], ["path", action.file], ["change", action.change]], io.stdout));
@@ -37,14 +39,25 @@ export function skillCommand(args: string[], json: boolean, io: SkillIo, usage: 
   }
   if (flag !== "--out") return usage(`unknown argument: ${flag}`);
   const dest = resolve(options.cwd, value);
-  if (existsSync(dest) && (!statSync(dest).isDirectory() || readdirSync(dest).length)) return fail(2, `${dest} exists and is not an empty folder`, "choose a new or empty folder for --out");
+  const taken = () => fail(2, `${dest} exists and is not an empty folder`, "choose a new or empty folder for --out");
+  let existing;
+  try { existing = lstatSync(dest); } catch { existing = null; }
+  if (existing && (!existing.isDirectory() || readdirSync(dest).length)) return taken();
+  // Staged beside the destination, then renamed into place: a rename never replaces a folder that gained files meanwhile.
+  let stage = "";
   try {
-    mkdirSync(dest, { recursive: true });
-    cpSync(bundledSkill(), dest, { recursive: true });
+    mkdirSync(dirname(dest), { recursive: true });
+    stage = mkdtempSync(join(dirname(dest), `.${basename(dest)}.atex-`));
+    cpSync(bundledSkill(), stage, { recursive: true });
     const version = treeVersion(bundledSkill());
-    writeFileSync(join(dest, "skill.json"), `${JSON.stringify({ name: SKILL_NAME, version, cli: version ? `>=${version}` : null }, null, 2)}\n`);
+    writeFileSync(join(stage, "skill.json"), `${JSON.stringify({ name: SKILL_NAME, version, cli: version ? `>=${version}` : null }, null, 2)}\n`, { flag: "wx" });
+    if (existing) rmdirSync(dest); // empty, checked above; fails if it is no longer empty
+    renameSync(stage, dest);
   } catch (error) {
-    return fail(3, `could not write ${dest} (${(error as NodeJS.ErrnoException).code ?? String(error)})`, `check that ${dest} is writable`);
+    if (stage) rmSync(stage, { recursive: true, force: true });
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOTEMPTY" || code === "EEXIST" || code === "ENOTDIR") return taken();
+    return fail(3, `could not write ${dest} (${code ?? String(error)})`, `check that ${dirname(dest)} is writable`);
   }
   io.out(json ? `${JSON.stringify({ v: 1, out: dest, version: treeVersion(bundledSkill()) })}\n` : renderFields("skill export", [["out", dest]], io.stdout));
   return 0;

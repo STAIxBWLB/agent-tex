@@ -15,7 +15,8 @@ import { ARXIV, TARGETS, type Target } from "./pack/targets/arxiv.ts";
 import { ProtocolError, readOutput, tar, type Job } from "./protocol.ts";
 import { readTree, scan, SnapshotError } from "./snapshot.ts";
 
-export type PackWarningCode = "texlive-year" | "bbl-format" | "shell-escape" | "hidden-path" | "file-name";
+export const PACK_WARNING_CODES = ["texlive-year", "bbl-format", "shell-escape", "hidden-path", "file-name"] as const;
+export type PackWarningCode = typeof PACK_WARNING_CODES[number];
 export interface PackWarning { code: PackWarningCode; message: string }
 export interface PackReport { v: 1; status: "ok"; target: string; out: string; files: string[]; bytes: number; pages: number; warnings: PackWarning[] }
 

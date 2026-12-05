@@ -1,13 +1,14 @@
 // P11 (issue #12): the tex skill tree, its drift check, export, install and status, against a throwaway home.
 import { expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkSkill, SKILL_LINES } from "../scripts/check-skill.ts";
 import { main, type Io } from "../src/cli.ts";
-import { bundledSkill, skillAction } from "../src/setup.ts";
+import { bundledSkill, skillAction, treeVersion } from "../src/setup.ts";
 import { version } from "../package.json";
 import { project } from "./helpers.ts";
 
+const bt3 = (s: string) => `\`${s}\``;
 const TREE = join(import.meta.dir, "..", "skills", "tex");
 
 function home(files: Record<string, string> = {}) {
@@ -29,11 +30,13 @@ test("AC2/AC5/AC6: the shipped skill passes the drift check, and the check catch
   const copy = join(project({}), "tex");
   cpSync(TREE, copy, { recursive: true });
   const skill = join(copy, "SKILL.md");
-  writeFileSync(skill, `${readFileSync(skill, "utf8")}\n- Run \`atex frobnicate\`, then \`atex build --turbo\`.\n- If TeX is missing, brew install mactex.\n- Install a container runtime first.\n${"x\n".repeat(SKILL_LINES)}`);
+  const extra = ["", "- Run " + bt3("atex frobnicate") + ", then " + bt3("atex build --turbo") + ".", "- If TeX is missing, brew install mactex.", "- Install a container runtime first.", "- See " + bt3("atex help frobnicate") + ", " + bt3("atex mcp --json") + " and the " + bt3("made-up-warning") + " code.", "", "```sh", "atex buidl --json", "```", ...Array(SKILL_LINES).fill("x")].join("\n");
+  writeFileSync(skill, readFileSync(skill, "utf8") + extra + "\n");
   const checks = join(copy, "references", "checks.md");
   writeFileSync(checks, readFileSync(checks, "utf8").replace(/^\| `type3-font` .*\n/m, "| `made-up-code` | nothing |\n"));
   const problems = checkSkill(copy).join("\n");
-  for (const expected of ["over the 100-line budget", "`atex frobnicate` names no atex command", "atex build has no --turbo", "names a package manager", "mentions installing without forbidding it", "does not list type3-font", "lists made-up-code"]) {
+  for (const expected of ["over the 100-line budget", "`atex frobnicate` names no atex command", "atex build has no --turbo", "names a package manager", "mentions installing without forbidding it", "does not list type3-font", "lists made-up-code",
+    "`atex help frobnicate` names no help topic", "atex mcp has no --json", "`made-up-warning` is no check code", "`atex buidl --json` names no atex command"]) {
     expect(problems).toContain(expected);
   }
 });
@@ -46,6 +49,16 @@ test("export --out copies the tree with skill.json into a new folder and refuses
   expect(JSON.parse(readFileSync(join(h.root, "out", "tex", "skill.json"), "utf8"))).toEqual({ name: "tex", version, cli: `>=${version}` });
   expect((await h.run("export", "--out", join(h.root, "full"))).code).toBe(2);
   expect(readdirSync(join(h.root, "full"))).toEqual(["x"]);
+  // A link is never followed, an empty folder is taken over, and no staging folder is left behind.
+  symlinkSync(join(h.root, "full"), join(h.root, "link"));
+  expect((await h.run("export", "--out", join(h.root, "link"))).code).toBe(2);
+  mkdirSync(join(h.root, "empty"));
+  expect((await h.run("export", "--out", join(h.root, "empty"))).code).toBe(0);
+  expect(readdirSync(h.root).filter(n => n.includes(".atex-"))).toEqual([]);
+  // status reads only a bounded, regular package.json beside another install's tree.
+  mkdirSync(join(h.root, "pkg", "package.json"), { recursive: true });
+  mkdirSync(join(h.root, "pkg", "skills", "tex"), { recursive: true });
+  expect(treeVersion(join(h.root, "pkg", "skills", "tex"))).toBeNull();
 });
 
 test("AC3/AC4: --install is idempotent, replaces only its own link, refuses a foreign folder; status reports each state", async () => {
