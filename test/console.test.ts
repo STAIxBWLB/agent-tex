@@ -194,6 +194,7 @@ test("textUnder keeps the words whose centre is inside the rectangle of that pag
   expect(textUnder(BBOX, 1, [0, 0, 1, 0.2])).toBe("Results table");
   expect(textUnder(BBOX, 1, null)).toBe("Results table Footer");
   expect(textUnder(BBOX, 3, null)).toBeNull();
+  expect(textUnder(BBOX.replace("Results", "&amp;lt;"), 1, null)).toBe("&lt; table Footer");
 });
 
 test("setup console previews, writes the registration the console reads, refuses a foreign file and undoes only its own", async () => {
@@ -328,11 +329,14 @@ test("invalid project lists are refused without replacing their contents", async
   const s = setup();
   await s.cli("console", "add");
   const file = join(s.env.XDG_CONFIG_HOME, "atex", "console.json");
-  for (const bad of ["{ invalid", '{"v":1,"projects":[null]}']) {
+  for (const bad of [
+    "{ invalid", '{"v":1,"projects":[null]}', '{"v":1,"projects":[],"future":true}',
+    JSON.stringify({ v: 1, projects: [{ root: s.root, stateDir: s.root, outputs: [join(s.root, "paper.pdf")], variant: null, future: true }] }),
+  ]) {
     writeFileSync(file, bad);
-    expect((await s.cli("console", "list")).code).toBe(3);
-    expect((await s.cli("console", "add")).code).toBe(3);
-    expect((await s.cli("console", "remove")).code).toBe(3);
+    expect((await s.cli("console", "list")).code).toBe(2);
+    expect((await s.cli("console", "add")).code).toBe(2);
+    expect((await s.cli("console", "remove")).code).toBe(2);
     expect(readFileSync(file, "utf8")).toBe(bad);
   }
   writeFileSync(file, JSON.stringify({ v: 1, projects: [s.root] }));
@@ -396,4 +400,15 @@ test("the console serves page images at the renderer's byte cap and refuses larg
   expect((await p.asset!({ id }))?.bytes.byteLength).toBe(OUTPUT_CAPS.png);
   truncateSync(file, OUTPUT_CAPS.png + 1);
   expect(await p.asset!({ id })).toBeNull();
+});
+
+
+test("console add reports the project cap as a usage error and preserves the list", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  const file = join(s.env.XDG_CONFIG_HOME, "atex", "console.json");
+  const full = JSON.stringify({ v: 1, projects: Array.from({ length: 200 }, (_, i) => join(s.home, `saved-${i}`)) });
+  writeFileSync(file, full);
+  expect(await s.cli("console", "add")).toMatchObject({ code: 2, err: expect.stringContaining("atex console remove") });
+  expect(readFileSync(file, "utf8")).toBe(full);
 });

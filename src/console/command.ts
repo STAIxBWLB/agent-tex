@@ -5,8 +5,9 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lock } from "../build.ts";
+import { ConfigError } from "../config.ts";
 import { renderError, renderFields, type OutputStream } from "../output.ts";
-import { cliProjectView, entryRoot, inspectProject, listProjects, loadNotes, NotesError, readFileBounded, resolveNote, stale, updateProjects } from "./state.ts";
+import { cliProjectView, entryRoot, inspectProject, listProjects, loadNotes, NotesError, PROJECTS_MAX, readFileBounded, resolveNote, stale, updateProjects } from "./state.ts";
 
 type Env = Record<string, string | undefined>;
 interface CmdIo { out: (text: string) => void; err: (text: string) => void; cwd?: string; env?: Env; stdout?: OutputStream; stderr?: OutputStream }
@@ -116,7 +117,7 @@ export function consoleCommand(args: string[], json: boolean, io: CmdIo, usage: 
       if (declared) {
         const old = previous.findIndex(p => entryRoot(p) === declared!.root);
         if (old >= 0) return previous.map((entry, i) => i === old ? declared! : entry);
-        if (previous.length >= 200) throw new Error("the console lists at most 200 projects; remove one with atex console remove DIR");
+        if (previous.length >= PROJECTS_MAX) throw new ConfigError(`the console lists at most ${PROJECTS_MAX} projects`, "remove one with atex console remove DIR");
         return [...previous, declared];
       }
       let canonical = root;
@@ -129,6 +130,7 @@ export function consoleCommand(args: string[], json: boolean, io: CmdIo, usage: 
     const roots = projects.map(entryRoot);
     return r.print({ v: 1, projects: roots }, [["projects", roots.join(", ") || "none"]]);
   } catch (error) {
+    if (error instanceof ConfigError) return r.fail(2, error.message, error.next);
     return r.fail(3, error instanceof Error ? error.message : "could not read or update the project list", "check console.json and the atex config folder");
   }
 }

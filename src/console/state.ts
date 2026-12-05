@@ -12,6 +12,7 @@ import { OUTPUT_CAPS, type Result } from "../protocol.ts";
 type Env = Record<string, string | undefined>;
 const JSON_MAX = 8 << 20;
 export const ASSET_MAX = OUTPUT_CAPS.png;
+export const PROJECTS_MAX = 200;
 export const NOTES_MAX = 500;
 export const NOTE_TEXT_MAX = 4000;
 
@@ -57,7 +58,8 @@ const absolute = (value: unknown): value is string => typeof value === "string" 
 
 function isProjectEntry(value: unknown): value is ProjectEntry {
   if (absolute(value)) return true; // Existing lists can be refreshed by adding each project again.
-  if (!value || typeof value !== "object") return false;
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || Object.keys(value).some(key => !["root", "stateDir", "outputs", "variant"].includes(key))) return false;
   const p = value as Partial<ConsoleProject>;
   return absolute(p.root) && absolute(p.stateDir) && Array.isArray(p.outputs) && p.outputs.length > 0
     && p.outputs.every(absolute) && (p.variant === null || typeof p.variant === "string");
@@ -65,10 +67,23 @@ function isProjectEntry(value: unknown): value is ProjectEntry {
 
 export function listProjects(env: Env): ProjectEntry[] {
   const path = projectsFile(env);
-  if (absent(path)) return [];
-  const data = readJson<{ v?: unknown; projects?: unknown }>(path, 1 << 20);
-  if (data?.v !== 1 || !Array.isArray(data.projects) || data.projects.length > 200 || !data.projects.every(isProjectEntry)) {
-    throw new Error("the console project list is unreadable or invalid; restore console.json from a backup or move it aside before running atex console add");
+  const next = "restore console.json from a backup or correct it before running atex console add or remove";
+  let st;
+  try { st = lstatSync(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  const max = 1 << 20;
+  if (!st.isFile() || st.size > max) throw new ConfigError("console.json must be a regular file of at most 1 MiB", next);
+  const bytes = readFileBounded(path, max);
+  if (!bytes) throw new Error("console.json could not be read");
+  let data: { v?: unknown; projects?: unknown } | null;
+  try { data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+  catch { throw new ConfigError("console.json is not valid UTF-8 JSON", next); }
+  if (data?.v !== 1 || Object.keys(data).some(key => key !== "v" && key !== "projects")
+    || !Array.isArray(data.projects) || data.projects.length > PROJECTS_MAX || !data.projects.every(isProjectEntry)) {
+    throw new ConfigError("console.json must contain v: 1 and a valid projects list without unknown fields", next);
   }
   return data.projects;
 }
