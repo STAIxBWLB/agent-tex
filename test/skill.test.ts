@@ -1,0 +1,76 @@
+// P11 (issue #12): the tex skill tree, its drift check, export, install and status, against a throwaway home.
+import { expect, test } from "bun:test";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { checkSkill, SKILL_LINES } from "../scripts/check-skill.ts";
+import { main, type Io } from "../src/cli.ts";
+import { bundledSkill, skillAction } from "../src/setup.ts";
+import { version } from "../package.json";
+import { project } from "./helpers.ts";
+
+const TREE = join(import.meta.dir, "..", "skills", "tex");
+
+function home(files: Record<string, string> = {}) {
+  const root = project({ "ws/keep": "", ...files });
+  const out: string[] = [];
+  const err: string[] = [];
+  const io: Io = { out: t => { out.push(t); }, err: t => { err.push(t); }, exec: async () => ({ code: 127, stdout: "", stderr: "" }), cwd: join(root, "ws"), env: { HOME: root, XDG_STATE_HOME: join(root, "state") } };
+  const run = async (...args: string[]) => {
+    out.length = 0; err.length = 0;
+    const code = await main(["skill", ...args, "--json"], io);
+    return { code, json: out.length ? JSON.parse(out.join("")) : null, err: err.join("") };
+  };
+  return { root, io, run };
+}
+
+test("AC2/AC5/AC6: the shipped skill passes the drift check, and the check catches each kind of drift", () => {
+  expect(checkSkill(TREE)).toEqual([]);
+  expect(readFileSync(join(TREE, "SKILL.md"), "utf8").split("\n").length).toBeLessThanOrEqual(SKILL_LINES);
+  const copy = join(project({}), "tex");
+  cpSync(TREE, copy, { recursive: true });
+  const skill = join(copy, "SKILL.md");
+  writeFileSync(skill, `${readFileSync(skill, "utf8")}\n- Run \`atex frobnicate\`, then \`atex build --turbo\`.\n- If TeX is missing, brew install mactex.\n- Install a container runtime first.\n${"x\n".repeat(SKILL_LINES)}`);
+  const checks = join(copy, "references", "checks.md");
+  writeFileSync(checks, readFileSync(checks, "utf8").replace(/^\| `type3-font` .*\n/m, "| `made-up-code` | nothing |\n"));
+  const problems = checkSkill(copy).join("\n");
+  for (const expected of ["over the 100-line budget", "`atex frobnicate` names no atex command", "atex build has no --turbo", "names a package manager", "mentions installing without forbidding it", "does not list type3-font", "lists made-up-code"]) {
+    expect(problems).toContain(expected);
+  }
+});
+
+test("export --out copies the tree with skill.json into a new folder and refuses a non-empty one", async () => {
+  const h = home({ "full/x": "keep" });
+  const fresh = await h.run("export", "--out", join(h.root, "out", "tex"));
+  expect(fresh).toMatchObject({ code: 0, json: { version } });
+  expect(readdirSync(join(h.root, "out", "tex")).sort()).toEqual(["SKILL.md", "references", "skill.json"]);
+  expect(JSON.parse(readFileSync(join(h.root, "out", "tex", "skill.json"), "utf8"))).toEqual({ name: "tex", version, cli: `>=${version}` });
+  expect((await h.run("export", "--out", join(h.root, "full"))).code).toBe(2);
+  expect(readdirSync(join(h.root, "full"))).toEqual(["x"]);
+});
+
+test("AC3/AC4: --install is idempotent, replaces only its own link, refuses a foreign folder; status reports each state", async () => {
+  const h = home({ ".codex/skills/tex/SKILL.md": "someone else's skill\n" });
+  const before = await h.run("status");
+  expect(before.json.skills.find((r: { agent: string }) => r.agent === "claude")).toMatchObject({ state: "absent" });
+  expect(before.json.skills.find((r: { agent: string }) => r.agent === "codex")).toMatchObject({ state: "foreign" });
+
+  expect(await h.run("export", "--install", "claude")).toMatchObject({ code: 0, json: { agent: "claude", change: "add", path: join(h.root, ".claude", "skills", "tex") } });
+  expect(readFileSync(join(h.root, ".claude", "skills", "tex", "SKILL.md"), "utf8")).toBe(readFileSync(join(bundledSkill(), "SKILL.md"), "utf8"));
+  expect((await h.run("export", "--install", "claude")).json).toMatchObject({ change: "unchanged" });
+  const foreign = await h.run("export", "--install", "codex");
+  expect(foreign.code).toBe(2);
+  expect(readFileSync(join(h.root, ".codex", "skills", "tex", "SKILL.md"), "utf8")).toBe("someone else's skill\n");
+
+  // An owned link to another install's tree is outdated until --install points it at this one.
+  const other = join(h.root, "old", "node_modules", "@staix", "agent-tex");
+  mkdirSync(join(other, "skills"), { recursive: true });
+  cpSync(TREE, join(other, "skills", "tex"), { recursive: true });
+  writeFileSync(join(other, "package.json"), JSON.stringify({ name: "@staix/agent-tex", version: "0.0.1" }));
+  const options = { env: h.io.env!, cwd: h.io.cwd! };
+  expect(skillAction("pi", "apply", options, join(other, "skills", "tex"))).toMatchObject({ change: "add" });
+  const states = Object.fromEntries((await h.run("status")).json.skills.map((r: { agent: string; state: string; version: string | null }) => [r.agent, [r.state, r.version]]));
+  expect(states).toMatchObject({ claude: ["current", version], codex: ["foreign", null], pi: ["outdated", "0.0.1"], qwen: ["absent", null] });
+  expect((await h.run("export", "--install", "pi")).json).toMatchObject({ change: "replace" });
+  expect((await h.run("status")).json.skills.find((r: { agent: string }) => r.agent === "pi")).toMatchObject({ state: "current" });
+  expect(existsSync(join(h.root, ".claude", "skills", "tex"))).toBe(true);
+});
