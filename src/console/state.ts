@@ -7,11 +7,11 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { lock, projectId, type Receipt } from "../build.ts";
 import type { CheckReport } from "../check/run.ts";
 import { ConfigError, loadConfig } from "../config.ts";
-import type { Result } from "../protocol.ts";
+import { OUTPUT_CAPS, type Result } from "../protocol.ts";
 
 type Env = Record<string, string | undefined>;
 const JSON_MAX = 8 << 20;
-export const ASSET_MAX = 32_000_000;
+export const ASSET_MAX = OUTPUT_CAPS.png;
 export const NOTES_MAX = 500;
 export const NOTE_TEXT_MAX = 4000;
 

@@ -1,7 +1,7 @@
 // P12 (issue #13): the agent-console plugin against a throwaway home and state, with a stand-in container.
 import { expect, test } from "bun:test";
 import { registerConsoleConformance } from "@staix/agent-console/conformance";
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { projectId } from "../src/build.ts";
@@ -9,7 +9,7 @@ import { main, type Io } from "../src/cli.ts";
 import { createPlugin } from "../src/console/plugin.ts";
 import { textUnder } from "../src/console/state.ts";
 import type { Runner } from "../src/executor/docker.ts";
-import { readTar, sha256, tar, type Job } from "../src/protocol.ts";
+import { OUTPUT_CAPS, readTar, sha256, tar, type Job } from "../src/protocol.ts";
 import { project } from "./helpers.ts";
 
 const enc = new TextEncoder();
@@ -381,4 +381,19 @@ test("a failed render restores the manifest and the earlier page review", async 
   expect((await s.cli("render", "--pages", "1-2")).code).toBe(3);
   expect(await reviewIdentity(p, s.id)).toEqual(original);
   expect(readFileSync(join(dir, "paper-1.png"))).toEqual(initialBytes);
+});
+
+
+test("the console serves page images at the renderer's byte cap and refuses larger files", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  expect((await s.cli("render", "--pages", "1")).code).toBe(0);
+  const p = await provider(s.env);
+  const id = `${s.id}/render/${shown(s)}/paper-1.png`;
+  const file = join(s.env.XDG_STATE_HOME, "atex", "projects", s.id, "render", "paper-1.png");
+  // Keep the PNG header intact and vary the file size to exercise the asset reader's two bounds.
+  truncateSync(file, OUTPUT_CAPS.png);
+  expect((await p.asset!({ id }))?.bytes.byteLength).toBe(OUTPUT_CAPS.png);
+  truncateSync(file, OUTPUT_CAPS.png + 1);
+  expect(await p.asset!({ id })).toBeNull();
 });
