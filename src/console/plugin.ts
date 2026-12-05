@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseLog } from "../log/parse.ts";
 import { version } from "../../package.json";
 import {
-  addNote, currentPdf, lastArtifact, listProjects, loadNotes, NotesError, pngSize, projectView, readFileBounded, readRendered, renderedPages, resolveNote, type ProjectView,
+  addNote, currentPdf, lastArtifact, listProjects, loadNotes, NotesError, pngSize, projectView, readFileBounded, readRendered, renderedPageSizes, resolveNote, type ProjectView,
 } from "./state.ts";
 
 type Env = Record<string, string | undefined>;
@@ -91,13 +91,9 @@ function summary(view: ProjectView) {
 
 /** The same available, ordered pages back the document, its thread positions and incoming selectors. */
 function pageReview(view: ProjectView) {
-  const rendered = renderedPages(view);
-  const pdf = rendered.pdfSha256;
-  const pages = pdf ? rendered.pages.flatMap(p => {
-    const bytes = readRendered(view, p.file, pdf, 24);
-    const size = bytes && pngSize(bytes);
-    return size ? [{ ...p, ...size, asset: `${view.id}/render/${pdf}/${Buffer.from(p.file, "utf8").toString("base64url")}` }] : [];
-  }) : [];
+  const rendered = renderedPageSizes(view);
+  const pdf = rendered?.pdf ?? null;
+  const pages = rendered?.pages.map(p => ({ ...p, asset: `${view.id}/render/${rendered.pdf}/${Buffer.from(p.file, "utf8").toString("base64url")}` })) ?? [];
   // A new subset of the same PDF has different review slots, even though saved notes still use the same PDF hash.
   const generation = createHash("sha256").update(JSON.stringify([pdf, pages.map(p => [p.page, p.file])])).digest("hex").slice(0, 16);
   return { pages, pdf, path: `${view.id}/pages/${generation}` };

@@ -4,7 +4,7 @@ import { registerConsoleConformance } from "@staix/agent-console/conformance";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
-import { projectId } from "../src/build.ts";
+import { lock, projectId } from "../src/build.ts";
 import { main, type Io } from "../src/cli.ts";
 import { createPlugin } from "../src/console/plugin.ts";
 import { textUnder } from "../src/console/state.ts";
@@ -449,4 +449,22 @@ test("adding a project through a directory alias uses the build's canonical stat
   const p = await provider(s.env);
   expect((await reviewIdentity(p, s.id)).pages.map(p => p.label)).toEqual(["p. 1"]);
   expect((await p.asset!({ id: `${s.id}/pdf` }))?.mime).toBe("application/pdf");
+});
+
+
+test("console setup and undo report registration lock contention as an environment error", async () => {
+  const s = setup();
+  const dir = join(s.env.AGENTHUB_HOME, "console", "plugins");
+  const file = join(dir, "atex.json");
+  expect((await s.cli("setup", "console", "--apply")).code).toBe(0);
+  const before = readFileSync(file, "utf8");
+  const release = lock(dir)!;
+  try {
+    expect(await s.cli("setup", "console", "--undo")).toMatchObject({ code: 3, err: expect.stringContaining("run it again") });
+    expect(readFileSync(file, "utf8")).toBe(before);
+    rmSync(file);
+    expect(await s.cli("setup", "console", "--apply")).toMatchObject({ code: 3, err: expect.stringContaining("run it again") });
+    expect(existsSync(file)).toBe(false);
+  } finally { release(); }
+  expect((await s.cli("setup", "console", "--apply")).code).toBe(0);
 });

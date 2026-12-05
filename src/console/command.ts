@@ -85,10 +85,10 @@ export function setupConsole(mode: "preview" | "apply" | "undo", json: boolean, 
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     release = lock(dirname(path));
-    if (!release) return r.fail(75, `another program is changing ${dirname(path)}`, "run it again in a moment");
+    if (!release) return r.fail(3, `another program is changing ${dirname(path)}`, "run it again in a moment");
     // Under the lock, the file must still be the one inspected above.
     const now = inspectRegistration(path);
-    if ((now.kind === "atex" ? now.bytes : now.kind) !== (current ?? found.kind)) return r.fail(75, `${path} changed while atex was setting it up`, "run atex setup console again");
+    if ((now.kind === "atex" ? now.bytes : now.kind) !== (current ?? found.kind)) return r.fail(3, `${path} changed while atex was setting it up`, "run atex setup console again");
     if (change === "removed") rmSync(path);
     else {
       const temp = `${path}.${randomUUID()}.tmp`;

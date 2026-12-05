@@ -203,7 +203,7 @@ function isPageFile(file: unknown, page: unknown): file is string {
 }
 
 /** What atex render last wrote to the default folder: the PDF those PNGs show and its pages (render.json). */
-export function renderedPages(view: ProjectView): { pdfSha256: string | null; pages: { page: number; file: string }[] } {
+function renderedPages(view: ProjectView): { pdfSha256: string | null; pages: { page: number; file: string }[] } {
   const dir = renderFolder(view);
   const data = dir ? readJson<{ pdfSha256?: unknown; pages?: unknown }>(join(dir, "render.json"), 1 << 20) : null;
   // Pages without the PDF they show are never offered: a note must name the images it was drawn on.
@@ -213,13 +213,35 @@ export function renderedPages(view: ProjectView): { pdfSha256: string | null; pa
   return { pdfSha256: data.pdfSha256, pages: pages.sort((a, b) => a.page - b.page).slice(0, 100) };
 }
 
+function readPage(dir: string, file: string, head?: number): Uint8Array | null {
+  const path = join(dir, file);
+  try { if (!realpathSync(path).startsWith(dir + sep)) return null; } catch { return null; }
+  return readFileBounded(path, ASSET_MAX, head);
+}
+
+export function renderedPageSizes(view: ProjectView) {
+  const dir = renderFolder(view);
+  const manifest = renderedPages(view);
+  const pdf = manifest.pdfSha256;
+  if (!dir || !pdf) return null;
+  const pages = manifest.pages.flatMap(page => {
+    const bytes = readPage(dir, page.file, 24);
+    const size = bytes && pngSize(bytes);
+    return size ? [{ ...page, ...size }] : [];
+  });
+  // Read every header against the same ordered manifest, then refuse the batch if publication raced us.
+  const current = renderedPages(view);
+  if (current.pdfSha256 !== pdf || current.pages.length !== manifest.pages.length
+    || manifest.pages.some((page, i) => page.file !== current.pages[i]?.file || page.page !== current.pages[i]?.page)) return null;
+  return { pdf, pages };
+}
+
 /** A file of the render folder by a name render.json lists for the PDF `pdfSha256`, read only inside that folder. */
-export function readRendered(view: ProjectView, file: string, pdfSha256: string, head?: number): Uint8Array | null {
+export function readRendered(view: ProjectView, file: string, pdfSha256: string): Uint8Array | null {
   const dir = renderFolder(view);
   const rendered = renderedPages(view);
   if (!dir || rendered.pdfSha256 !== pdfSha256 || !rendered.pages.some(p => p.file === file)) return null;
-  try { if (!realpathSync(join(dir, file)).startsWith(dir + sep)) return null; } catch { return null; }
-  const bytes = readFileBounded(join(dir, file), ASSET_MAX, head);
+  const bytes = readPage(dir, file);
   // The writer removes the manifest before replacing PNGs. Refuse bytes if the requested render no longer exists.
   const current = renderedPages(view);
   return current.pdfSha256 === pdfSha256 && current.pages.some(page => page.file === file) ? bytes : null;
