@@ -75,7 +75,7 @@ const where = (f: { file: string | null; line: number | null; page?: number | nu
 function checkCurrent(view: ProjectView): boolean {
   if (!view.check || !view.result) return false;
   if (view.result.status === "ok") return view.check.pdfSha256 != null && view.check.pdfSha256 === currentPdf(view);
-  return view.resultStamp != null && view.check.resultStamp === view.resultStamp;
+  return view.result.buildId != null && view.check.buildId === view.result.buildId;
 }
 
 function summary(view: ProjectView) {

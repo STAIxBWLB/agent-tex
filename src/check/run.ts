@@ -5,7 +5,7 @@ import { DEFAULT_FLOATS, floatFindings, type FloatChecks } from "./floats.ts";
 import { slideFindings } from "./slides.ts";
 // atex check (issue #5): a build with the check step, then host-side findings from the log, the raw PDF tool outputs and the sources.
 import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys, stripComments } from "../bib.ts";
 import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
@@ -289,14 +289,6 @@ function lineOf(text: string, marker: string, key: string): number {
   return at < 0 ? 0 : clean.slice(0, at).split("\n").length;
 }
 
-/** Identifies the published result even when there is no PDF from a failed build. */
-export function resultStamp(last: string): string | null {
-  try {
-    const st = lstatSync(join(last, "result.json"), { bigint: true });
-    return st.isFile() ? `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}` : null;
-  } catch { return null; }
-}
-
 export async function checkCommand(args: string[], json: boolean, io: BuildIo & { cwd?: string; env?: Record<string, string | undefined> }, usage: (message: string) => number): Promise<number> {
   let main: string | undefined;
   let executor: string | undefined;
@@ -319,7 +311,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       try {
         rmSync(join(ctx.last, "check.json"), { force: true });
         if (bbox) publish("bbox.html", bbox); else rmSync(join(ctx.last, "bbox.html"), { force: true });
-        publish("check.json", `${JSON.stringify({ ...report, pdfSha256: ctx.ok ? ctx.result.outputs[0]?.sha256 ?? null : null, bboxSha256, resultStamp: resultStamp(ctx.last) })}\n`);
+        publish("check.json", `${JSON.stringify({ ...report, pdfSha256: ctx.ok ? ctx.result.outputs[0]?.sha256 ?? null : null, bboxSha256, buildId: ctx.buildId })}\n`);
       } catch (error) {
         return fail({ ...io, tool: "atex check", json }, 3, `checked, but could not keep check.json and bbox.html in ${ctx.last} for the console (${(error as NodeJS.ErrnoException).code})`, `check that ${ctx.cfg.stateDir} is writable, or set XDG_STATE_HOME`);
       }
