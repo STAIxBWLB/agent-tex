@@ -303,11 +303,11 @@ describe.skipIf(!IMAGE)("the tex skill core loop with the CLI alone (issue #12 A
       });
       return { code, json: out ? JSON.parse(out) : null };
     };
-    // Step 1 of the skill. CI tests an image built from the branch, which pins no digest, so env check answers 3 with
-    // image-missing; what the walk needs from it is a running runtime, which it reports either way.
-    const env1 = await step("env", "check");
-    expect(env1.json.runtime).not.toBeNull();
-    expect([0, 3]).toContain(env1.code);
+    // Step 1 of the skill is the environment gate. CI tests an image built from the branch, which has no registry digest,
+    // so atex env check cannot answer ready for it; the walk checks the two facts env check checks instead (the runtime
+    // answers, and the image the build uses is present in it) and stops here if either fails, as the skill says.
+    const ready = await exec([CLI, "image", "inspect", "--format", "{{.Id}}", IMAGE!], { timeoutMs: 30_000 });
+    expect(ready.code).toBe(0);
     const first = await step("check");
     expect(first.code).toBe(1);
     const finding = first.json.findings.find((f: { code: string }) => f.code === "undefined-reference");
