@@ -180,6 +180,12 @@ export function renderFolder(view: ProjectView): string | null {
   return view.project ? stateFolder(view.project.stateDir, view.renderDir) : null;
 }
 
+/** A rendered PNG basename must be one filesystem component, independent of its alphabet. */
+function isPageFile(file: unknown, page: unknown): file is string {
+  return typeof file === "string" && typeof page === "number" && Number.isSafeInteger(page) && page > 0
+    && Buffer.byteLength(file) <= 255 && !file.includes("/") && !file.includes("\0") && file.endsWith(`-${page}.png`);
+}
+
 /** What atex render last wrote to the default folder: the PDF those PNGs show and its pages (render.json). */
 export function renderedPages(view: ProjectView): { pdfSha256: string | null; pages: { page: number; file: string }[] } {
   const dir = renderFolder(view);
@@ -187,8 +193,8 @@ export function renderedPages(view: ProjectView): { pdfSha256: string | null; pa
   // Pages without the PDF they show are never offered: a note must name the images it was drawn on.
   if (!data || !Array.isArray(data.pages) || typeof data.pdfSha256 !== "string" || !/^[0-9a-f]{64}$/.test(data.pdfSha256)) return { pdfSha256: null, pages: [] };
   const pages = (data.pages as { page?: unknown; file?: unknown }[]).flatMap(p =>
-    p && Number.isInteger(p.page) && typeof p.file === "string" && /^[A-Za-z0-9._-]{1,200}-\d{1,5}\.png$/.test(p.file) ? [{ page: p.page as number, file: p.file }] : []);
-  return { pdfSha256: typeof data.pdfSha256 === "string" && /^[0-9a-f]{64}$/.test(data.pdfSha256) ? data.pdfSha256 : null, pages: pages.sort((a, b) => a.page - b.page).slice(0, 100) };
+    p && isPageFile(p.file, p.page) ? [{ page: p.page as number, file: p.file }] : []);
+  return { pdfSha256: data.pdfSha256, pages: pages.sort((a, b) => a.page - b.page).slice(0, 100) };
 }
 
 /** A file of the render folder by a name render.json lists for the PDF `pdfSha256`, read only inside that folder. */

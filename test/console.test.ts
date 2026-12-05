@@ -9,7 +9,7 @@ import { main, type Io } from "../src/cli.ts";
 import { createPlugin } from "../src/console/plugin.ts";
 import { textUnder } from "../src/console/state.ts";
 import type { Runner } from "../src/executor/docker.ts";
-import { OUTPUT_CAPS, readTar, sha256, tar, type Job } from "../src/protocol.ts";
+import { OUTPUT_CAPS, jobnames, readTar, sha256, tar, type Job } from "../src/protocol.ts";
 import { project } from "./helpers.ts";
 
 const enc = new TextEncoder();
@@ -33,22 +33,23 @@ function runner(state: { build: number; fail?: boolean }): Runner {
     const parts: Uint8Array[] = [];
     await input(async c => { parts.push(c); });
     const job = JSON.parse(new TextDecoder().decode(readTar(Buffer.concat(parts), () => Infinity).get(".atex/job.json")!)) as Job;
+    const name = jobnames(job)[0]!;
     if (state.fail) {
       const failed = { v: 1, status: "failed", steps: [{ name: "latexmk", exitCode: 1, seconds: 1, upToDate: false }], outputs: [], omitted: [] };
-      return { code: 1, stdout: tar([["result.json", enc.encode(JSON.stringify(failed))], ["log/paper.log", enc.encode(LOG)]]) };
+      return { code: 1, stdout: tar([["result.json", enc.encode(JSON.stringify(failed))], [`log/${name}.log`, enc.encode(LOG)]]) };
     }
     const pdf = enc.encode(`%PDF-1.5 build ${state.build}`);
-    const files: [string, Uint8Array][] = [["out/paper.pdf", pdf], ["log/paper.log", enc.encode(LOG)]];
-    const tools = job.check ? ["pdfinfo", "pdffonts", "chktex"].map(t => ({ path: `check/paper.${t}.txt`, exitCode: 0 })).concat({ path: "check/paper.bbox.html", exitCode: 0 }) : undefined;
-    if (job.check) files.push(["check/paper.pdfinfo.txt", enc.encode("Pages: 2\n")], ["check/paper.pdffonts.txt", enc.encode("name type\n---- ----\n")], ["check/paper.chktex.txt", enc.encode("")], ["check/paper.bbox.html", enc.encode(BBOX)], ["aux/paper.aux", enc.encode("")]);
-    if (job.render) for (let page = job.render.first; page <= Math.min(job.render.last, 2); page++) files.push([`render/paper-${page}.png`, png(60, 80)]);
-    const result = { v: 1, status: "ok", steps: [{ name: "latexmk", exitCode: 0, seconds: 1, upToDate: false }], outputs: [{ variant: "default", path: "out/paper.pdf", sha256: await sha256(pdf), pages: 2 }], omitted: [], ...(tools ? { tools } : {}) };
+    const files: [string, Uint8Array][] = [[`out/${name}.pdf`, pdf], [`log/${name}.log`, enc.encode(LOG)]];
+    const tools = job.check ? ["pdfinfo", "pdffonts", "chktex"].map(t => ({ path: `check/${name}.${t}.txt`, exitCode: 0 })).concat({ path: `check/${name}.bbox.html`, exitCode: 0 }) : undefined;
+    if (job.check) files.push([`check/${name}.pdfinfo.txt`, enc.encode("Pages: 2\n")], [`check/${name}.pdffonts.txt`, enc.encode("name type\n---- ----\n")], [`check/${name}.chktex.txt`, enc.encode("")], [`check/${name}.bbox.html`, enc.encode(BBOX)], [`aux/${name}.aux`, enc.encode("")]);
+    if (job.render) for (let page = job.render.first; page <= Math.min(job.render.last, 2); page++) files.push([`render/${name}-${page}.png`, png(60, 80)]);
+    const result = { v: 1, status: "ok", steps: [{ name: "latexmk", exitCode: 0, seconds: 1, upToDate: false }], outputs: [{ variant: "default", path: `out/${name}.pdf`, sha256: await sha256(pdf), pages: 2 }], omitted: [], ...(tools ? { tools } : {}) };
     return { code: 0, stdout: tar([["result.json", enc.encode(JSON.stringify(result))], ...files]) };
   };
 }
 
-function setup() {
-  const home = project({ "work/paper.tex": "\\documentclass{article}\n\\begin{document}\nSee \\ref{sec:x}.\n\\end{document}\n" });
+function setup(main = "paper.tex") {
+  const home = project({ [`work/${main}`]: "\\documentclass{article}\n\\begin{document}\nSee \\ref{sec:x}.\n\\end{document}\n" });
   const root = join(home, "work");
   const env = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), AGENTHUB_HOME: join(home, "agenthub") };
   const state = { build: 1, fail: false };
@@ -66,6 +67,10 @@ function setup() {
 /** The PDF hash the default render folder of a test project shows (render.json). */
 const shown = (s: ReturnType<typeof setup>) => JSON.parse(readFileSync(join(s.env.XDG_STATE_HOME, "atex", "projects", s.id, "render", "render.json"), "utf8")).pdfSha256 as string;
 
+function pageAssetId(id: string, pdf: string, file: string): string {
+  return `${id}/render/${pdf}/${Buffer.from(file, "utf8").toString("base64url")}`;
+}
+
 // Conformance runs at load time, so its fixture is a project that has been checked and rendered.
 const fixture = setup();
 await fixture.cli("console", "add");
@@ -74,7 +79,7 @@ await fixture.cli("render", "--pages", "1-2");
 registerConsoleConformance(createPlugin({ env: fixture.env, start: () => {} }), {
   home: join(fixture.home, "agenthub"),
   destructive: [{ action: "rebuild", project: fixture.id }, { action: "render", project: fixture.id }],
-  assets: [`${fixture.id}/pdf`, `${fixture.id}/render/${shown(fixture)}/paper-1.png`],
+  assets: [`${fixture.id}/pdf`, pageAssetId(fixture.id, shown(fixture), "paper-1.png")],
   reviewDocs: [{ panel: "pages", pick: (snap: Record<string, unknown>) => ((snap.byProject as Record<string, { review: { doc: unknown } }>)[fixture.id]!.review.doc) }],
 });
 
@@ -115,17 +120,17 @@ test("AC3: assets are only the declared PDF and the PNGs the render folder lists
   const p = await provider(s.env);
   expect((await p.asset!({ id: `${s.id}/pdf` }))?.mime).toBe("application/pdf");
   const hash = shown(s);
-  expect((await p.asset!({ id: `${s.id}/render/${hash}/paper-1.png` }))?.mime).toBe("image/png");
-  expect(await p.asset!({ id: `${s.id}/render/${"0".repeat(64)}/paper-1.png` })).toBeNull();
+  expect((await p.asset!({ id: pageAssetId(s.id, hash, "paper-1.png") }))?.mime).toBe("image/png");
+  expect(await p.asset!({ id: pageAssetId(s.id, "0".repeat(64), "paper-1.png") })).toBeNull();
   // A render folder that is a link (here to a copy outside the state directory) serves nothing.
   const outside = join(s.home, "outside-render");
   cpSync(renderDir, outside, { recursive: true });
   renameSync(renderDir, `${renderDir}.real`);
   symlinkSync(outside, renderDir);
-  expect(await p.asset!({ id: `${s.id}/render/${hash}/paper-1.png` })).toBeNull();
+  expect(await p.asset!({ id: pageAssetId(s.id, hash, "paper-1.png") })).toBeNull();
   renameSync(renderDir, `${renderDir}.link`);
   renameSync(`${renderDir}.real`, renderDir);
-  for (const id of [`${s.id}/render/paper-9.png`, `${s.id}/render/../../../secret.png`, `${s.id}/notes.txt`, `${s.id}/render/notes.txt`, "0000000000000000/pdf", "../pdf", `${s.id}/render/paper-sheet.png`]) {
+  for (const id of [pageAssetId(s.id, hash, "paper-9.png"), pageAssetId(s.id, hash, "../../../secret-1.png"), `${s.id}/notes.txt`, `${s.id}/render/notes.txt`, "0000000000000000/pdf", "../pdf", `${s.id}/render/paper-sheet.png`]) {
     expect(await p.asset!({ id })).toBeNull();
   }
 });
@@ -178,7 +183,7 @@ test("AC5/AC6: a note on a page region carries page, rect, the text under it and
   expect(before.review.threads[0]!.anchor.contentHash).toBe(before.review.doc.contentHash);
   expect(before.morePages).toContain("earlier build");
   // A mark drawn on those old images is refused once the folder shows the new build.
-  const oldAsset = `${s.id}/render/${shown(s)}/paper-1.png`;
+  const oldAsset = pageAssetId(s.id, shown(s), "paper-1.png");
   await s.cli("render", "--pages", "1-2");
   // An image the panel fetches after the new render, by the id of the old one, is refused rather than mixed in.
   expect(await p.asset!({ id: oldAsset })).toBeNull();
@@ -321,7 +326,7 @@ test("notes, check and render JSON symlinks never expose outside contents", asyn
   expect((await s.cli("notes", "list")).code).toBe(3);
   writeFileSync(join(s.home, "missing-notes.json"), JSON.stringify({ v: 1, notes: [{ text: "outside notes" }] }));
   expect((await s.cli("notes", "list")).code).toBe(3);
-  expect(await p.asset!({ id: `${s.id}/render/${hash}/paper-1.png` })).toBeNull();
+  expect(await p.asset!({ id: pageAssetId(s.id, hash, "paper-1.png") })).toBeNull();
   expect(await p.snapshot({ after: 0, panel: "build" })).toMatchObject({ byProject: { [s.id]: { findings: [] } } });
 });
 
@@ -393,7 +398,7 @@ test("the console serves page images at the renderer's byte cap and refuses larg
   await s.cli("console", "add");
   expect((await s.cli("render", "--pages", "1")).code).toBe(0);
   const p = await provider(s.env);
-  const id = `${s.id}/render/${shown(s)}/paper-1.png`;
+  const id = pageAssetId(s.id, shown(s), "paper-1.png");
   const file = join(s.env.XDG_STATE_HOME, "atex", "projects", s.id, "render", "paper-1.png");
   // Keep the PNG header intact and vary the file size to exercise the asset reader's two bounds.
   truncateSync(file, OUTPUT_CAPS.png);
@@ -411,4 +416,21 @@ test("console add reports the project cap as a usage error and preserves the lis
   writeFileSync(file, full);
   expect(await s.cli("console", "add")).toMatchObject({ code: 2, err: expect.stringContaining("atex console remove") });
   expect(readFileSync(file, "utf8")).toBe(full);
+});
+
+
+test("the Pages panel serves renderer filenames containing spaces and non-ASCII text", async () => {
+  const s = setup("실험 결과 #1.tex");
+  expect((await s.cli("console", "add")).code).toBe(0);
+  expect((await s.cli("render", "--pages", "1")).code).toBe(0);
+  const p = await provider(s.env);
+  const pdf = shown(s);
+  const filename = "실험 결과 #1-1.png";
+  const id = pageAssetId(s.id, pdf, filename);
+  expect(id.length).toBeLessThanOrEqual(512);
+  expect(await p.snapshot({ after: 0, panel: "pages" })).toMatchObject({
+    byProject: { [s.id]: { review: { doc: { pages: [{ label: "p. 1", asset: id }] } } } },
+  });
+  expect(await p.asset!({ id })).toMatchObject({ mime: "image/png", name: filename });
+  expect(await p.asset!({ id: pageAssetId(s.id, pdf, "../실험 결과 #1-1.png") })).toBeNull();
 });

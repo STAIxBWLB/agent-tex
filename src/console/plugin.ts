@@ -96,7 +96,7 @@ function pageReview(view: ProjectView) {
   const pages = pdf ? rendered.pages.flatMap(p => {
     const bytes = readRendered(view, p.file, pdf, 24);
     const size = bytes && pngSize(bytes);
-    return size ? [{ ...p, ...size, asset: `${view.id}/render/${pdf}/${p.file}` }] : [];
+    return size ? [{ ...p, ...size, asset: `${view.id}/render/${pdf}/${Buffer.from(p.file, "utf8").toString("base64url")}` }] : [];
   }) : [];
   // A new subset of the same PDF has different review slots, even though saved notes still use the same PDF hash.
   const generation = createHash("sha256").update(JSON.stringify([pdf, pages.map(p => [p.page, p.file])])).digest("hex").slice(0, 16);
@@ -202,7 +202,7 @@ export function createPlugin(options: { env?: Env; start?: Starter } = {}): Cons
           return { ok: false, error: `unknown action ${String(input.action)}` };
         },
         async asset({ id }) {
-          const m = /^([0-9a-f]{16})\/(pdf|render\/([0-9a-f]{64})\/([A-Za-z0-9._-]{1,200}\.png))$/.exec(id);
+          const m = /^([0-9a-f]{16})\/(pdf|render\/([0-9a-f]{64})\/([A-Za-z0-9_-]{1,340}))$/.exec(id);
           let view: ProjectView | undefined;
           try { view = m ? find(m[1]) : undefined; } catch { return null; }
           if (!m || !view) return null;
@@ -212,8 +212,12 @@ export function createPlugin(options: { env?: Env; start?: Starter } = {}): Cons
             return bytes ? { bytes, mime: "application/pdf", name: path!.split("/").pop()! } : null;
           }
           // Only a name render.json lists, resolved inside the canonical render folder of the state directory.
-          const bytes = readRendered(view, m[4]!, m[3]!);
-          return bytes && pngSize(bytes) ? { bytes, mime: "image/png", name: m[4]! } : null;
+          const encoded = m[4]!;
+          const decoded = Buffer.from(encoded, "base64url");
+          const file = decoded.toString("utf8");
+          if (Buffer.from(file, "utf8").toString("base64url") !== encoded) return null;
+          const bytes = readRendered(view, file, m[3]!);
+          return bytes && pngSize(bytes) ? { bytes, mime: "image/png", name: file } : null;
         },
       };
     },
