@@ -147,3 +147,28 @@ test("adopt reports unused files after a build stored its .fls", async () => {
   await main(["adopt", "--json"], run.io);
   expect(JSON.parse(run.out.join("")).unused).toEqual(["old.tex"]);
 });
+
+test("the preview carries a fingerprint of the proposal; --apply --confirm writes only that proposal (issue #9)", async () => {
+  const root = copy("article");
+  const before = tree(root);
+  const preview = cli(root);
+  expect(await main(["adopt", "--json"], preview.io)).toBe(0);
+  const { fingerprint } = JSON.parse(preview.out.join(""));
+  expect(fingerprint).toMatch(/^[0-9a-f]{16}$/);
+  const human = cli(root);
+  await main(["adopt", "--color=never"], human.io);
+  expect(human.out.join("")).toContain(`fingerprint:  ${fingerprint}`);
+
+  const lone = cli(root);
+  expect(await main(["adopt", "--confirm", fingerprint, "--json"], lone.io)).toBe(2);
+  expect(lone.err.join("")).toContain("--confirm goes with --apply");
+  const stale = cli(root);
+  expect(await main(["adopt", "--apply", "--confirm", "0123456789abcdef", "--json"], stale.io)).toBe(2);
+  expect(stale.err.join("")).toContain(`does not match the proposal for . now (${fingerprint})`);
+  expect(tree(root)).toEqual(before);
+
+  const apply = cli(root);
+  expect(await main(["adopt", "--apply", "--confirm", fingerprint, "--json"], apply.io)).toBe(0);
+  expect(JSON.parse(apply.out.join(""))).toMatchObject({ status: "applied", fingerprint });
+  expect(Object.keys(tree(root)).sort()).toEqual([...Object.keys(before), "atex.toml"].sort());
+});

@@ -12,6 +12,9 @@ import { cleanCommand } from "./clean.ts";
 import { compareCommand } from "./compare.ts";
 import { guidelinesCommand, newCommand, templateCommand } from "./new.ts";
 import { logCommand } from "./log/command.ts";
+import { manifest } from "./manifest.ts";
+import { serveMcp } from "./mcp.ts";
+import { setupCommand } from "./setup.ts";
 import { renderCommand } from "./render.ts";
 import { colorError, renderEnv, renderFields, renderError, renderHelp, type OutputStream } from "./output.ts";
 import { version } from "../package.json";
@@ -62,6 +65,17 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
   if (args[0] === "adopt") return adoptCommand(args.slice(1), json, cmdIo, usageOf("atex adopt"));
   if (args[0] === "clean") return cleanCommand(args.slice(1), json, cmdIo, usageOf("atex clean"));
   if (args[0] === "ares") return aresCommand(args.slice(1), json, cmdIo, usageOf("atex ares build"));
+  if (args[0] === "setup") return setupCommand(args.slice(1), json, cmdIo, usageOf("atex setup"));
+  if (args[0] === "mcp" || args[0] === "manifest") {
+    if (args.length > 1) return usageError(io, `unknown argument: ${args[1]}`, json, `atex ${args[0]}`);
+    if (args[0] === "mcp") { await serveMcp(main, io); return 0; }
+    const value = manifest();
+    io.out(json ? `${JSON.stringify(value)}\n` : renderFields("manifest", [
+      ["version", value.version], ["image", value.image.ref], ["commands", value.commands.map(c => c.name).join(", ")],
+      ["tools", value.mcp.tools.map(t => t.name).join(", ")], ["formats", Object.entries(value.formats).map(([k, v]) => `${k} ${v}`).join(", ")],
+    ], io.stdout));
+    return 0;
+  }
   if (args[0] === "log") return logCommand(args.slice(1), { cwd: io.cwd ?? process.cwd(), json, env: io.env }, io);
   const [command, sub, ...rest] = args;
   if (command === "executor" && sub === "check" && rest.length <= 1 && !rest[0]?.startsWith("-")) {

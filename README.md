@@ -6,7 +6,7 @@ Status: P2 (build core). The plan of record and delivery phases are in issue #1.
 
 ## Install
 
-Requires Bun 1.4.2 or later and a Docker-compatible runtime (docker, podman or nerdctl). TeX is never installed on the host.
+Requires Bun 1.4.4 or later and a Docker-compatible runtime (docker, podman or nerdctl). TeX is never installed on the host.
 
 ```sh
 bun add -g @staix/agent-tex
@@ -25,9 +25,12 @@ atex check [MAIN] [--executor NAME] [--json]  # build, then the checks below; ex
 atex render [MAIN] [--pages N-M | --frames N,M] [--dpi N] [--sheet] [--out DIR] [--executor NAME] [--json]
 atex compare A.pdf B.pdf [--threshold X] [--executor NAME] [--json]  # not yet on the Apple container executor
 atex log [--json]         # diagnostics and raw log of the last build
-atex adopt [DIR] [--apply] [--json]          # inspect an existing project, propose atex.toml
+atex adopt [DIR] [--apply [--confirm FINGERPRINT]] [--json]  # inspect an existing project, propose atex.toml
 atex clean [DIR] [--confirm FINGERPRINT] [--json]  # list intermediates; delete them only with the fingerprint
 atex ares build STUDY --out FILE.pdf [--template article|acmart] [--executor NAME] [--json]  # an ares study's built manuscript
+atex mcp                  # serve the atex tools over MCP stdio
+atex setup claude|codex|kimi|pi|qwen|jcode|agy|all [--apply | --undo] [--json]  # register the MCP server with an agent
+atex manifest [--json]    # version, commands, MCP tools, format versions, pinned image
 atex env check [--json]   # container runtime, pinned image present or not
 atex env pull [--json]    # pull the pinned image
 atex --version
@@ -110,7 +113,7 @@ denseChars = 600
 
 ## Adopting an existing project
 
-`atex adopt` reads a folder without running anything in it: it proposes the main file and engine, lists `\input`, `\include`, `\includegraphics` and bibliography references with any that are missing, local style files, external packages, a `latexmkrc` and its settings, and symlinks that leave the folder. The preview writes nothing. `--apply` writes only `atex.toml` (with `latexmkrc = false`, so a found latexmkrc never runs) and keeps an existing one. After a build it also lists project files the build never read. To check parity with an earlier PDF, build to a separate path and compare: `atex build --out atex-build`, then `atex compare <old>.pdf atex-build/<main>.pdf`.
+`atex adopt` reads a folder without running anything in it: it proposes the main file and engine, lists `\input`, `\include`, `\includegraphics` and bibliography references with any that are missing, local style files, external packages, a `latexmkrc` and its settings, and symlinks that leave the folder. The preview writes nothing and prints a fingerprint of the proposal. `--apply` writes only `atex.toml` (with `latexmkrc = false`, so a found latexmkrc never runs) and keeps an existing one; with `--confirm FINGERPRINT` it exits 2 when the proposal is no longer the one that was previewed. After a build it also lists project files the build never read. To check parity with an earlier PDF, build to a separate path and compare: `atex build --out atex-build`, then `atex compare <old>.pdf atex-build/<main>.pdf`.
 
 `atex clean` lists TeX intermediates in the folder (the snapshot's intermediate patterns; never PDFs, `.bbl`, `.git` or symlinks) with a fingerprint over their paths, sizes and times. `--confirm FINGERPRINT` deletes them only when the list is unchanged since the preview, and exits 2 otherwise.
 
@@ -194,6 +197,14 @@ cpus = 2
 memory = "4g"
 pids = 512
 ```
+
+## Agents (MCP)
+
+`atex mcp` serves ten tools over MCP stdio: `atex_build`, `atex_check`, `atex_render`, `atex_log`, `atex_compare`, `atex_new`, `atex_adopt`, `atex_clean`, `atex_env_check` and `atex_manifest`. A tool takes the options of its command as fields (`dir` is the project folder, by default the folder the server was started in), runs that command with `--json` and returns `{exit, result, message, truncated}`: the exit code, the command's JSON output, its error text, and every list (over 200 items) or string (over 32 KiB) that was cut. Unknown fields are refused. `atex_clean` deletes, and `atex_adopt` applies, only with the fingerprint a preview call returned. `atex_render` returns the PNG paths.
+
+`atex setup claude` previews the MCP server entry for an agent and writes nothing. `--apply` adds the entry to the agent's own config file and stores a receipt under `$XDG_STATE_HOME/atex/setup/`; `--undo` restores what the receipt recorded and leaves an entry that was edited since. Agents: `claude`, `codex`, `kimi`, `pi`, `qwen`, `jcode`, and `agy` (run it inside the workspace, since that agent reads a project file). `all` covers the user-level ones and applies nothing when one config is refused.
+
+`atex manifest --json` prints the version, the commands, the tools, the format versions (`atexConfig`, `atexProtocol`, `atexReceipt`) and the pinned image without a project or a container runtime. [docs/ahub.md](docs/ahub.md) shows a check script that makes `atex check` the exit gate of an agent-hub task.
 
 ## ares studies
 
