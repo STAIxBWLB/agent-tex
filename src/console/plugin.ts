@@ -21,7 +21,6 @@ const startCli: Starter = (args, cwd) => new Promise<void>((resolve, reject) => 
   child.once("error", reject);
   child.once("spawn", () => { child.unref(); resolve(); });
 });
-const SNAPSHOT_PROJECTS = 20;
 
 const panel = (host: ConsoleHost) => {
   const { ui } = host;
@@ -136,7 +135,7 @@ function details(view: ProjectView, panel: string) {
 export function createPlugin(options: { env?: Env; start?: Starter } = {}): ConsolePlugin {
   const env = options.env ?? process.env;
   const start = options.start ?? startCli;
-  const views = () => listProjects(env).slice(0, SNAPSHOT_PROJECTS).map(projectView);
+  const views = () => listProjects(env).map(projectView);
   const find = (id: unknown) => typeof id === "string" ? views().find(v => v.id === id && !v.error) : undefined;
   const fingerprint = (action: string, view: ProjectView) => createHash("sha256").update(`${action}\0${view.root}\0${view.receipt?.id ?? ""}`).digest("hex").slice(0, 16);
   return {

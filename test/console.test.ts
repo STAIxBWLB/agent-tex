@@ -366,3 +366,19 @@ test("a confirmed action that cannot start the CLI returns a recoverable error",
   expect(await p.action({ action: "rebuild", project: s.id, confirmed: true, fingerprint: first.fingerprint }))
     .toMatchObject({ ok: false, error: expect.stringContaining("ENOENT") });
 });
+
+
+test("a failed render restores the manifest and the earlier page review", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  expect((await s.cli("render", "--pages", "1")).code).toBe(0);
+  const p = await provider(s.env);
+  const original = await reviewIdentity(p, s.id);
+  const dir = join(s.env.XDG_STATE_HOME, "atex", "projects", s.id, "render");
+  const initialBytes = readFileSync(join(dir, "paper-1.png"));
+  mkdirSync(join(dir, "paper-2.png"));
+  s.state.build = 2;
+  expect((await s.cli("render", "--pages", "1-2")).code).toBe(3);
+  expect(await reviewIdentity(p, s.id)).toEqual(original);
+  expect(readFileSync(join(dir, "paper-1.png"))).toEqual(initialBytes);
+});

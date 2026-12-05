@@ -59,7 +59,13 @@ function inspectRegistration(path: string): { kind: "absent" } | { kind: "atex";
 
 export function setupConsole(mode: "preview" | "apply" | "undo", json: boolean, io: CmdIo): number {
   const r = reporter(io, json, "atex setup console");
-  const { path, module, body } = registration(io.env ?? process.env);
+  let config: ReturnType<typeof registration>;
+  try { config = registration(io.env ?? process.env); }
+  catch (error) {
+    const cause = (error as NodeJS.ErrnoException).code ?? "module is unreadable";
+    return r.fail(3, `could not inspect the installed console plugin (${cause})`, "check the atex installation, then run atex setup console again");
+  }
+  const { path, module, body } = config;
   const found = inspectRegistration(path);
   const current = found.kind === "atex" ? found.bytes : null;
   const registered = found.kind === "atex" ? { module: found.module } : null;

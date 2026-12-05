@@ -223,9 +223,8 @@ export function loadNotes(view: ProjectView): Note[] {
 
 /** Read, change and write the notes under a lock on their folder, so concurrent writers never lose an update. */
 function updateNotes<T>(view: ProjectView, change: (notes: Note[]) => T): T {
-  const dir = dirname(notesFile(view));
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (!view.project || !stateFolder(view.project.stateDir, dir)) {
+  const dir = view.project && stateFolder(view.project.stateDir, dirname(notesFile(view)));
+  if (!dir) {
     throw new NotesError("the notes folder resolves outside the state location", "restore the state folder before changing notes");
   }
   let release: (() => void) | null = null;
@@ -237,7 +236,7 @@ function updateNotes<T>(view: ProjectView, change: (notes: Note[]) => T): T {
   try {
     const notes = loadNotes(view);
     const result = change(notes);
-    writeJson(notesFile(view), { v: 1, notes });
+    writeJson(join(dir, "notes.json"), { v: 1, notes });
     return result;
   } finally { release(); }
 }
@@ -272,6 +271,7 @@ export function addNote(view: ProjectView, fields: { page: number; rect: Note["r
 }
 
 export function resolveNote(view: ProjectView, id: string): Note | null {
+  if (!view.project || absent(notesFile(view))) return null;
   return updateNotes(view, notes => {
     const note = notes.find(n => n.id === id);
     if (note) note.state = "resolved";
