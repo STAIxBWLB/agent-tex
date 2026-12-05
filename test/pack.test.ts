@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rea
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { lock } from "../src/build.ts";
 import { main, type Io } from "../src/cli.ts";
 import type { Runner } from "../src/executor/docker.ts";
 import { collect, packWarnings } from "../src/pack.ts";
@@ -210,6 +211,25 @@ test("watch reloads the configuration on each rescan: a file let back into the s
   appendFileSync(join(root, "notes.tex"), "followed edit\n");
   await Bun.sleep(400);
   expect(builds()).toBe(3);
+  stop.abort();
+  expect(await done).toBe(0);
+});
+
+test("watch ignores its own PDF even when an ignore rule re-includes it, and retries a build deferred by a held project lock", async () => {
+  const root = project({ ...PAPER, ".atexignore": "!paper.pdf\n" });
+  const run = standIn();
+  const c = cli(root, run);
+  const release = lock(root)!;
+  const stop = new AbortController();
+  const done = watchCommand([], true, { ...c.io, cwd: root }, () => 2, stop.signal, 100);
+  await Bun.sleep(300);
+  expect(run.calls.length).toBe(0);
+  expect(c.err.join("")).toContain("another atex build of this project is running");
+  release();
+  for (let i = 0; i < 100 && run.calls.length < 1; i++) await Bun.sleep(20);
+  expect(run.calls.length).toBe(1);
+  await Bun.sleep(600); // the PDF it wrote is in the snapshot now, but not in the watch signature
+  expect(run.calls.length).toBe(1);
   stop.abort();
   expect(await done).toBe(0);
 });

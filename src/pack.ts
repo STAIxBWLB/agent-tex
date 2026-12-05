@@ -20,6 +20,7 @@ export interface PackWarning { code: PackWarningCode; message: string }
 export interface PackReport { v: 1; status: "ok"; target: string; out: string; files: string[]; bytes: number; pages: number; warnings: PackWarning[] }
 
 const WORK_SRC = "/work/src";
+const COMPARE_INPUT_MAX = 240 << 20;
 const dec = new TextDecoder();
 
 /**
@@ -117,6 +118,8 @@ export async function packCommand(args: string[], json: boolean, io: BuildIo & {
 async function finish(ctx: AfterBuild, target: Target, dest: string, executor: Executor, tio: BuildIo): Promise<number> {
   const { cfg, last, files } = ctx;
   if (!ctx.ok) return fail(tio, 1, "the build failed; no archive was written", `atex log shows the errors; the full log is ${join(last, "log")}`);
+  // build() reloads atex.toml: a variant added since the preflight changes the jobnames this bundle relies on.
+  if (cfg.variants.length) return fail(tio, 2, "atex.toml gained [[variants]] while atex pack was starting; no archive was written", "pack a copy of the project without [[variants]] in atex.toml");
   const base = basename(cfg.main, ".tex");
   const mainDir = posix.dirname(cfg.main) === "." ? "" : posix.dirname(cfg.main);
   const flsBytes = files.get(`deps/${base}.fls`);
@@ -134,7 +137,7 @@ async function finish(ctx: AfterBuild, target: Target, dest: string, executor: E
     const tree = await readTree(snap, (e, data) => { if (wanted.has(e.name)) bundle.set(e.name.slice(prefix), data); });
     if (tree !== ctx.tree) return fail(tio, 1, "project files changed while atex pack was building; no archive was written", "rerun atex pack when nothing is being saved");
   } catch (error) {
-    if (error instanceof SnapshotError) return fail(tio, 1, `${error.message}; no archive was written`, "rerun atex pack when nothing is being saved");
+    if (error instanceof SnapshotError) return fail(tio, 1, `${error.message}; no archive was written`, error.next);
     throw error;
   }
   const bbl = files.get(`bbl/${base}.bbl`);
@@ -166,6 +169,9 @@ async function finish(ctx: AfterBuild, target: Target, dest: string, executor: E
   if (output.result.status !== "ok") {
     return fail(tio, 1, `the bundle does not build on its own (no BibTeX or Biber, no shell escape, no latexmkrc); no archive was written`, `read ${verifyLog} for the first error${also}`);
   }
+  // The compare job shares the image's 256 MiB input budget between both PDFs.
+  const sizes = files.get(`out/${base}.pdf`)!.length + output.pdfs.get(base)!.length;
+  if (sizes > COMPARE_INPUT_MAX) return fail(tio, 1, `the two PDFs are ${sizes >> 20} MiB together, over the ${COMPARE_INPUT_MAX >> 20} MiB the text comparison accepts; no archive was written`, "reduce embedded image sizes");
   const texts = await pdfTexts([cfg.outputs[0]!, "the bundle"], [files.get(`out/${base}.pdf`)!, output.pdfs.get(base)!], executor, cfg.limits, tio);
   if (typeof texts === "number") return texts;
   // Equal means equal: the page count and every page's extracted text, character for character.
