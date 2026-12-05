@@ -13,10 +13,14 @@ import {
 
 type Env = Record<string, string | undefined>;
 /** Runs the CLI with these arguments in a project folder, detached; tests replace it. */
-export type Starter = (args: string[], cwd: string) => void;
+export type Starter = (args: string[], cwd: string) => void | Promise<void>;
 
 const CLI = fileURLToPath(new URL("../../bin/atex.js", import.meta.url));
-const startCli: Starter = (args, cwd) => spawnProcess(process.execPath, [CLI, ...args, "--json"], { cwd, detached: true, stdio: "ignore" }).unref();
+const startCli: Starter = (args, cwd) => new Promise<void>((resolve, reject) => {
+  const child = spawnProcess(process.execPath, [CLI, ...args, "--json"], { cwd, detached: true, stdio: "ignore" });
+  child.once("error", reject);
+  child.once("spawn", () => { child.unref(); resolve(); });
+});
 const SNAPSHOT_PROJECTS = 20;
 
 const panel = (host: ConsoleHost) => {
@@ -74,7 +78,8 @@ const where = (f: { file: string | null; line: number | null; page?: number | nu
 /** The check report belongs to the last build when it checked that build's PDF (or that failed build). */
 function checkCurrent(view: ProjectView): boolean {
   if (!view.check || !view.result) return false;
-  if (view.result.status === "ok") return view.check.pdfSha256 != null && view.check.pdfSha256 === currentPdf(view);
+  if (view.result.status === "ok") return view.check.pdfSha256 != null && view.check.pdfSha256 === currentPdf(view)
+    && view.check.sourceTreeSha256 != null && view.check.sourceTreeSha256 === view.result.sourceTreeSha256;
   return view.result.buildId != null && view.check.buildId === view.result.buildId;
 }
 
@@ -161,7 +166,11 @@ export function createPlugin(options: { env?: Env; start?: Starter } = {}): Cons
               return { ok: false, needsConfirm: true, fingerprint: want, verb: input.action === "rebuild" ? "Rebuild" : "Render",
                 preview: [`atex ${args.join(" ")} in ${view.root}`, "Runs in the pinned container; only the PDF is written to the project.", "A build already running there makes this one exit 75."] };
             }
-            start(args, view.root);
+            try { await start(args, view.root); }
+            catch (error) {
+              const cause = (error as NodeJS.ErrnoException).code ?? "process start failed";
+              return { ok: false, error: `could not start atex ${args[0]} (${cause}); check that the listed project folder and the atex installation still exist` };
+            }
             return { ok: true, message: `atex ${args[0]} started in ${view.root}` };
           }
           if (input.action === "comment") {

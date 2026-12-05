@@ -260,7 +260,7 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, executor: Executo
     const frameFile = join(last, "frames.json");
     if (beamer) writeFileSync(frameFile, JSON.stringify(frameMaps) + "\n");
     else rmSync(frameFile, { force: true });
-    writeFileSync(join(last, "result.json"), JSON.stringify({ ...result, buildId }, null, 2) + "\n");
+    writeFileSync(join(last, "result.json"), JSON.stringify({ ...result, buildId, sourceTreeSha256: tree }, null, 2) + "\n");
   } catch (error) { return stateFailed(error); }
 
   if (result.status !== "ok") {

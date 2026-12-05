@@ -47,6 +47,7 @@ function inspectRegistration(path: string): { kind: "absent" } | { kind: "atex";
   let st;
   try { st = lstatSync(path); } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : { kind: "other", why: "cannot be inspected" }; }
   if (!st.isFile()) return { kind: "other", why: "is not a plain file" };
+  if ((process.getuid && st.uid !== process.getuid()) || (st.mode & 0o022)) return { kind: "other", why: "has unsafe ownership or permissions" };
   const bytes = readFileBounded(path, 64 << 10);
   if (!bytes) return { kind: "other", why: "cannot be read or is over 64 KiB" };
   const text = new TextDecoder().decode(bytes);
@@ -68,11 +69,11 @@ export function setupConsole(mode: "preview" | "apply" | "undo", json: boolean, 
   if (mode === "undo" && !current) return report("absent");
   if (mode === "undo" && registered?.module !== module) return r.fail(2, `${path} registers another atex install (${String(registered?.module)})`, "run atex setup console --undo with that install");
   const change = mode === "undo" ? "removed" : !current ? "add" : current === body ? "unchanged" : "replace";
-  if (mode === "preview" || change === "unchanged") return report(change);
   for (const dir of [dirname(dirname(path)), dirname(path)]) {
     const problem = unsafeFolder(dir);
     if (problem) return r.fail(2, problem, "fix the folder's owner and permissions (chmod 700), then run it again");
   }
+  if (mode === "preview" || change === "unchanged") return report(change);
   let release: (() => void) | null = null;
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });

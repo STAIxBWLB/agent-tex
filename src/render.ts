@@ -211,7 +211,9 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
         return fail(tio, omitted ? 1 : 3, omitted ? `${omitted.path} is ${omitted.bytes} bytes, over its ${omitted.cap}-byte cap; nothing was written` : `the container returned an incomplete render (missing ${missing.join(", ")}); nothing was written`,
           omitted ? omitted.next : "rerun atex render; if it repeats, run atex env check and report it with the image version");
       }
-      const dir = out ? resolve(cwd, out) : join(ctx.cfg.stateDir, "projects", projectId(ctx.cfg.root), "render");
+      const defaultDir = resolve(ctx.cfg.stateDir, "projects", projectId(ctx.cfg.root), "render");
+      const dir = out ? resolve(cwd, out) : defaultDir;
+      const isDefault = dir === defaultDir;
       let report: RenderReport;
       const selected = selection.pages;
       const outputs = selected ? new Map([...ctx.files].filter(([name]) => {
@@ -221,12 +223,12 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
       // The default folder carries render.json (issue #13): which PDF these PNGs show, for the console's notes. It is
       // removed before the PNGs change and written after, so it never names a PDF the folder does not show.
       const identity = join(dir, "render.json");
-      try { if (!out) rmSync(identity, { force: true }); report = writeRender(outputs, dir, !out); }
+      try { if (isDefault) rmSync(identity, { force: true }); report = writeRender(outputs, dir, isDefault); }
       catch (error) {
         if (error instanceof RestoreError) return fail(tio, 3, `could not write the page images, and ${error.message}`, `move the files in ${error.kept} back into ${error.dir}`);
         return fail(tio, 3, `could not write the page images (${(error as NodeJS.ErrnoException).code ?? String(error)})`, "check that the output directory is writable, or choose another --out");
       }
-      if (!out) {
+      if (isDefault) {
         try {
           const temp = `${identity}.${randomUUID()}.tmp`;
           writeFileSync(temp, `${JSON.stringify({ v: 1, pdfSha256: ctx.result.outputs[0]?.sha256 ?? null, pages: report.pages.map(p => ({ page: p.page, file: basename(p.path) })) })}\n`, { flag: "wx" });

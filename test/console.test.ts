@@ -78,7 +78,7 @@ registerConsoleConformance(createPlugin({ env: fixture.env, start: () => {} }), 
   reviewDocs: [{ panel: "pages", pick: (snap: Record<string, unknown>) => ((snap.byProject as Record<string, { review: { doc: unknown } }>)[fixture.id]!.review.doc) }],
 });
 
-async function provider(env: Record<string, string>, start: (args: string[], cwd: string) => void = () => {}) {
+async function provider(env: Record<string, string>, start: (args: string[], cwd: string) => void | Promise<void> = () => {}) {
   return createPlugin({ env, start }).open({ home: env.AGENTHUB_HOME!, log: () => {} });
 }
 
@@ -135,7 +135,7 @@ test("AC4: rebuild and render need the confirm flow and its current fingerprint 
   await s.cli("console", "add");
   await s.cli("check");
   const started: [string[], string][] = [];
-  const p = await provider(s.env, (args, cwd) => started.push([args, cwd]));
+  const p = await provider(s.env, (args, cwd) => { started.push([args, cwd]); });
   const ask = await p.action({ action: "rebuild", project: s.id });
   expect(ask).toMatchObject({ ok: false, needsConfirm: true, preview: expect.arrayContaining([expect.stringContaining("atex check")]) });
   expect(await p.action({ action: "rebuild", project: s.id, confirmed: true, fingerprint: "0000000000000000" })).toMatchObject({ needsConfirm: true });
@@ -355,4 +355,14 @@ test("a newer unsuccessful build does not mark an earlier failed check current",
   expect(await current()).toBe(true);
   expect((await s.cli("build")).code).toBe(1);
   expect(await current()).toBe(false);
+});
+
+
+test("a confirmed action that cannot start the CLI returns a recoverable error", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  const p = await provider(s.env, async () => { throw Object.assign(new Error("spawn test"), { code: "ENOENT" }); });
+  const first = await p.action({ action: "rebuild", project: s.id }) as { fingerprint: string };
+  expect(await p.action({ action: "rebuild", project: s.id, confirmed: true, fingerprint: first.fingerprint }))
+    .toMatchObject({ ok: false, error: expect.stringContaining("ENOENT") });
 });

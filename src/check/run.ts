@@ -311,7 +311,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       try {
         rmSync(join(ctx.last, "check.json"), { force: true });
         if (bbox) publish("bbox.html", bbox); else rmSync(join(ctx.last, "bbox.html"), { force: true });
-        publish("check.json", `${JSON.stringify({ ...report, pdfSha256: ctx.ok ? ctx.result.outputs[0]?.sha256 ?? null : null, bboxSha256, buildId: ctx.buildId })}\n`);
+        publish("check.json", `${JSON.stringify({ ...report, pdfSha256: ctx.ok ? ctx.result.outputs[0]?.sha256 ?? null : null, bboxSha256, buildId: ctx.buildId, sourceTreeSha256: ctx.tree })}\n`);
       } catch (error) {
         return fail({ ...io, tool: "atex check", json }, 3, `checked, but could not keep check.json and bbox.html in ${ctx.last} for the console (${(error as NodeJS.ErrnoException).code})`, `check that ${ctx.cfg.stateDir} is writable, or set XDG_STATE_HOME`);
       }

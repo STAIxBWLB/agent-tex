@@ -22,11 +22,11 @@ export interface Note {
 
 export interface ConsoleProject { root: string; stateDir: string; outputs: string[]; variant: string | null }
 type ProjectEntry = ConsoleProject | string;
-type ConsoleCheck = CheckReport & { pdfSha256?: string | null; bboxSha256?: string | null; buildId?: string };
+type ConsoleCheck = CheckReport & { pdfSha256?: string | null; bboxSha256?: string | null; buildId?: string; sourceTreeSha256?: string };
 
 export interface ProjectView {
   root: string; id: string; error?: string; project?: ConsoleProject; last: string; renderDir: string;
-  result: (Result & { buildId?: string }) | null; receipt: Receipt | null; check: ConsoleCheck | null;
+  result: (Result & { buildId?: string; sourceTreeSha256?: string }) | null; receipt: Receipt | null; check: ConsoleCheck | null;
 }
 
 const home = (env: Env) => env.HOME || homedir();
@@ -106,7 +106,7 @@ export function projectView(entry: ProjectEntry): ProjectView {
   const safe = stateFolder(stateDir, last);
   return {
     root, id, project: entry, last, renderDir: join(dir, "render"),
-    result: safe ? readJson<Result & { buildId?: string }>(join(safe, "result.json")) : null,
+    result: safe ? readJson<Result & { buildId?: string; sourceTreeSha256?: string }>(join(safe, "result.json")) : null,
     receipt: safe ? readJson<Receipt>(join(safe, "receipt.json")) : null,
     check: safe ? readJson<ConsoleCheck>(join(safe, "check.json")) : null,
   };
