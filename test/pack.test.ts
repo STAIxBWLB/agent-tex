@@ -36,7 +36,7 @@ const PAPER = {
 interface Stand { calls: Job[]; sent: Map<string, Uint8Array>[] }
 
 /** The three containers pack runs: the project build (bbl), the bundle build (bibtex: false) and the compare job. */
-function standIn(opts: { bundlePages?: number; bundleText?: string; bundleFails?: boolean; fls?: string } = {}): Runner & Stand {
+function standIn(opts: { bundlePages?: number; projectText?: string; bundleText?: string; bundleFails?: boolean; fls?: string; during?: () => void } = {}): Runner & Stand {
   const calls: Job[] = [];
   const sent: Map<string, Uint8Array>[] = [];
   const run = (async (_argv, input) => {
@@ -48,9 +48,10 @@ function standIn(opts: { bundlePages?: number; bundleText?: string; bundleFails?
     sent.push(entries);
     if (job.mode === "compare") {
       const result = { v: 1, status: "ok", steps: ["a", "b"].map(s => ({ name: `pdftotext:${s}`, exitCode: 0, seconds: 0, upToDate: false })), outputs: [], omitted: [] };
-      return { code: 0, stdout: tar([["result.json", enc.encode(JSON.stringify(result))], ["compare/a.txt", enc.encode("Intro. K\f")], ["compare/b.txt", enc.encode(opts.bundleText ?? "Intro. K\f")]]) };
+      return { code: 0, stdout: tar([["result.json", enc.encode(JSON.stringify(result))], ["compare/a.txt", enc.encode(opts.projectText ?? "Intro. K\f")], ["compare/b.txt", enc.encode(opts.bundleText ?? "Intro. K\f")]]) };
     }
     const verify = job.bibtex === false;
+    if (!verify) opts.during?.();
     if (verify && opts.bundleFails) {
       const result = { v: 1, status: "failed", steps: [{ name: "latexmk", exitCode: 12, seconds: 1, upToDate: false }], outputs: [], omitted: [] };
       return { code: 1, stdout: tar([["result.json", enc.encode(JSON.stringify(result))], ["log/paper.log", enc.encode("! File `macros.sty' not found.\n")]]) };
@@ -78,6 +79,8 @@ function listing(dir: string): string[] {
   return out.sort();
 }
 
+// Long enough that compare's similarity falls back to a word multiset, where reordered pages score 1.
+const LONG_PAGE = Array.from({ length: 6000 }, (_, i) => `w${i}`).join(" ");
 const away = () => realpathSync(mkdtempSync(join(tmpdir(), "atex-pack-")));
 const archive = (path: string) => readTar(gunzipSync(readFileSync(path)), () => Infinity);
 
@@ -109,7 +112,13 @@ test("AC4: without --out pack exits 2 and runs and writes nothing; an unknown ta
   const c = cli(root, run);
   expect(await main(["pack"], c.io)).toBe(2);
   expect(c.err.join("")).toContain("needs --out");
-  expect(await main(["pack", "--out", join(away(), "x.tar.gz"), "--target", "journal"], c.io)).toBe(2);
+  for (const target of ["journal", "constructor", "toString", "__proto__"]) expect(await main(["pack", "--out", join(away(), "x.tar.gz"), "--target", target], c.io)).toBe(2);
+  expect(await main(["pack", "--out", join(away(), "x.pdf")], c.io)).toBe(2);
+  const taken = join(away(), "taken.tar.gz");
+  writeFileSync(taken, "keep");
+  expect(await main(["pack", "--out", taken], c.io)).toBe(2);
+  expect(c.err.join("")).toContain("never replaces a file");
+  expect(readFileSync(taken, "utf8")).toBe("keep");
   const variants = project({ ...PAPER, "atex.toml": '[[variants]]\nname = "camera"\n' });
   const v = cli(variants, run);
   expect(await main(["pack", "--out", join(away(), "x.tar.gz")], v.io)).toBe(2);
@@ -119,7 +128,7 @@ test("AC4: without --out pack exits 2 and runs and writes nothing; an unknown ta
 });
 
 test("AC2: a bundle that does not build alone, or builds to other pages or text, exits 1 and writes no archive", async () => {
-  for (const [opts, said] of [[{ bundleFails: true }, "does not build on its own"], [{ bundlePages: 2, bundleText: "Intro.\fK\f" }, "different document"], [{ bundleText: "Intro. Q\f" }, "text differs on pages 1"]] as const) {
+  for (const [opts, said] of [[{ bundleFails: true }, "does not build on its own"], [{ bundlePages: 2, bundleText: "Intro.\fK\f" }, "different document"], [{ bundleText: "Intro. Q\f" }, "text differs on pages 1"], [{ projectText: `${LONG_PAGE}\f`, bundleText: `${LONG_PAGE.split(" ").reverse().join(" ")}\f` }, "text differs on pages 1"]] as const) {
     const root = project(PAPER);
     const dest = join(away(), "paper.tar.gz");
     const c = cli(root, standIn(opts));
@@ -127,6 +136,15 @@ test("AC2: a bundle that does not build alone, or builds to other pages or text,
     expect(c.err.join("")).toContain(said);
     expect(existsSync(dest)).toBe(false);
   }
+});
+
+test("a project file saved during the build is not packed: the snapshot must hash to the tree the build was sent", async () => {
+  const root = project(PAPER);
+  const dest = join(away(), "paper.tar.gz");
+  const c = cli(root, standIn({ during: () => appendFileSync(join(root, "sections/intro.tex"), "Saved meanwhile.\n") }));
+  expect(await main(["pack", "--out", dest], c.io)).toBe(1);
+  expect(c.err.join("")).toContain("changed while atex pack was building");
+  expect(existsSync(dest)).toBe(false);
 });
 
 test("archive paths are relative to the main file's folder; a read file above it fails pack", async () => {
@@ -172,4 +190,26 @@ test("AC5: watch rebuilds once per burst of changes, not for its own PDF, and le
   expect(await done).toBe(0);
   expect(listing(root)).toEqual([...before, "paper.pdf", "sections/new.tex"].sort());
   expect(c.out.join("").trim().split("\n").map(line => JSON.parse(line).status)).toEqual(["ok", "ok"]);
+});
+
+test("watch reloads the configuration on each rescan: a file let back into the snapshot is followed from then on", async () => {
+  const root = project({ ...PAPER, "notes.tex": "n\n", "atex.toml": '[snapshot]\nexclude = ["notes.tex"]\n' });
+  const run = standIn();
+  const builds = () => run.calls.length;
+  const c = cli(root, run);
+  const stop = new AbortController();
+  const done = watchCommand([], true, { ...c.io, cwd: root }, () => 2, stop.signal, 100);
+  for (let i = 0; i < 50 && builds() < 1; i++) await Bun.sleep(20);
+  await Bun.sleep(300);
+  appendFileSync(join(root, "notes.tex"), "excluded edit\n");
+  await Bun.sleep(400);
+  expect(builds()).toBe(1);
+  writeFileSync(join(root, "atex.toml"), "");
+  await Bun.sleep(400);
+  expect(builds()).toBe(2);
+  appendFileSync(join(root, "notes.tex"), "followed edit\n");
+  await Bun.sleep(400);
+  expect(builds()).toBe(3);
+  stop.abort();
+  expect(await done).toBe(0);
 });

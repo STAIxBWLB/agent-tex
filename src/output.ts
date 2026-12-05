@@ -231,7 +231,7 @@ const COMMANDS = {
   pack: {
     usage: "atex pack [DIR] --out FILE.tar.gz [--target arxiv] [--main FILE] [--executor NAME] [--json]",
     summary: "Build, bundle the files the build read plus the .bbl, verify the bundle builds alone, write the archive",
-    flags: [["--out FILE.tar.gz", "Archive to write (required)"], ["--target arxiv", "Submission target (default arxiv)"], ["--main FILE", "Main .tex file"], ["--executor NAME", "Select a build executor"], ["--json", "Emit the files, size, page count and warnings"]],
+    flags: [["--out FILE.tar.gz", "New archive to write (required; never replaces a file)"], ["--target arxiv", "Submission target (default arxiv)"], ["--main FILE", "Main .tex file"], ["--executor NAME", "Select a build executor"], ["--json", "Emit the files, size, page count and warnings"]],
     example: "atex pack --out ../paper-arxiv.tar.gz",
   },
   watch: {

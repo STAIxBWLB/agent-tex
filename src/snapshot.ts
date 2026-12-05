@@ -141,12 +141,18 @@ export function readEntry(e: Entry): Uint8Array {
 export async function stream(snap: Snapshot, job: object, write: (chunk: Uint8Array) => Promise<void>): Promise<string> {
   const jobBytes = new TextEncoder().encode(JSON.stringify(job));
   for (const part of [...tarHeader(".atex/job.json", jobBytes.length), jobBytes, padding(jobBytes.length)]) await write(part);
+  const tree = await readTree(snap, async (e, data) => { for (const part of [...tarHeader(e.name, data.length), data, padding(data.length)]) await write(part); });
+  await write(TAR_END);
+  return tree;
+}
+
+/** Read every entry once, handing each to `each`, and return the tree hash stream() reports. */
+export async function readTree(snap: Snapshot, each: (e: Entry, data: Uint8Array) => void | Promise<void>): Promise<string> {
   const lines: string[] = [];
   for (const e of snap.entries) {
     const data = readEntry(e);
     lines.push(`${e.name}\0${await sha256(data)}\n`);
-    for (const part of [...tarHeader(e.name, data.length), data, padding(data.length)]) await write(part);
+    await each(e, data);
   }
-  await write(TAR_END);
   return sha256(new TextEncoder().encode(lines.sort().join("")));
 }

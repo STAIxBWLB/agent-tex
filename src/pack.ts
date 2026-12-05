@@ -2,18 +2,18 @@
 // builds alone on a throwaway /work to the same pages and text, then write it as a .tar.gz. Paths are relative to the
 // main file's folder, since arXiv builds from the submission root.
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { build, fail, type AfterBuild, type BuildIo } from "./build.ts";
-import { comparePdfs, runThrowaway } from "./compare.ts";
+import { pagesOf, pdfTexts, runThrowaway } from "./compare.ts";
 import { ConfigError, loadConfig } from "./config.ts";
 import { exec } from "./env.ts";
 import { ExecutorError, localExecutor, selectExecutor, type Executor } from "./executor/select.ts";
 import { renderPack } from "./output.ts";
 import { ARXIV, TARGETS, type Target } from "./pack/targets/arxiv.ts";
 import { ProtocolError, readOutput, tar, type Job } from "./protocol.ts";
-import { readEntry, scan, SnapshotError } from "./snapshot.ts";
+import { readTree, scan, SnapshotError } from "./snapshot.ts";
 
 export type PackWarningCode = "texlive-year" | "bbl-format" | "shell-escape" | "hidden-path" | "file-name";
 export interface PackWarning { code: PackWarningCode; message: string }
@@ -90,13 +90,15 @@ export async function packCommand(args: string[], json: boolean, io: BuildIo & {
     else if (!arg.startsWith("-") && dir === undefined) dir = arg;
     else return usage(`unknown or incomplete argument: ${arg}`);
   }
-  const target = TARGETS[targetName];
-  if (!target) return usage(`unknown target ${targetName}; atex pack knows ${Object.keys(TARGETS).join(", ")}`);
+  const target = TARGETS.get(targetName);
+  if (!target) return usage(`unknown target ${targetName}; atex pack knows ${[...TARGETS.keys()].join(", ")}`);
   if (!out) return usage("atex pack needs --out FILE.tar.gz; it writes nothing into the project by default");
+  if (!/\.(tar\.gz|tgz)$/.test(out)) return usage(`--out must name a .tar.gz or .tgz file: ${out}`);
   const tio: BuildIo = { ...io, tool: "atex pack", json };
   const cwd = resolve(io.cwd, dir ?? ".");
   const dest = resolve(io.cwd, out);
-  if (existsSync(dest) && !lstatSync(dest).isFile()) return fail(tio, 2, `${dest} exists and is not a regular file`, "choose another --out");
+  // Never replaced: the archive is published with link(), which fails on an existing name.
+  if (existsSync(dest)) return fail(tio, 2, `${dest} already exists; atex pack never replaces a file`, "remove it or choose another --out");
   let executor: Executor;
   try {
     const cfg = loadConfig({ cwd, main, env: io.env });
@@ -123,12 +125,16 @@ async function finish(ctx: AfterBuild, target: Target, dest: string, executor: E
   const bundle = new Map<string, Uint8Array>();
   let picked;
   try {
-    const entries = new Map(scan(cfg).entries.filter(e => e.name.startsWith("src/")).map(e => [e.name.slice(4), e]));
-    picked = collect(fls, mainDir, base, new Set(entries.keys()));
+    const snap = scan(cfg);
+    picked = collect(fls, mainDir, base, new Set(snap.entries.filter(e => e.name.startsWith("src/")).map(e => e.name.slice(4))));
     if (picked.outside.length) return fail(tio, 1, `the build read files outside ${mainDir}/: ${picked.outside.join(", ")}`, "move them under the main file's folder; arXiv builds from the submission root");
-    for (const name of picked.files) bundle.set(name, readEntry(entries.get(mainDir ? `${mainDir}/${name}` : name)!));
+    const wanted = new Set(picked.files.map(name => `src/${mainDir ? `${mainDir}/` : ""}${name}`));
+    const prefix = mainDir ? `src/${mainDir}/`.length : "src/".length;
+    // The bytes are those the build was sent: the whole snapshot must hash to the tree the build reported.
+    const tree = await readTree(snap, (e, data) => { if (wanted.has(e.name)) bundle.set(e.name.slice(prefix), data); });
+    if (tree !== ctx.tree) return fail(tio, 1, "project files changed while atex pack was building; no archive was written", "rerun atex pack when nothing is being saved");
   } catch (error) {
-    if (error instanceof SnapshotError) return fail(tio, 2, error.message, error.next);
+    if (error instanceof SnapshotError) return fail(tio, 1, `${error.message}; no archive was written`, "rerun atex pack when nothing is being saved");
     throw error;
   }
   const bbl = files.get(`bbl/${base}.bbl`);
@@ -160,11 +166,14 @@ async function finish(ctx: AfterBuild, target: Target, dest: string, executor: E
   if (output.result.status !== "ok") {
     return fail(tio, 1, `the bundle does not build on its own (no BibTeX or Biber, no shell escape, no latexmkrc); no archive was written`, `read ${verifyLog} for the first error${also}`);
   }
-  const report = await comparePdfs([cfg.outputs[0]!, "the bundle"], [files.get(`out/${base}.pdf`)!, output.pdfs.get(base)!], null, executor, cfg.limits, tio);
-  if (typeof report === "number") return report;
-  if (report.status !== "same") {
-    const pages = report.changed.slice(0, 20).join(", ");
-    return fail(tio, 1, `the bundle builds to a different document (${report.a.pages} pages, the bundle ${report.b.pages}${pages ? `; text differs on pages ${pages}` : ""}); no archive was written`, `read ${verifyLog}${also}`);
+  const texts = await pdfTexts([cfg.outputs[0]!, "the bundle"], [files.get(`out/${base}.pdf`)!, output.pdfs.get(base)!], executor, cfg.limits, tio);
+  if (typeof texts === "number") return texts;
+  // Equal means equal: the page count and every page's extracted text, character for character.
+  const [a, b] = texts.map(pagesOf) as [string[], string[]];
+  const differ = a.flatMap((page, i) => (page === b[i] ? [] : [i + 1]));
+  if (a.length !== b.length || differ.length) {
+    const pages = differ.slice(0, 20).join(", ");
+    return fail(tio, 1, `the bundle builds to a different document (${a.length} pages, the bundle ${b.length}${pages ? `; text differs on pages ${pages}` : ""}); no archive was written`, `read ${verifyLog}${also}`);
   }
 
   const archive = gzipSync(tar(names.map(n => [n, bundle.get(n)!])));
@@ -172,12 +181,14 @@ async function finish(ctx: AfterBuild, target: Target, dest: string, executor: E
   try {
     mkdirSync(dirname(dest), { recursive: true });
     writeFileSync(temp, archive, { flag: "wx" });
-    renameSync(temp, dest);
+    linkSync(temp, dest);
   } catch (error) {
     rmSync(temp, { force: true });
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return fail(tio, 2, `${dest} appeared while atex pack was running; it was left as it is`, "remove it or choose another --out");
     return fail(tio, 3, `could not write ${dest} (${(error as NodeJS.ErrnoException).code})`, `check that ${dirname(dest)} is writable and has space`);
   }
-  const value: PackReport = { v: 1, status: "ok", target: target.name, out: dest, files: names, bytes: archive.length, pages: report.a.pages, warnings };
+  rmSync(temp, { force: true });
+  const value: PackReport = { v: 1, status: "ok", target: target.name, out: dest, files: names, bytes: archive.length, pages: a.length, warnings };
   tio.out(tio.json ? `${JSON.stringify(value)}\n` : renderPack(value, tio.stdout ?? {}));
   return 0;
 }

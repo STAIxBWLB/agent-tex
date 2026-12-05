@@ -132,8 +132,9 @@ export async function compareCommand(args: string[], json: boolean, io: BuildIo 
   }
   // Apple container has no tmpfs mount for /work in the argv atex uses; compare needs a throwaway /work.
   if (executor.kind === "container") return fail(tio, 3, "atex compare does not support the Apple container executor yet", "pass --executor docker (or podman, nerdctl, or an SSH executor)");
-  const report = await comparePdfs([a, b], pdfs as [Uint8Array, Uint8Array], threshold, executor, user.limits, tio);
-  if (typeof report === "number") return report;
+  const texts = await pdfTexts([a, b], pdfs as [Uint8Array, Uint8Array], executor, user.limits, tio);
+  if (typeof texts === "number") return texts;
+  const report = compareText({ path: a, text: texts[0] }, { path: b, text: texts[1] }, threshold);
   io.out(json ? `${JSON.stringify(report)}\n` : renderCompare(report, io.stdout ?? {}));
   return report.failed ? 1 : 0;
 }
@@ -147,8 +148,8 @@ export async function runThrowaway(job: object, entries: [string, Uint8Array][],
   });
 }
 
-/** The compare report of two PDFs, or the exit code after the failure was reported. */
-export async function comparePdfs([a, b]: [string, string], pdfs: [Uint8Array, Uint8Array], threshold: number | null, executor: Executor, limits: Parameters<typeof dockerArgv>[2], tio: BuildIo): Promise<CompareReport | number> {
+/** The pdftotext output of two PDFs, or the exit code after the failure was reported. */
+export async function pdfTexts([a, b]: [string, string], pdfs: [Uint8Array, Uint8Array], executor: Executor, limits: Parameters<typeof dockerArgv>[2], tio: BuildIo): Promise<[string, string] | number> {
   const job: CompareJob = { v: 1, mode: "compare" };
   let res;
   try {
@@ -183,5 +184,5 @@ export async function comparePdfs([a, b]: [string, string], pdfs: [Uint8Array, U
   // An ok result must carry both texts: a missing one would otherwise compare as an empty, unchanged document.
   if (!ta || !tb) return fail(tio, 3, `rejected the container output: compare/${ta ? "b" : "a"}.txt is missing from an ok result`, "atex env check; report it with the image version");
   const dec = new TextDecoder();
-  return compareText({ path: a, text: dec.decode(ta) }, { path: b, text: dec.decode(tb) }, threshold);
+  return [dec.decode(ta), dec.decode(tb)];
 }

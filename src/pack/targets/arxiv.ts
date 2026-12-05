@@ -12,4 +12,4 @@ export const ARXIV = {
 } as const;
 
 export type Target = typeof ARXIV;
-export const TARGETS: Record<string, Target> = { arxiv: ARXIV };
+export const TARGETS: ReadonlyMap<string, Target> = new Map([[ARXIV.name, ARXIV]]);

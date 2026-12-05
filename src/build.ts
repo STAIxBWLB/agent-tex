@@ -24,7 +24,8 @@ export interface BuildOptions {
   after?: (ctx: AfterBuild) => number | Promise<number>;
 }
 
-export interface AfterBuild { cfg: Config; last: string; ok: boolean; result: Result; files: Map<string, Uint8Array>; log: string }
+/** `tree` is the hash of the snapshot this build sent (Receipt.sourceTreeSha256). */
+export interface AfterBuild { cfg: Config; last: string; ok: boolean; result: Result; files: Map<string, Uint8Array>; log: string; tree: string }
 export interface BuildIo { out: (text: string) => void; err: (text: string) => void; image?: ImagePin; run?: Runner; exec?: Exec; cli?: string; stdout?: OutputStream; stderr?: OutputStream; json?: boolean; tool?: string; /** Issue #9 AC2: receives each PNG atex render wrote, path and bytes, while the project lock is held. */ images?: (path: string, data: Uint8Array) => void; }
 
 export interface Receipt {
@@ -262,7 +263,7 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, executor: Executo
   } catch (error) { return stateFailed(error); }
 
   if (result.status !== "ok") {
-    if (opts.after) return opts.after({ cfg, last, ok: false, result, files, log });
+    if (opts.after) return opts.after({ cfg, last, ok: false, result, files, log, tree });
     const step = result.steps.find(s => s.exitCode !== 0);
     if (opts.json) io.out(`${JSON.stringify({ v: 1, status: "failed", steps: result.steps, omitted: result.omitted })}\n`);
     return fail(io, 1, `${step?.name ?? "the build"} failed${step ? ` (exit ${step.exitCode})` : " (an output was over its cap)"}; no PDF was changed`,
@@ -292,7 +293,7 @@ async function run(cfg: Config, snap: ReturnType<typeof scan>, executor: Executo
     return fail(io, 3, restored(`could not write the receipt (${errno(error)})`, commit.rollback()), `check that ${cfg.stateDir} is writable, or set XDG_STATE_HOME`);
   }
   commit.finish();
-  if (opts.after) return opts.after({ cfg, last, ok: true, result, files, log });
+  if (opts.after) return opts.after({ cfg, last, ok: true, result, files, log, tree });
   if (opts.json) io.out(`${JSON.stringify({ v: 1, status: "ok", receipt: r, outputs: cfg.outputs, steps: result.steps, ...(beamer ? { frameMaps } : {}) })}\n`);
   else io.out(renderBuild(cfg.outputs, r.outputs.map(output => output.pages), r.id, io.stdout));
   return 0;

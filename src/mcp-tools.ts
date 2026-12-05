@@ -99,8 +99,8 @@ export const TOOLS: readonly McpTool[] = [
   },
   {
     name: "atex_pack",
-    description: "Build, bundle the project files the build read plus the generated .bbl, check that the bundle builds alone (no BibTeX, no shell escape) to the same pages and text, then write it to out as .tar.gz. Warnings name what the target may reject. On exit 1 nothing was written.",
-    inputSchema: input({ out: text("Archive path (.tar.gz), relative to the project folder"), target: { type: "string", enum: ["arxiv"], description: "Submission target (default arxiv)" }, main: MAIN, executor: EXECUTOR }, ["out"]),
+    description: "Build, bundle the project files the build read plus the generated .bbl, check that the bundle builds alone (no BibTeX, no shell escape) to the same pages and text, then write it to out as .tar.gz; an existing file there is refused, never replaced. Warnings name what the target may reject. On exit 1 no archive was written (the build may have placed the PDF, as atex_build does).",
+    inputSchema: input({ out: text("New archive path ending in .tar.gz or .tgz, relative to the project folder"), target: { type: "string", enum: ["arxiv"], description: "Submission target (default arxiv)" }, main: MAIN, executor: EXECUTOR }, ["out"]),
     annotations: { readOnlyHint: false, destructiveHint: false },
     argv: a => ["pack", "--out", String(a.out), ...opt("--target", a.target), ...opt("--main", a.main), ...opt("--executor", a.executor)],
   },
