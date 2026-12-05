@@ -1,5 +1,6 @@
 import { join, resolve } from "node:path";
 import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
+import { ConfigError, loadConfig } from "../config.ts";
 import { projectReader, projectTexFiles } from "../check/run.ts";
 import { renderFloats } from "../output.ts";
 import { floatMap, type FloatMap } from "./map.ts";
@@ -12,6 +13,16 @@ export function builtFloatMap(ctx: AfterBuild): FloatMap | null {
   const { aux, bbox, links } = floatEvidence(ctx.files, name, ctx.result.tools);
   if (aux === null) return null;
   return floatMap({ aux, bbox, links, sources: floatSources(() => projectTexFiles(ctx.cfg), projectReader(ctx.cfg.root)) });
+}
+
+export function paperPreflight(options: { cwd: string; main?: string; env?: Record<string, string | undefined> }, io: BuildIo): number {
+  try {
+    if (loadConfig(options).slides) return fail(io, 2, "float mapping and rendering are unavailable for Beamer", "use atex render --frames");
+  } catch (error) {
+    if (error instanceof ConfigError) return fail(io, 2, error.message, error.next);
+    throw error;
+  }
+  return 0;
 }
 
 export async function floatsCommand(args: string[], json: boolean, io: BuildIo & { cwd: string; env?: Record<string, string | undefined> }, usage: (message: string) => number): Promise<number> {
@@ -28,8 +39,11 @@ export async function floatsCommand(args: string[], json: boolean, io: BuildIo &
   }
   const cwd = resolve(io.cwd, dir ?? ".");
   const tio = { ...io, tool: "atex floats", json };
+  const options = { cwd, main, env: io.env };
+  const refused = paperPreflight(options, tio);
+  if (refused) return refused;
   return build({
-    cwd, ...(main ? { main: resolve(cwd, main) } : {}), executor, json, env: io.env, job: { check: true },
+    ...options, executor, json, job: { check: true },
     after: ctx => {
       if (!ctx.ok) return fail(tio, 1, "the build failed; no float map was produced", `atex log, then fix the first error (the full log is ${join(ctx.last, "log")})`);
       if (ctx.cfg.slides) return fail(tio, 2, "float maps are unavailable for Beamer", "use atex render --frames for a Beamer project");

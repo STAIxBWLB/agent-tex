@@ -351,7 +351,7 @@ def run_checks(tar, built, cwd, main_tex, env, result, beamer=False):
         aux = os.path.join(cwd, f"{name}.aux")
         if os.path.isfile(aux):
             add_file(tar, f"aux/{name}.aux", aux, result)
-        link_path = os.path.join(WORK, "atex-out", "links", f"{name}.qpdf.json")
+        link_path = scratch("links", f"{name}.qpdf.json")
         link_entry = f"links/{name}.json"
         link_code = tool(["qpdf", "--warning-exit-0", "--json=2", pdf], link_path, env=env)
         if link_code == 0:

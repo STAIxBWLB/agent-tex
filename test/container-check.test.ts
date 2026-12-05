@@ -143,6 +143,25 @@ describe.skipIf(!IMAGE)("float mapping and rendering in the container (issue #15
   test("AC1: maps all three figures and two tables with and without hyperref", async () => {
     const plain = await atex(floatPaper("map-plain"), ["floats"]);
     const linkedRoot = floatPaper("map-hyperref");
+    const [repo, tag] = IMAGE!.split(":");
+    const code = await build({ cwd: linkedRoot, env: env(linkedRoot), job: { check: true }, after: ctx => {
+      const decode = new TextDecoder();
+      const aux = decode.decode(ctx.files.get("aux/paper.aux"));
+      const linksEntry = ctx.files.get("links/paper.json");
+      const entry = aux.split("\n").find(line => line.includes("\\newlabel{fig:alpha}"));
+      const listEntry = aux.split("\n").find(line => line.includes("\\contentsline") && line.includes("Alpha"));
+      const tool = ctx.result.tools?.find(item => item.path === "links/paper.json");
+      console.log("T1 float evidence:", entry, listEntry, JSON.stringify(tool), linksEntry ? decode.decode(linksEntry).slice(0, 1200) : "(no link output)");
+      expect(tool?.exitCode).toBe(0);
+      expect(entry).toBeDefined();
+      const links = JSON.parse(decode.decode(linksEntry)) as { links: { page: number; dest: string }[]; dests: Record<string, number> };
+      const link = links.links.find(item => item.page === 1 && links.dests[item.dest] === 2);
+      expect(link).toBeDefined();
+      expect(entry).toContain(link!.dest);
+      expect(listEntry).toContain(link!.dest);
+      return 0;
+    } }, { out: () => {}, err: () => {}, exec, cli: CLI, image: { repo: repo!, tag: tag ?? "latest", digest: "" } });
+    expect(code).toBe(0);
     const linked = await atex(linkedRoot, ["floats"]);
     const snapshot = (result: typeof plain) => result.json.rows.map((row: { kind: string; number: string | number; label: string | null; page: number | null }) => ({
       kind: row.kind, number: row.number, label: row.label, page: row.page,
@@ -159,20 +178,6 @@ describe.skipIf(!IMAGE)("float mapping and rendering in the container (issue #15
       { kind: "table", number: "2", label: "tab:details", page: 6 },
     ]);
     expect(snapshot(linked)).toEqual(snapshot(plain));
-    const [repo, tag] = IMAGE!.split(":");
-    const code = await build({ cwd: linkedRoot, env: env(linkedRoot), job: { check: true }, after: ctx => {
-      const decode = new TextDecoder();
-      const aux = decode.decode(ctx.files.get("aux/paper.aux"));
-      const links = JSON.parse(decode.decode(ctx.files.get("links/paper.json")));
-      const entry = aux.split("\n").find(line => line.includes("\\newlabel{fig:alpha}"));
-      expect(entry).toContain("figure.1");
-      expect(links.dests["figure.1"]).toBe(2);
-      expect(links.links).toContainEqual({ page: 1, dest: "figure.1" });
-      console.log("T1 float evidence:", entry, JSON.stringify({ link: { page: 1, dest: "figure.1" }, destination: links.dests["figure.1"] }));
-      return 0;
-    } }, { out: () => {}, err: () => {}, exec, cli: CLI, image: { repo: repo!, tag: tag ?? "latest", digest: "" } });
-    expect(code).toBe(0);
-
   }, LONG);
 
   test("AC2: reports unreferenced, distant and post-body floats with their labels", async () => {

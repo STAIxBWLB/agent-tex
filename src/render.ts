@@ -5,7 +5,7 @@ import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } 
 import { basename, join, resolve } from "node:path";
 import { build, fail, projectId, type AfterBuild, type BuildIo } from "./build.ts";
 import { renderRender } from "./output.ts";
-import { builtFloatMap } from "./floats/command.ts";
+import { builtFloatMap, paperPreflight } from "./floats/command.ts";
 import type { FloatTile, RenderJob } from "./protocol.ts";
 
 export const RENDER_PAGES_MAX = 20;
@@ -141,6 +141,8 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
   const tio = { ...io, tool: "atex render", json };
   const selection: { pages?: Set<number>; floats?: FloatTile[]; tree?: string; name?: string } = {};
   if (labels || floatSheet) {
+    const refused = paperPreflight({ cwd, main, env: io.env }, tio);
+    if (refused) return refused;
     const code = await build({
       cwd, main, executor, json, env: io.env, job: { check: true },
       after: ctx => {

@@ -116,3 +116,22 @@ test("legacy aux handles the two-field label, the three-field list entry and nes
   expect(map.rows).toMatchObject([{ kind: "figure", label: "fig:wide", caption: "Nested caption", page: 5, pdfPage: 5 }]);
   expect(parseAux(aux).labels).toHaveLength(1);
 });
+
+
+test("a printed-page match works when the list entry has no anchor but the label has one", () => {
+  const aux = String.raw`\@writefile{lof}{\contentsline {figure}{\numberline {1}{Caption}}{5}{}}
+\newlabel{fig:paper}{{1}{5}{Caption}{figure.1}{}}`;
+  expect(floatMap({ aux, bbox: null, links: null, sources: [] }).rows[0]?.label).toBe("fig:paper");
+});
+
+test("float commands reject Beamer before running a container or writing a PDF", async () => {
+  const root = project({ "slides.tex": DOC.replace("{article}", "{beamer}") });
+  let attempted = false;
+  const io: Io = { cwd: root, env: env(root), cli: "docker", out: () => {}, err: () => {},
+    exec: async () => ({ code: 0, stdout: "", stderr: "" }), run: async () => { attempted = true; throw new Error("unexpected container"); } };
+  for (const args of [["floats"], ["render", "--labels", "fig:paper"], ["render", "--sheet", "--floats"]]) {
+    expect(await main(args, io)).toBe(2);
+  }
+  expect(attempted).toBe(false);
+  expect(readdirSync(root)).toEqual(["slides.tex"]);
+});

@@ -45,7 +45,7 @@ export function floatMap(input: FloatMapInput): FloatMap {
   const rows: FloatRow[] = parsed.floats.map(f => {
     let label = f.anchor ? parsed.labels.find(l => l.anchor === f.anchor)?.name ?? null : null;
     if (!f.anchor && f.page !== null && parsed.floats.filter(other => other.number === f.number && other.page === f.page).length === 1) {
-      const candidates = parsed.labels.filter(l => !l.anchor && l.number === f.number && l.page === f.page);
+      const candidates = parsed.labels.filter(l => l.number === f.number && l.page === f.page);
       if (candidates.length === 1) label = candidates[0]!.name;
     }
     const labelAux = label ? parsed.labels.find(l => l.name === label) : undefined;
