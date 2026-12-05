@@ -5,6 +5,7 @@ import { applyEntry, EntryRefusal, planEntry, realPath, resolveHostPaths, undoEn
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setupConsole } from "./console/command.ts";
 import { renderError, renderSetup, type OutputStream } from "./output.ts";
 
 export const SETUP_TARGETS = ["claude", "codex", "kimi", "pi", "qwen", "jcode", "agy"] as const;
@@ -95,7 +96,9 @@ export function setupCommand(args: string[], json: boolean, io: SetupIo, usage: 
     else if (!arg.startsWith("-") && target === undefined) target = arg;
     else return usage(`unknown or repeated argument: ${arg}`);
   }
-  if (target !== "all" && !(SETUP_TARGETS as readonly string[]).includes(target ?? "")) return usage(`expected one of ${SETUP_TARGETS.join(", ")} or all`);
+  // The console plugin (issue #13) is a registration file, not an agent entry, and never part of all.
+  if (target === "console") return setupConsole(mode, json, io);
+  if (target !== "all" && !(SETUP_TARGETS as readonly string[]).includes(target ?? "")) return usage(`expected one of ${SETUP_TARGETS.join(", ")}, all or console`);
   let report: SetupReport;
   try { report = runSetup(target as SetupTarget | "all", mode, { env: io.env ?? process.env, cwd: io.cwd ?? process.cwd() }); }
   catch (error) {

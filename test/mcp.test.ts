@@ -61,6 +61,8 @@ const TABLE: { name: string; args: Record<string, unknown>; argv: string[]; sub?
   { name: "atex_adopt", args: { confirm: "0123456789abcdef" }, argv: ["adopt", "--confirm", "0123456789abcdef"] },
   { name: "atex_clean", args: {}, argv: ["clean"] },
   { name: "atex_clean", args: { dir: "sub" }, argv: ["clean"], sub: "sub" },
+  { name: "atex_notes", args: { action: "list" }, argv: ["notes", "list"] },
+  { name: "atex_notes", args: { action: "show", id: "0123abcd" }, argv: ["notes", "show", "0123abcd"] },
   { name: "atex_env_check", args: {}, argv: ["env", "check"] },
   { name: "atex_manifest", args: {}, argv: ["manifest"] },
 ];
@@ -181,14 +183,14 @@ test("atex mcp lists the tools and answers a call over stdio; unknown fields and
   const call = (id: number, name: string, args: unknown) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
   const replies = await serveOnce({ ...io, cwd: root }, { jsonrpc: "2.0", id: 2, method: "tools/list" }, call(3, "atex_clean", {}), call(4, "atex_clean", { force: true }), call(5, "atex_build", { main: "--fresh" }), call(6, "atex_manifest", {}));
   expect(replies[0].result.serverInfo.name).toBe("atex");
-  expect(replies[1].result.tools.map((t: { name: string }) => t.name)).toEqual(["atex_build", "atex_check", "atex_render", "atex_log", "atex_compare", "atex_pack", "atex_new", "atex_adopt", "atex_clean", "atex_env_check", "atex_manifest"]);
+  expect(replies[1].result.tools.map((t: { name: string }) => t.name)).toEqual(["atex_build", "atex_check", "atex_render", "atex_log", "atex_compare", "atex_pack", "atex_new", "atex_adopt", "atex_clean", "atex_notes", "atex_env_check", "atex_manifest"]);
   expect(replies[1].result.tools.every((t: Record<string, unknown>) => !("argv" in t))).toBe(true);
   const clean = JSON.parse(replies[2].result.content[0].text);
   expect(clean).toMatchObject({ exit: 0, message: "", truncated: [], result: { status: "preview", entries: [{ path: "paper.aux" }] } });
   expect(replies[3].result.isError).toBe(true);
   expect(replies[3].result.content[0].text).toContain("force");
   expect(replies[4].result.isError).toBe(true);
-  expect(JSON.parse(replies[5].result.content[0].text).result.mcp.tools).toHaveLength(11);
+  expect(JSON.parse(replies[5].result.content[0].text).result.mcp.tools).toHaveLength(12);
   expect(existsSync(join(root, "paper.aux"))).toBe(true);
 });
 

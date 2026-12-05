@@ -1,0 +1,110 @@
+// atex setup console, atex console add|remove|list and atex notes list|show|resolve (issue #13).
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { renderError, renderFields, type OutputStream } from "../output.ts";
+import { listProjects, loadNotes, projectView, readFileBounded, resolveNote, saveProjects, stale } from "./state.ts";
+
+type Env = Record<string, string | undefined>;
+interface CmdIo { out: (text: string) => void; err: (text: string) => void; cwd?: string; env?: Env; stdout?: OutputStream; stderr?: OutputStream }
+
+function reporter(io: CmdIo, json: boolean, tool: string) {
+  return {
+    fail(code: number, what: string, next: string) {
+      io.err(json ? `${tool}: ${what}\n  next: ${next}\n` : renderError(what, next, io.stderr, tool));
+      return code;
+    },
+    print(value: unknown, fields: readonly (readonly [string, string])[]) {
+      io.out(json ? `${JSON.stringify(value)}\n` : renderFields(tool.replace(/^atex /, ""), fields, io.stdout));
+      return 0;
+    },
+  };
+}
+
+/** The registration the console reads: one file per tool under $AGENTHUB_HOME/console/plugins. */
+export function registration(env: Env) {
+  const home = env.AGENTHUB_HOME || join(env.HOME || homedir(), ".agenthub");
+  const module = realpathSync(fileURLToPath(new URL("./plugin.ts", import.meta.url)));
+  const sha256 = createHash("sha256").update(readFileSync(module)).digest("hex");
+  return { path: join(home, "console", "plugins", "atex.json"), module, body: `${JSON.stringify({ api: 1, tool: "atex", module, sha256 }, null, 2)}\n` };
+}
+
+/** The console refuses a plugin folder that others can write or that belongs to someone else; so does atex. */
+function unsafeFolder(dir: string): string | null {
+  let st;
+  try { st = lstatSync(dir); } catch { return null; }
+  if (st.isSymbolicLink() || !st.isDirectory()) return `${dir} is not a plain folder`;
+  if (process.getuid && st.uid !== process.getuid()) return `${dir} belongs to another user`;
+  if (st.mode & 0o022) return `${dir} is writable by others`;
+  return null;
+}
+
+export function setupConsole(mode: "preview" | "apply" | "undo", json: boolean, io: CmdIo): number {
+  const r = reporter(io, json, "atex setup console");
+  const { path, module, body } = registration(io.env ?? process.env);
+  const current = readFileBounded(path, 64 << 10);
+  let registered: { tool?: unknown; module?: unknown } | null = null;
+  try { registered = current ? JSON.parse(new TextDecoder().decode(current)) : null; } catch { registered = null; }
+  const ours = registered?.tool === "atex";
+  const report = (change: string) => r.print({ v: 1, target: "console", mode, path, module, change, applied: mode !== "preview" && change !== "unchanged" && change !== "absent" },
+    [["file", path], ["module", module], ["change", mode === "preview" && change !== "unchanged" ? `would ${change}` : change]]);
+  if (current && !ours) return r.fail(2, `${path} is not an atex registration`, "move that file away, then run atex setup console --apply");
+  if (mode === "undo") {
+    if (!current) return report("absent");
+    if (registered?.module !== module) return r.fail(2, `${path} registers another atex install (${String(registered?.module)})`, "run atex setup console --undo with that install");
+    rmSync(path);
+    return report("removed");
+  }
+  const change = !current ? "add" : new TextDecoder().decode(current) === body ? "unchanged" : "replace";
+  if (mode === "preview" || change === "unchanged") return report(change);
+  for (const dir of [dirname(dirname(path)), dirname(path)]) {
+    const problem = unsafeFolder(dir);
+    if (problem) return r.fail(2, problem, "fix the folder's owner and permissions (chmod 700), then run it again");
+  }
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const temp = `${path}.${randomUUID()}.tmp`;
+    writeFileSync(temp, body, { flag: "wx", mode: 0o600 });
+    renameSync(temp, path);
+  } catch (error) {
+    return r.fail(3, `could not write ${path} (${(error as NodeJS.ErrnoException).code})`, `check that ${dirname(path)} is writable`);
+  }
+  return report(change);
+}
+
+export function consoleCommand(args: string[], json: boolean, io: CmdIo, usage: (message: string) => number): number {
+  const env = io.env ?? process.env;
+  const r = reporter(io, json, "atex console");
+  const [sub, dir, ...rest] = args;
+  if (rest.length || (sub === "list" && dir !== undefined) || !["add", "remove", "list"].includes(sub ?? "")) return usage("use atex console add [DIR], atex console remove [DIR] or atex console list");
+  const projects = listProjects(env);
+  if (sub !== "list") {
+    const view = projectView(resolve(io.cwd ?? process.cwd(), dir ?? "."), env);
+    if (sub === "add" && view.error) return r.fail(2, view.error, "run it in a folder atex can build (atex build works there)");
+    const next = sub === "add" ? [...new Set([...projects, view.root])] : projects.filter(p => p !== view.root);
+    if (next.length > 200) return r.fail(2, "the console lists at most 200 projects", "remove one with atex console remove DIR");
+    try { saveProjects(env, next); }
+    catch (error) { return r.fail(3, `could not save the project list (${(error as NodeJS.ErrnoException).code})`, "check that the atex config folder is writable"); }
+    return r.print({ v: 1, projects: next }, [["projects", next.join(", ") || "none"]]);
+  }
+  return r.print({ v: 1, projects }, [["projects", projects.join(", ") || "none"]]);
+}
+
+export function notesCommand(args: string[], json: boolean, io: CmdIo, usage: (message: string) => number): number {
+  const r = reporter(io, json, "atex notes");
+  const [sub, id, ...rest] = args;
+  if (rest.length || !["list", "show", "resolve"].includes(sub ?? "") || (sub === "list") !== (id === undefined)) return usage("use atex notes list, atex notes show ID or atex notes resolve ID");
+  const view = projectView(resolve(io.cwd ?? process.cwd()), io.env ?? process.env);
+  if (view.error) return r.fail(2, view.error, "run it in the project folder");
+  const shown = (n: ReturnType<typeof loadNotes>[number]) => ({ ...n, stale: stale(view, n) });
+  if (sub === "list") {
+    const notes = loadNotes(view).map(shown);
+    return r.print({ v: 1, notes }, notes.length ? notes.map(n => [n.id, `p. ${n.page} ${n.state}${n.stale ? " (written against an earlier build)" : ""}: ${n.text.slice(0, 80)}`] as const) : [["notes", "none"]]);
+  }
+  const note = sub === "resolve" ? resolveNote(view, id!) : loadNotes(view).find(n => n.id === id);
+  if (!note) return r.fail(2, `no note ${id}`, "atex notes list shows the ids");
+  const value = shown(note);
+  return r.print({ v: 1, note: value }, [["id", value.id], ["page", String(value.page)], ["state", value.state], ["stale", String(value.stale)], ["text", value.text], ["under", value.under ?? ""]]);
+}

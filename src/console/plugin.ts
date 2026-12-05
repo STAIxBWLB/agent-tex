@@ -1,0 +1,183 @@
+// The atex agent-console plugin (issue #13). The console imports this module in its own process: snapshots read the
+// state directory and the declared output PDFs of the listed projects, a confirmed rebuild or render starts the CLI as
+// a separate process (it takes the project lock like any build), and page notes are stored by atex in its state.
+import type { ActionResult, ConsoleHost, ConsolePlugin, ReviewThread } from "@staix/agent-console/contract";
+import { createHash } from "node:crypto";
+import { spawn as spawnProcess } from "node:child_process";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseLog } from "../log/parse.ts";
+import { version } from "../../package.json";
+import {
+  addNote, currentPdf, listProjects, loadNotes, pngSize, projectView, readFileBounded, renderedPages, resolveNote, type ProjectView,
+} from "./state.ts";
+
+type Env = Record<string, string | undefined>;
+/** Runs the CLI with these arguments in a project folder, detached; tests replace it. */
+export type Starter = (args: string[], cwd: string) => void;
+
+const CLI = fileURLToPath(new URL("../../bin/atex.js", import.meta.url));
+const startCli: Starter = (args, cwd) => spawnProcess(process.execPath, [CLI, ...args, "--json"], { cwd, detached: true, stdio: "ignore" }).unref();
+const SNAPSHOT_PROJECTS = 20;
+
+const panel = (host: ConsoleHost) => {
+  const { ui } = host;
+  const root = ui.h("div", { class: "atex" });
+  host.mount.append(root);
+  let id = "projects";
+  let pick: string | undefined;
+  const send = async (input: Record<string, unknown> & { action: string }) => {
+    const result = await host.action(input);
+    if (!result.ok) throw new Error("error" in result ? String(result.error) : "not saved");
+    if ("message" in result && result.message) host.toast(String(result.message));
+  };
+  host.onSnapshot((snap) => {
+    const projects = (snap.projects ?? []) as { id: string; root: string; status: string; receipt: string; error?: string; pages: number | null }[];
+    if (!projects.length) { root.replaceChildren(ui.empty("No projects", "Run atex console add DIR in a project folder.")); return; }
+    const chosen = projects.find((p) => p.id === pick) ?? projects[0]!;
+    const nav = ui.h("p", {}, ...projects.flatMap((p, i) => [i ? " · " : "", ui.link({ panel: id, params: { project: p.id } }, p.root.split("/").pop() || p.root)]));
+    const tools = ui.h("p", {},
+      ui.button("Rebuild and check", () => void send({ action: "rebuild", project: chosen.id })),
+      " ", ui.button("Render pages", () => void send({ action: "render", project: chosen.id })));
+    if (id === "projects") {
+      root.replaceChildren(ui.table({ caption: "Listed projects", columns: [{ key: "root", label: "Project" }, { key: "status", label: "Last build" }, { key: "pages", label: "Pages", align: "end", format: "number" }, { key: "receipt", label: "Receipt" }],
+        rows: projects.map((p) => ({ root: p.root, status: p.error ? `error: ${p.error}` : p.status, pages: p.pages ?? "", receipt: p.receipt })) }), tools);
+      return;
+    }
+    const data = ((snap.byProject ?? {}) as Record<string, Record<string, unknown>>)[chosen.id] ?? {};
+    if (id === "build") {
+      const findings = (data.findings ?? []) as Record<string, string | number>[];
+      const diagnostics = (data.diagnostics ?? []) as Record<string, string | number>[];
+      root.replaceChildren(nav, tools,
+        data.checkCurrent === false ? ui.notice("The findings are from an earlier build; run Rebuild and check.", "warn") : ui.h("span", {}),
+        findings.length ? ui.table({ caption: "atex check findings", columns: [{ key: "severity", label: "Severity" }, { key: "code", label: "Code" }, { key: "where", label: "Where" }, { key: "message", label: "Message" }], rows: findings }) : ui.empty("No check findings", "Run Rebuild and check."),
+        diagnostics.length ? ui.table({ caption: "Build log", columns: [{ key: "kind", label: "Kind" }, { key: "code", label: "Code" }, { key: "where", label: "Where" }, { key: "message", label: "Message" }], rows: diagnostics }) : ui.h("span", {}));
+      return;
+    }
+    if (id === "pdf") {
+      root.replaceChildren(nav, tools, data.pdf ? ui.frame({ asset: String(data.pdf), title: "Output PDF" }) : ui.empty("No PDF yet", "Run Rebuild and check."));
+      return;
+    }
+    const review = data.review as { doc: Parameters<typeof ui.review>[0]["doc"]; threads: ReviewThread[] } | undefined;
+    root.replaceChildren(nav, tools,
+      data.morePages ? ui.notice(String(data.morePages), "warn") : ui.h("span", {}),
+      review ? ui.review({ doc: review.doc, threads: review.threads, onComment: (c) => send({ action: "comment", project: chosen.id, anchor: c.anchor, body: c.body }) })
+        : ui.empty("No page images", "Run Render pages."));
+  });
+  return { show(panelId: string, params?: Record<string, string>) { id = panelId; pick = params?.project; }, hide() {}, destroy() { root.remove(); } };
+};
+const PANEL_JS = `export default ${panel.toString()};`;
+
+const where = (f: { file: string | null; line: number | null; page?: number | null }) =>
+  f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : f.page ? `page ${f.page}` : "";
+
+/** The check report belongs to the last build when it checked that build's PDF (or that failed build). */
+function checkCurrent(view: ProjectView): boolean {
+  return (view.check?.pdfSha256 ?? null) === (view.result?.status === "ok" ? currentPdf(view) : null);
+}
+
+function summary(view: ProjectView) {
+  return {
+    id: view.id, root: view.root, ...(view.error ? { error: view.error } : {}),
+    status: view.result?.status ?? "not built", receipt: view.receipt?.id ?? "", pages: view.receipt?.outputs?.[0]?.pages ?? null,
+  };
+}
+
+function details(view: ProjectView, notes = loadNotes(view)) {
+  const pdfAsset = view.receipt && view.cfg?.outputs[0] ? `${view.id}/pdf` : null;
+  const log = readFileBounded(join(view.last, "log"), 64 << 20);
+  const diagnostics = log ? parseLog(new TextDecoder().decode(log)).diagnostics.filter(d => d.kind !== "info").slice(0, 500)
+    .map(d => ({ kind: d.kind, code: d.code, where: where(d), message: d.message })) : [];
+  const findings = (view.check?.findings ?? []).slice(0, 500).map(f => ({ severity: f.severity, code: f.code, where: where(f), message: f.message }));
+  const pages = renderedPages(view);
+  const docPages = pages.flatMap(p => {
+    const bytes = readFileBounded(join(view.renderDir, p.file));
+    const size = bytes && pngSize(bytes);
+    return size ? [{ asset: `${view.id}/render/${p.file}`, width: size.width, height: size.height, label: `p. ${p.page}` }] : [];
+  });
+  const pdf = currentPdf(view);
+  const path = `${view.id}/pages`;
+  // A PDF page that is not rendered now lies past the document, so the console lists the note as unplaced.
+  const placed = (page: number) => { const at = pages.findIndex(p => p.page === page); return at >= 0 ? at + 1 : pages.length + 1; };
+  // A note keeps its PDF page; the review page is its position among the rendered pages.
+  const threads: ReviewThread[] = notes.slice(-200).map(n => ({
+    id: n.id, body: n.text, author: n.author, at: n.createdAt, state: n.state,
+    anchor: { path, ...(n.pdfSha256 ? { contentHash: n.pdfSha256 } : {}), selectors: [{ kind: "page", page: placed(n.page), ...(n.rect ? { rect: n.rect } : {}) }] },
+  }));
+  const total = view.receipt?.outputs?.[0]?.pages ?? null;
+  return {
+    pdf: pdfAsset, findings, diagnostics, checkCurrent: view.check ? checkCurrent(view) : undefined,
+    review: docPages.length ? { doc: { kind: "pages", path, pages: docPages, ...(pdf ? { contentHash: pdf } : {}) }, threads } : undefined,
+    morePages: total !== null && total > docPages.length ? `Showing ${docPages.length} of ${total} pages: Render pages renders up to 20.` : undefined,
+  };
+}
+
+export function createPlugin(options: { env?: Env; start?: Starter } = {}): ConsolePlugin {
+  const env = options.env ?? process.env;
+  const start = options.start ?? startCli;
+  const views = () => listProjects(env).slice(0, SNAPSHOT_PROJECTS).map(root => projectView(root, env));
+  const find = (id: unknown) => typeof id === "string" ? views().find(v => v.id === id && !v.error) : undefined;
+  const fingerprint = (action: string, view: ProjectView) => createHash("sha256").update(`${action}\0${view.root}\0${view.receipt?.id ?? ""}`).digest("hex").slice(0, 16);
+  return {
+    manifest: {
+      api: 1, tool: "atex", version, title: "atex", icon: "documents", pollMs: 5000,
+      panels: [{ id: "projects", title: "Projects" }, { id: "build", title: "Build" }, { id: "pages", title: "Pages" }, { id: "pdf", title: "PDF" }],
+      capabilities: { actions: ["rebuild", "render", "comment", "resolve"], confirm: true },
+    },
+    async open() {
+      return {
+        assets: { js: PANEL_JS },
+        async snapshot() {
+          const all = views();
+          return { projects: all.map(summary), byProject: Object.fromEntries(all.filter(v => !v.error).map(v => [v.id, details(v)])) };
+        },
+        async action(input, meta): Promise<ActionResult> {
+          const view = find(input.project);
+          if (!view) return { ok: false, error: "unknown project; list it with atex console add DIR" };
+          if (input.action === "rebuild" || input.action === "render") {
+            const want = fingerprint(input.action, view);
+            const args = input.action === "rebuild" ? ["check"] : ["render", "--pages", `1-${Math.min(20, Math.max(1, view.receipt?.outputs?.[0]?.pages ?? 3))}`];
+            if (input.confirmed !== true || input.fingerprint !== want) {
+              return { ok: false, needsConfirm: true, fingerprint: want, verb: input.action === "rebuild" ? "Rebuild" : "Render",
+                preview: [`atex ${args.join(" ")} in ${view.root}`, "Runs in the pinned container; only the PDF is written to the project.", "A build already running there makes this one exit 75."] };
+            }
+            start(args, view.root);
+            return { ok: true, message: `atex ${args[0]} started in ${view.root}` };
+          }
+          if (input.action === "comment") {
+            const anchor = input.anchor as { selectors?: { kind?: string; page?: unknown; rect?: unknown }[] } | undefined;
+            const selector = anchor?.selectors?.find(s => s.kind === "page");
+            const pages = renderedPages(view);
+            const page = typeof selector?.page === "number" && Number.isInteger(selector.page) ? pages[selector.page - 1]?.page : undefined;
+            const rect = selector?.rect;
+            const validRect = Array.isArray(rect) && rect.length === 4 && rect.every(v => typeof v === "number" && v >= 0 && v <= 1) && rect[0] < rect[2] && rect[1] < rect[3];
+            if (page === undefined || (rect !== undefined && !validRect)) return { ok: false, error: "a note needs a rendered page and an optional rectangle within it" };
+            const note = addNote(view, { page, rect: validRect ? rect as [number, number, number, number] : null, text: String(input.body ?? ""), author: meta?.identity ?? "local" });
+            return typeof note === "string" ? { ok: false, error: note } : { ok: true, message: `note ${note.id} saved`, id: note.id };
+          }
+          if (input.action === "resolve") {
+            const note = typeof input.id === "string" ? resolveNote(view, input.id) : null;
+            return note ? { ok: true, message: `note ${note.id} resolved` } : { ok: false, error: "unknown note" };
+          }
+          return { ok: false, error: `unknown action ${String(input.action)}` };
+        },
+        async asset({ id }) {
+          const m = /^([0-9a-f]{16})\/(pdf|render\/([A-Za-z0-9._-]{1,200}\.png))$/.exec(id);
+          const view = m ? find(m[1]) : undefined;
+          if (!m || !view) return null;
+          if (m[2] === "pdf") {
+            const path = view.cfg?.outputs[0];
+            const bytes = path ? readFileBounded(path) : null;
+            return bytes ? { bytes, mime: "application/pdf", name: path!.split("/").pop()! } : null;
+          }
+          // Only a name the render folder lists, so no other file is reachable.
+          const file = renderedPages(view).find(p => p.file === m[3])?.file;
+          const bytes = file ? readFileBounded(join(view.renderDir, file)) : null;
+          return bytes && pngSize(bytes) ? { bytes, mime: "image/png", name: file! } : null;
+        },
+      };
+    },
+  };
+}
+
+export default createPlugin();

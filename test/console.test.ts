@@ -1,0 +1,191 @@
+// P12 (issue #13): the agent-console plugin against a throwaway home and state, with a stand-in container.
+import { expect, test } from "bun:test";
+import { registerConsoleConformance } from "@staix/agent-console/conformance";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { deflateSync } from "node:zlib";
+import { projectId } from "../src/build.ts";
+import { main, type Io } from "../src/cli.ts";
+import { createPlugin } from "../src/console/plugin.ts";
+import { textUnder } from "../src/console/state.ts";
+import type { Runner } from "../src/executor/docker.ts";
+import { readTar, sha256, tar, type Job } from "../src/protocol.ts";
+import { project } from "./helpers.ts";
+
+const enc = new TextEncoder();
+
+/** A valid RGBA PNG of the given size. */
+function png(width: number, height: number): Uint8Array {
+  const table = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (b: Buffer) => { let c = 0xffffffff; for (const x of b) c = table[(c ^ x) & 0xff]! ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type: string, data: Buffer) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([len, td, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = 6;
+  const raw = Buffer.alloc(height * (1 + width * 4));
+  return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]));
+}
+
+const BBOX = '<page width="600" height="800"><word xMin="60" yMin="80" xMax="120" yMax="96">Results</word><word xMin="130" yMin="80" xMax="200" yMax="96">table</word><word xMin="60" yMin="700" xMax="120" yMax="716">Footer</word></page>\n<page width="600" height="800"><word xMin="60" yMin="80" xMax="120" yMax="96">Two</word></page>';
+const LOG = "(./paper.tex\nLaTeX Warning: Reference `sec:x' on page 1 undefined on input line 3.\n)";
+
+/** The container stand-in: a two-page PDF whose bytes change with `build`, check outputs, and render PNGs. */
+function runner(state: { build: number }): Runner {
+  return async (_argv, input) => {
+    const parts: Uint8Array[] = [];
+    await input(async c => { parts.push(c); });
+    const job = JSON.parse(new TextDecoder().decode(readTar(Buffer.concat(parts), () => Infinity).get(".atex/job.json")!)) as Job;
+    const pdf = enc.encode(`%PDF-1.5 build ${state.build}`);
+    const files: [string, Uint8Array][] = [["out/paper.pdf", pdf], ["log/paper.log", enc.encode(LOG)]];
+    const tools = job.check ? ["pdfinfo", "pdffonts", "chktex"].map(t => ({ path: `check/paper.${t}.txt`, exitCode: 0 })).concat({ path: "check/paper.bbox.html", exitCode: 0 }) : undefined;
+    if (job.check) files.push(["check/paper.pdfinfo.txt", enc.encode("Pages: 2\n")], ["check/paper.pdffonts.txt", enc.encode("name type\n---- ----\n")], ["check/paper.chktex.txt", enc.encode("")], ["check/paper.bbox.html", enc.encode(BBOX)], ["aux/paper.aux", enc.encode("")]);
+    if (job.render) for (let page = job.render.first; page <= Math.min(job.render.last, 2); page++) files.push([`render/paper-${page}.png`, png(60, 80)]);
+    const result = { v: 1, status: "ok", steps: [{ name: "latexmk", exitCode: 0, seconds: 1, upToDate: false }], outputs: [{ variant: "default", path: "out/paper.pdf", sha256: await sha256(pdf), pages: 2 }], omitted: [], ...(tools ? { tools } : {}) };
+    return { code: 0, stdout: tar([["result.json", enc.encode(JSON.stringify(result))], ...files]) };
+  };
+}
+
+function setup() {
+  const home = project({ "work/paper.tex": "\\documentclass{article}\n\\begin{document}\nSee \\ref{sec:x}.\n\\end{document}\n" });
+  const root = join(home, "work");
+  const env = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), AGENTHUB_HOME: join(home, "agenthub") };
+  const state = { build: 1 };
+  const out: string[] = [];
+  const err: string[] = [];
+  const io: Io = { out: t => { out.push(t); }, err: t => { err.push(t); }, exec: async () => ({ code: 1, stdout: "", stderr: "" }), run: runner(state), cli: "docker", cwd: root, env };
+  const cli = async (...args: string[]) => {
+    out.length = 0; err.length = 0;
+    const code = await main([...args, "--json"], io);
+    return { code, json: out.length ? JSON.parse(out.join("")) : null, err: err.join("") };
+  };
+  return { home, root, env, state, cli, id: projectId(root) };
+}
+
+// Conformance runs at load time, so its fixture is a project that has been checked and rendered.
+const fixture = setup();
+await fixture.cli("console", "add");
+await fixture.cli("check");
+await fixture.cli("render", "--pages", "1-2");
+registerConsoleConformance(createPlugin({ env: fixture.env, start: () => {} }), {
+  home: join(fixture.home, "agenthub"),
+  destructive: [{ action: "rebuild", project: fixture.id }, { action: "render", project: fixture.id }],
+  assets: [`${fixture.id}/pdf`, `${fixture.id}/render/paper-1.png`],
+  reviewDocs: [{ panel: "pages", pick: (snap: Record<string, unknown>) => ((snap.byProject as Record<string, { review: { doc: unknown } }>)[fixture.id]!.review.doc) }],
+});
+
+async function provider(env: Record<string, string>, start: (args: string[], cwd: string) => void = () => {}) {
+  return createPlugin({ env, start }).open({ home: env.AGENTHUB_HOME!, log: () => {} });
+}
+
+test("AC2: the Build panel holds the findings atex check --json printed, and the Pages panel every rendered page", async () => {
+  const s = setup();
+  expect((await s.cli("console", "add")).json.projects).toEqual([s.root]);
+  const checked = await s.cli("check");
+  expect(checked.code).toBe(1);
+  await s.cli("render", "--pages", "1-2");
+  const snap = await (await provider(s.env)).snapshot({ after: 0, panel: "build" }) as { projects: { id: string }[]; byProject: Record<string, { findings: { code: string; message: string }[]; checkCurrent: boolean; review: { doc: { pages: unknown[] } } }> };
+  const data = snap.byProject[s.id]!;
+  expect(data.findings.map(f => [f.code, f.message])).toEqual(checked.json.findings.map((f: { code: string; message: string }) => [f.code, f.message]));
+  expect(data.checkCurrent).toBe(true);
+  expect(data.review.doc.pages).toHaveLength(2);
+});
+
+test("AC3: assets are only the declared PDF and the PNGs the render folder lists; nothing else is reachable", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  await s.cli("check");
+  await s.cli("render", "--pages", "1-2");
+  writeFileSync(join(s.home, "secret.png"), png(1, 1));
+  const renderDir = join(s.env.XDG_STATE_HOME, "atex", "projects", s.id, "render");
+  symlinkSync(join(s.home, "secret.png"), join(renderDir, "paper-9.png"));
+  writeFileSync(join(s.root, "notes.txt"), "source");
+  const p = await provider(s.env);
+  expect((await p.asset!({ id: `${s.id}/pdf` }))?.mime).toBe("application/pdf");
+  expect((await p.asset!({ id: `${s.id}/render/paper-1.png` }))?.mime).toBe("image/png");
+  for (const id of [`${s.id}/render/paper-9.png`, `${s.id}/render/../../../secret.png`, `${s.id}/notes.txt`, `${s.id}/render/notes.txt`, "0000000000000000/pdf", "../pdf", `${s.id}/render/paper-sheet.png`]) {
+    expect(await p.asset!({ id })).toBeNull();
+  }
+});
+
+test("AC4: rebuild and render need the confirm flow and its current fingerprint before the CLI starts", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  await s.cli("check");
+  const started: [string[], string][] = [];
+  const p = await provider(s.env, (args, cwd) => started.push([args, cwd]));
+  const ask = await p.action({ action: "rebuild", project: s.id });
+  expect(ask).toMatchObject({ ok: false, needsConfirm: true, preview: expect.arrayContaining([expect.stringContaining("atex check")]) });
+  expect(await p.action({ action: "rebuild", project: s.id, confirmed: true, fingerprint: "0000000000000000" })).toMatchObject({ needsConfirm: true });
+  expect(started).toEqual([]);
+  const fingerprint = (ask as { fingerprint: string }).fingerprint;
+  expect(await p.action({ action: "rebuild", project: s.id, confirmed: true, fingerprint })).toMatchObject({ ok: true });
+  expect(started).toEqual([[["check"], s.root]]);
+  // A new build changes the receipt, so an old confirmation no longer counts.
+  s.state.build = 2;
+  await s.cli("check");
+  expect(await p.action({ action: "rebuild", project: s.id, confirmed: true, fingerprint })).toMatchObject({ needsConfirm: true });
+  const render = await p.action({ action: "render", project: s.id }) as { fingerprint: string };
+  await p.action({ action: "render", project: s.id, confirmed: true, fingerprint: render.fingerprint });
+  expect(started.at(-1)).toEqual([["render", "--pages", "1-2"], s.root]);
+});
+
+test("AC5/AC6: a note on a page region carries page, rect, the text under it and the PDF hash; after a rebuild it is stale, never dropped", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  await s.cli("check");
+  await s.cli("render", "--pages", "1-2");
+  const p = await provider(s.env);
+  const anchor = { path: `${s.id}/pages`, selectors: [{ kind: "page", page: 1, rect: [0.05, 0.05, 0.5, 0.2] }] };
+  expect(await p.action({ action: "comment", project: s.id, anchor, body: "Move this table up" }, { identity: "local", node: "n", via: "console", actor: { kind: "person", id: "local" } })).toMatchObject({ ok: true });
+  expect(await p.action({ action: "comment", project: s.id, anchor: { selectors: [{ kind: "page", page: 9 }] }, body: "x" })).toMatchObject({ ok: false });
+  const listed = await s.cli("notes", "list");
+  const pdf = (await s.cli("check")).code !== undefined ? JSON.parse(readFileSync(join(s.env.XDG_STATE_HOME, "atex", "projects", s.id, "last", "receipt.json"), "utf8")).outputs[0].sha256 : "";
+  expect(listed.json.notes).toEqual([expect.objectContaining({ page: 1, rect: [0.05, 0.05, 0.5, 0.2], text: "Move this table up", under: "Results table", pdfSha256: pdf, state: "open", stale: false })]);
+  const id = listed.json.notes[0].id;
+
+  s.state.build = 2;
+  await s.cli("check");
+  const after = await s.cli("notes", "list");
+  expect(after.json.notes).toEqual([expect.objectContaining({ id, stale: true })]);
+  const snap = await p.snapshot({ after: 0, panel: "pages" }) as { byProject: Record<string, { review: { doc: { contentHash: string }; threads: { anchor: { contentHash: string } }[] } }> };
+  const review = snap.byProject[s.id]!.review;
+  expect(review.threads[0]!.anchor.contentHash).not.toBe(review.doc.contentHash);
+  expect((await s.cli("notes", "resolve", id)).json.note).toMatchObject({ id, state: "resolved" });
+  expect((await s.cli("notes", "show", "ffffffff")).code).toBe(2);
+});
+
+test("textUnder keeps the words whose centre is inside the rectangle of that page", () => {
+  expect(textUnder(BBOX, 1, [0, 0, 1, 0.2])).toBe("Results table");
+  expect(textUnder(BBOX, 1, null)).toBe("Results table Footer");
+  expect(textUnder(BBOX, 3, null)).toBeNull();
+});
+
+test("setup console previews, writes the registration the console reads, refuses a foreign file and undoes only its own", async () => {
+  const s = setup();
+  const file = join(s.env.AGENTHUB_HOME, "console", "plugins", "atex.json");
+  expect((await s.cli("setup", "console")).json).toMatchObject({ mode: "preview", change: "add", applied: false });
+  expect(existsSync(file)).toBe(false);
+  const applied = await s.cli("setup", "console", "--apply");
+  expect(applied.json).toMatchObject({ change: "add", applied: true });
+  const written = JSON.parse(readFileSync(file, "utf8"));
+  const module = String(written.module);
+  expect(module).toMatch(/src\/console\/plugin\.ts$/);
+  expect([written.api, written.tool]).toEqual([1, "atex"]);
+  expect(written.sha256).toBe(new Bun.CryptoHasher("sha256").update(readFileSync(module)).digest("hex"));
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect((await s.cli("setup", "console", "--apply")).json.change).toBe("unchanged");
+  expect((await s.cli("setup", "console", "--undo")).json.change).toBe("removed");
+  expect(existsSync(file)).toBe(false);
+  mkdirSync(join(s.env.AGENTHUB_HOME, "console", "plugins"), { recursive: true });
+  writeFileSync(file, JSON.stringify({ api: 1, tool: "other", module: "/x.ts", sha256: "0".repeat(64) }));
+  expect((await s.cli("setup", "console", "--apply")).code).toBe(2);
+  expect(JSON.parse(readFileSync(file, "utf8")).tool).toBe("other");
+  utimesSync(file, new Date(), new Date());
+});
+
+test("console add refuses a folder atex cannot build; remove and list keep the user config list", async () => {
+  const s = setup();
+  expect((await s.cli("console", "add", join(s.home, "config-missing"))).code).toBe(2);
+  await s.cli("console", "add");
+  expect((await s.cli("console", "list")).json.projects).toEqual([s.root]);
+  expect((await s.cli("console", "remove")).json.projects).toEqual([]);
+  expect(JSON.parse(readFileSync(join(s.env.XDG_CONFIG_HOME, "atex", "console.json"), "utf8"))).toEqual({ v: 1, projects: [] });
+});

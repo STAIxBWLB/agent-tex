@@ -135,6 +135,13 @@ export const TOOLS: readonly McpTool[] = [
     argv: a => ["clean", ...opt("--confirm", a.confirm)],
   },
   {
+    name: "atex_notes",
+    description: "The page notes a person made on rendered pages in agent-console: list them, show one, or resolve one. Each note has the page, the rectangle, the text under it and stale when it was written against an earlier build.",
+    inputSchema: input({ action: { type: "string", enum: ["list", "show", "resolve"], description: "list, show or resolve" }, id: { type: "string", pattern: "^[0-9a-f]{8}$", description: "Note id, for show and resolve" } }, ["action"]),
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    argv: a => (a.action === "list") === (a.id === undefined) ? ["notes", String(a.action), ...pos(a.id)] : "id goes with show and resolve only",
+  },
+  {
     name: "atex_env_check",
     description: "Check the container runtime and whether the pinned image is present. Exit 3 names what is missing; never install TeX on the host.",
     inputSchema: NO_INPUT,
