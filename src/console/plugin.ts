@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { parseLog } from "../log/parse.ts";
 import { version } from "../../package.json";
 import {
-  addNote, currentPdf, listProjects, loadNotes, pngSize, projectView, readFileBounded, renderedPages, resolveNote, type ProjectView,
+  addNote, currentPdf, listProjects, loadNotes, NotesError, pngSize, projectView, readFileBounded, readRendered, renderedPages, resolveNote, type ProjectView,
 } from "./state.ts";
 
 type Env = Record<string, string | undefined>;
@@ -83,19 +83,24 @@ function summary(view: ProjectView) {
   };
 }
 
-function details(view: ProjectView, notes = loadNotes(view)) {
+function details(view: ProjectView) {
+  let notes: ReturnType<typeof loadNotes>;
+  let notesError: string | undefined;
+  try { notes = loadNotes(view); } catch (error) { notes = []; notesError = error instanceof NotesError ? `${error.message}; ${error.next}` : String(error); }
   const pdfAsset = view.receipt && view.cfg?.outputs[0] ? `${view.id}/pdf` : null;
   const log = readFileBounded(join(view.last, "log"), 64 << 20);
   const diagnostics = log ? parseLog(new TextDecoder().decode(log)).diagnostics.filter(d => d.kind !== "info").slice(0, 500)
     .map(d => ({ kind: d.kind, code: d.code, where: where(d), message: d.message })) : [];
   const findings = (view.check?.findings ?? []).slice(0, 500).map(f => ({ severity: f.severity, code: f.code, where: where(f), message: f.message }));
-  const pages = renderedPages(view);
+  // The pages and their hash come from render.json, so a PNG is always shown with the PDF it was rendered from.
+  const rendered = renderedPages(view);
+  const pages = rendered.pages;
   const docPages = pages.flatMap(p => {
-    const bytes = readFileBounded(join(view.renderDir, p.file));
+    const bytes = readRendered(view, p.file);
     const size = bytes && pngSize(bytes);
     return size ? [{ asset: `${view.id}/render/${p.file}`, width: size.width, height: size.height, label: `p. ${p.page}` }] : [];
   });
-  const pdf = currentPdf(view);
+  const pdf = rendered.pdfSha256;
   const path = `${view.id}/pages`;
   // A PDF page that is not rendered now lies past the document, so the console lists the note as unplaced.
   const placed = (page: number) => { const at = pages.findIndex(p => p.page === page); return at >= 0 ? at + 1 : pages.length + 1; };
@@ -108,7 +113,7 @@ function details(view: ProjectView, notes = loadNotes(view)) {
   return {
     pdf: pdfAsset, findings, diagnostics, checkCurrent: view.check ? checkCurrent(view) : undefined,
     review: docPages.length ? { doc: { kind: "pages", path, pages: docPages, ...(pdf ? { contentHash: pdf } : {}) }, threads } : undefined,
-    morePages: total !== null && total > docPages.length ? `Showing ${docPages.length} of ${total} pages: Render pages renders up to 20.` : undefined,
+    morePages: notesError ?? (pdf && pdf !== currentPdf(view) ? "These pages show an earlier build; run Render pages." : total !== null && total > docPages.length ? `Showing ${docPages.length} of ${total} pages: Render pages renders up to 20.` : undefined),
   };
 }
 
@@ -145,19 +150,30 @@ export function createPlugin(options: { env?: Env; start?: Starter } = {}): Cons
             return { ok: true, message: `atex ${args[0]} started in ${view.root}` };
           }
           if (input.action === "comment") {
-            const anchor = input.anchor as { selectors?: { kind?: string; page?: unknown; rect?: unknown }[] } | undefined;
-            const selector = anchor?.selectors?.find(s => s.kind === "page");
-            const pages = renderedPages(view);
-            const page = typeof selector?.page === "number" && Number.isInteger(selector.page) ? pages[selector.page - 1]?.page : undefined;
+            const anchor = (input.anchor && typeof input.anchor === "object" ? input.anchor : {}) as { contentHash?: unknown; selectors?: unknown };
+            const selector = (Array.isArray(anchor.selectors) ? anchor.selectors : []).find((s): s is { kind: string; page?: unknown; rect?: unknown } => !!s && typeof s === "object" && (s as { kind?: unknown }).kind === "page");
+            const rendered = renderedPages(view);
+            // The anchor was drawn on the page images of one PDF: refuse it when the folder shows another one now.
+            if (anchor.contentHash !== undefined && anchor.contentHash !== rendered.pdfSha256) return { ok: false, error: "the page images changed since this page was shown; reload the Pages panel and mark the region again" };
+            const page = typeof selector?.page === "number" && Number.isInteger(selector.page) ? rendered.pages[selector.page - 1]?.page : undefined;
             const rect = selector?.rect;
             const validRect = Array.isArray(rect) && rect.length === 4 && rect.every(v => typeof v === "number" && v >= 0 && v <= 1) && rect[0] < rect[2] && rect[1] < rect[3];
             if (page === undefined || (rect !== undefined && !validRect)) return { ok: false, error: "a note needs a rendered page and an optional rectangle within it" };
-            const note = addNote(view, { page, rect: validRect ? rect as [number, number, number, number] : null, text: String(input.body ?? ""), author: meta?.identity ?? "local" });
-            return typeof note === "string" ? { ok: false, error: note } : { ok: true, message: `note ${note.id} saved`, id: note.id };
+            try {
+              const note = addNote(view, { page, rect: validRect ? rect as [number, number, number, number] : null, text: String(input.body ?? ""), author: meta?.identity ?? "local", pdfSha256: rendered.pdfSha256 });
+              return typeof note === "string" ? { ok: false, error: note } : { ok: true, message: `note ${note.id} saved`, id: note.id };
+            } catch (error) {
+              if (error instanceof NotesError) return { ok: false, error: `${error.message}; ${error.next}` };
+              return { ok: false, error: `could not save the note (${(error as NodeJS.ErrnoException).code ?? String(error)}); check that the atex state directory is writable` };
+            }
           }
           if (input.action === "resolve") {
-            const note = typeof input.id === "string" ? resolveNote(view, input.id) : null;
-            return note ? { ok: true, message: `note ${note.id} resolved` } : { ok: false, error: "unknown note" };
+            try {
+              const note = typeof input.id === "string" ? resolveNote(view, input.id) : null;
+              return note ? { ok: true, message: `note ${note.id} resolved` } : { ok: false, error: "unknown note; atex notes list shows the ids" };
+            } catch (error) {
+              return { ok: false, error: error instanceof NotesError ? `${error.message}; ${error.next}` : `could not resolve the note (${(error as NodeJS.ErrnoException).code ?? String(error)})` };
+            }
           }
           return { ok: false, error: `unknown action ${String(input.action)}` };
         },
@@ -170,10 +186,9 @@ export function createPlugin(options: { env?: Env; start?: Starter } = {}): Cons
             const bytes = path ? readFileBounded(path) : null;
             return bytes ? { bytes, mime: "application/pdf", name: path!.split("/").pop()! } : null;
           }
-          // Only a name the render folder lists, so no other file is reachable.
-          const file = renderedPages(view).find(p => p.file === m[3])?.file;
-          const bytes = file ? readFileBounded(join(view.renderDir, file)) : null;
-          return bytes && pngSize(bytes) ? { bytes, mime: "image/png", name: file! } : null;
+          // Only a name render.json lists, resolved inside the canonical render folder of the state directory.
+          const bytes = readRendered(view, m[3]!);
+          return bytes && pngSize(bytes) ? { bytes, mime: "image/png", name: m[3]! } : null;
         },
       };
     },

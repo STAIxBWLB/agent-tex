@@ -224,7 +224,7 @@ Warnings (exit 0) name what arXiv may reject: `texlive-year` (arXiv offers TeX L
 
 - Projects: last build status, page count and receipt. Build: the findings of the last `atex check` (marked when an earlier build's) and the build log diagnostics. PDF: the output PDF. Pages: the PNGs `atex render` last wrote, as a page review.
 - Rebuild and check, and Render pages, go through the console's confirm flow and start `atex check` or `atex render` in the project as a separate process, which takes the project lock like any build.
-- On the Pages panel a person marks a region of a page and writes a note. atex stores it in the state directory with the page, the rectangle, the text under it (from the last check's word boxes) and the PDF's SHA-256. `atex notes list --json` (MCP `atex_notes`) returns them; a note written against an earlier build is `stale: true` and shown unplaced in the console, never dropped. `atex notes resolve ID` closes one.
+- On the Pages panel a person marks a region of a page and writes a note. atex stores it in the state directory with the page, the rectangle, the text under it (from the last check's word boxes) and the PDF's SHA-256. `atex notes list --json` (MCP `atex_notes`) returns them; a note written against an earlier build is `stale: true` and shown unplaced in the console, never dropped. `atex notes resolve ID` closes one. A note is tied to the PDF its page images were rendered from (`atex render` records it in the render folder), and its text comes from that PDF's word boxes only. A project keeps at most 500 notes: the oldest resolved one makes room, and with none resolved a new note is refused.
 
 ## ares studies
 

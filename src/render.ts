@@ -163,10 +163,22 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
       }
       const dir = out ? resolve(cwd, out) : join(ctx.cfg.stateDir, "projects", projectId(ctx.cfg.root), "render");
       let report: RenderReport;
-      try { report = writeRender(ctx.files, dir, !out); }
+      // The default folder carries render.json (issue #13): which PDF these PNGs show, for the console's notes. It is
+      // removed before the PNGs change and written after, so it never names a PDF the folder does not show.
+      const identity = join(dir, "render.json");
+      try { if (!out) rmSync(identity, { force: true }); report = writeRender(ctx.files, dir, !out); }
       catch (error) {
         if (error instanceof RestoreError) return fail(tio, 3, `could not write the page images, and ${error.message}`, `move the files in ${error.kept} back into ${error.dir}`);
         return fail(tio, 3, `could not write the page images (${(error as NodeJS.ErrnoException).code ?? String(error)})`, "check that the output directory is writable, or choose another --out");
+      }
+      if (!out) {
+        try {
+          const temp = `${identity}.${randomUUID()}.tmp`;
+          writeFileSync(temp, `${JSON.stringify({ v: 1, pdfSha256: ctx.result.outputs[0]?.sha256 ?? null, pages: report.pages.map(p => ({ page: p.page, file: basename(p.path) })) })}\n`, { flag: "wx" });
+          renameSync(temp, identity);
+        } catch (error) {
+          return fail(tio, 3, `wrote the page images but not ${identity} (${(error as NodeJS.ErrnoException).code ?? String(error)})`, `check that ${dir} is writable, then run atex render again`);
+        }
       }
       if (map.length && !notesOnly) {
         report.pages = report.pages.map(page => ({ ...page, frame: frameForPage(map, page.page) }));

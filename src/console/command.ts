@@ -4,8 +4,9 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, w
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { lock } from "../build.ts";
 import { renderError, renderFields, type OutputStream } from "../output.ts";
-import { listProjects, loadNotes, projectView, readFileBounded, resolveNote, saveProjects, stale } from "./state.ts";
+import { listProjects, loadNotes, NotesError, projectView, readFileBounded, resolveNote, saveProjects, stale } from "./state.ts";
 
 type Env = Record<string, string | undefined>;
 interface CmdIo { out: (text: string) => void; err: (text: string) => void; cwd?: string; env?: Env; stdout?: OutputStream; stderr?: OutputStream }
@@ -41,36 +42,54 @@ function unsafeFolder(dir: string): string | null {
   return null;
 }
 
+/** What is at the registration path now: nothing, an atex registration (bytes and fields), or why it is something else. */
+function inspectRegistration(path: string): { kind: "absent" } | { kind: "atex"; bytes: string; module: unknown } | { kind: "other"; why: string } {
+  let st;
+  try { st = lstatSync(path); } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : { kind: "other", why: "cannot be inspected" }; }
+  if (!st.isFile()) return { kind: "other", why: "is not a plain file" };
+  const bytes = readFileBounded(path, 64 << 10);
+  if (!bytes) return { kind: "other", why: "cannot be read or is over 64 KiB" };
+  const text = new TextDecoder().decode(bytes);
+  try {
+    const value = JSON.parse(text) as { tool?: unknown; module?: unknown };
+    return value?.tool === "atex" ? { kind: "atex", bytes: text, module: value.module } : { kind: "other", why: "registers another tool" };
+  } catch { return { kind: "other", why: "is not a JSON registration" }; }
+}
+
 export function setupConsole(mode: "preview" | "apply" | "undo", json: boolean, io: CmdIo): number {
   const r = reporter(io, json, "atex setup console");
   const { path, module, body } = registration(io.env ?? process.env);
-  const current = readFileBounded(path, 64 << 10);
-  let registered: { tool?: unknown; module?: unknown } | null = null;
-  try { registered = current ? JSON.parse(new TextDecoder().decode(current)) : null; } catch { registered = null; }
-  const ours = registered?.tool === "atex";
+  const found = inspectRegistration(path);
+  const current = found.kind === "atex" ? found.bytes : null;
+  const registered = found.kind === "atex" ? { module: found.module } : null;
   const report = (change: string) => r.print({ v: 1, target: "console", mode, path, module, change, applied: mode !== "preview" && change !== "unchanged" && change !== "absent" },
     [["file", path], ["module", module], ["change", mode === "preview" && change !== "unchanged" ? `would ${change}` : change]]);
-  if (current && !ours) return r.fail(2, `${path} is not an atex registration`, "move that file away, then run atex setup console --apply");
-  if (mode === "undo") {
-    if (!current) return report("absent");
-    if (registered?.module !== module) return r.fail(2, `${path} registers another atex install (${String(registered?.module)})`, "run atex setup console --undo with that install");
-    rmSync(path);
-    return report("removed");
-  }
-  const change = !current ? "add" : new TextDecoder().decode(current) === body ? "unchanged" : "replace";
+  if (found.kind === "other") return r.fail(2, `${path} ${found.why}, so atex leaves it alone`, "move that file away, then run atex setup console --apply");
+  if (mode === "undo" && !current) return report("absent");
+  if (mode === "undo" && registered?.module !== module) return r.fail(2, `${path} registers another atex install (${String(registered?.module)})`, "run atex setup console --undo with that install");
+  const change = mode === "undo" ? "removed" : !current ? "add" : current === body ? "unchanged" : "replace";
   if (mode === "preview" || change === "unchanged") return report(change);
   for (const dir of [dirname(dirname(path)), dirname(path)]) {
     const problem = unsafeFolder(dir);
     if (problem) return r.fail(2, problem, "fix the folder's owner and permissions (chmod 700), then run it again");
   }
+  let release: (() => void) | null = null;
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    const temp = `${path}.${randomUUID()}.tmp`;
-    writeFileSync(temp, body, { flag: "wx", mode: 0o600 });
-    renameSync(temp, path);
+    release = lock(dirname(path));
+    if (!release) return r.fail(75, `another program is changing ${dirname(path)}`, "run it again in a moment");
+    // Under the lock, the file must still be the one inspected above.
+    const now = inspectRegistration(path);
+    if ((now.kind === "atex" ? now.bytes : now.kind) !== (current ?? found.kind)) return r.fail(75, `${path} changed while atex was setting it up`, "run atex setup console again");
+    if (change === "removed") rmSync(path);
+    else {
+      const temp = `${path}.${randomUUID()}.tmp`;
+      writeFileSync(temp, body, { flag: "wx", mode: 0o600 });
+      renameSync(temp, path);
+    }
   } catch (error) {
-    return r.fail(3, `could not write ${path} (${(error as NodeJS.ErrnoException).code})`, `check that ${dirname(path)} is writable`);
-  }
+    return r.fail(3, `could not ${change === "removed" ? "remove" : "write"} ${path} (${(error as NodeJS.ErrnoException).code})`, `check that ${dirname(path)} is writable`);
+  } finally { release?.(); }
   return report(change);
 }
 
@@ -98,6 +117,14 @@ export function notesCommand(args: string[], json: boolean, io: CmdIo, usage: (m
   if (rest.length || !["list", "show", "resolve"].includes(sub ?? "") || (sub === "list") !== (id === undefined)) return usage("use atex notes list, atex notes show ID or atex notes resolve ID");
   const view = projectView(resolve(io.cwd ?? process.cwd()), io.env ?? process.env);
   if (view.error) return r.fail(2, view.error, "run it in the project folder");
+  try { return notesIn(view, sub!, id, r); }
+  catch (error) {
+    if (error instanceof NotesError) return r.fail(3, error.message, error.next);
+    return r.fail(3, `could not read or write the notes (${(error as NodeJS.ErrnoException).code ?? String(error)})`, "check that the atex state directory is writable");
+  }
+}
+
+function notesIn(view: ReturnType<typeof projectView>, sub: string, id: string | undefined, r: ReturnType<typeof reporter>): number {
   const shown = (n: ReturnType<typeof loadNotes>[number]) => ({ ...n, stale: stale(view, n) });
   if (sub === "list") {
     const notes = loadNotes(view).map(shown);

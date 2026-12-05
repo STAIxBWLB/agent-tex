@@ -1,10 +1,10 @@
 // Console state (issue #13): the listed projects, what the last build left in the state directory, and page notes.
 // Everything here reads the state directory and the declared output PDFs only; nothing reads the working folder.
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
-import { projectId, type Receipt } from "../build.ts";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { lock, projectId, type Receipt } from "../build.ts";
 import type { CheckReport } from "../check/run.ts";
 import { ConfigError, loadConfig, readBounded, type Config } from "../config.ts";
 import type { Result } from "../protocol.ts";
@@ -88,14 +88,34 @@ export function pngSize(bytes: Uint8Array): { width: number; height: number } | 
   return width && height ? { width, height } : null;
 }
 
-/** The page PNGs atex render last wrote to the default render folder, in page order (sheets left out). */
-export function renderedPages(view: ProjectView): { page: number; file: string }[] {
-  let names: string[];
-  try { names = readdirSync(view.renderDir); } catch { return []; }
-  return names.flatMap(file => {
-    const m = /-(\d{1,5})\.png$/.exec(file);
-    return m && /^[A-Za-z0-9._-]+$/.test(file) ? [{ page: Number(m[1]), file }] : [];
-  }).sort((a, b) => a.page - b.page).slice(0, 100);
+/**
+ * The render folder when it is where the state directory puts it: its canonical path must be the state directory's own
+ * projects/<id>/render, so a linked folder or ancestor cannot lead outside the state.
+ */
+export function renderFolder(view: ProjectView): string | null {
+  if (!view.cfg) return null;
+  try {
+    const expected = join(realpathSync(view.cfg.stateDir), "projects", view.id, "render");
+    return realpathSync(view.renderDir) === expected ? expected : null;
+  } catch { return null; }
+}
+
+/** What atex render last wrote to the default folder: the PDF those PNGs show and its pages (render.json). */
+export function renderedPages(view: ProjectView): { pdfSha256: string | null; pages: { page: number; file: string }[] } {
+  const dir = renderFolder(view);
+  const data = dir ? readJson<{ pdfSha256?: unknown; pages?: unknown }>(join(dir, "render.json"), 1 << 20) : null;
+  if (!data || !Array.isArray(data.pages)) return { pdfSha256: null, pages: [] };
+  const pages = (data.pages as { page?: unknown; file?: unknown }[]).flatMap(p =>
+    Number.isInteger(p.page) && typeof p.file === "string" && /^[A-Za-z0-9._-]{1,200}-\d{1,5}\.png$/.test(p.file) ? [{ page: p.page as number, file: p.file }] : []);
+  return { pdfSha256: typeof data.pdfSha256 === "string" && /^[0-9a-f]{64}$/.test(data.pdfSha256) ? data.pdfSha256 : null, pages: pages.sort((a, b) => a.page - b.page).slice(0, 100) };
+}
+
+/** A file of the render folder by a name render.json lists, read only when it resolves inside that folder. */
+export function readRendered(view: ProjectView, file: string): Uint8Array | null {
+  const dir = renderFolder(view);
+  if (!dir || !renderedPages(view).pages.some(p => p.file === file)) return null;
+  try { if (!realpathSync(join(dir, file)).startsWith(dir + sep)) return null; } catch { return null; }
+  return readFileBounded(join(dir, file));
 }
 
 /** The words of one page of `pdftotext -bbox` output whose centre lies in a rectangle normalized to the page. */
@@ -118,41 +138,69 @@ export function textUnder(html: string, page: number, rect: [number, number, num
 
 const notesFile = (view: ProjectView) => join(dirname(view.last), "notes.json");
 
-export function loadNotes(view: ProjectView): Note[] {
-  if (!view.last) return [];
-  const data = readJson<{ notes?: unknown }>(notesFile(view));
-  return Array.isArray(data?.notes) ? (data.notes as Note[]).slice(0, NOTES_MAX) : [];
+export class NotesError extends Error {
+  constructor(message: string, readonly next: string) { super(message); }
 }
 
-export function saveNotes(view: ProjectView, notes: Note[]): void {
-  writeJson(notesFile(view), { v: 1, notes });
+/** The notes; an existing store that cannot be read is an error, never an empty list. */
+export function loadNotes(view: ProjectView): Note[] {
+  if (!view.last || !existsSync(notesFile(view))) return [];
+  const data = readJson<{ notes?: unknown }>(notesFile(view));
+  if (!data || !Array.isArray(data.notes)) throw new NotesError(`${notesFile(view)} cannot be read`, "restore it from a backup or move it away; atex never overwrites it");
+  return (data.notes as Note[]).slice(0, NOTES_MAX);
+}
+
+/** Read, change and write the notes under a lock on their folder, so concurrent writers never lose an update. */
+function updateNotes<T>(view: ProjectView, change: (notes: Note[]) => T): T {
+  const dir = dirname(notesFile(view));
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let release: (() => void) | null = null;
+  for (let i = 0; i < 50 && !release; i++) {
+    release = lock(dir);
+    if (!release) Bun.sleepSync(20);
+  }
+  if (!release) throw new NotesError("another atex process is changing the notes", "try again in a moment");
+  try {
+    const notes = loadNotes(view);
+    const result = change(notes);
+    writeJson(notesFile(view), { v: 1, notes });
+    return result;
+  } finally { release(); }
 }
 
 /** The current PDF's hash: a note with another one was written against an earlier build. */
 export const currentPdf = (view: ProjectView) => view.receipt?.outputs?.[0]?.sha256 ?? null;
 
-export function addNote(view: ProjectView, fields: { page: number; rect: Note["rect"]; text: string; author: string }): Note | string {
-  const notes = loadNotes(view);
-  if (notes.length >= NOTES_MAX) return `the project has ${NOTES_MAX} notes; resolve and remove older ones first`;
+/**
+ * A note on a page of the rendered PDF `pdfSha256`. The text under it comes from the word boxes of the same PDF only
+ * (check.json names the PDF bbox.html belongs to). At the cap, the oldest resolved note makes room; with none, it refuses.
+ */
+export function addNote(view: ProjectView, fields: { page: number; rect: Note["rect"]; text: string; author: string; pdfSha256: string | null }): Note | string {
   const text = fields.text.trim();
   if (!text || text.length > NOTE_TEXT_MAX) return `a note needs 1 to ${NOTE_TEXT_MAX} characters`;
-  const bbox = readFileBounded(join(view.last, "bbox.html"), 64 << 20);
+  const bbox = fields.pdfSha256 && view.check?.pdfSha256 === fields.pdfSha256 ? readFileBounded(join(view.last, "bbox.html"), 64 << 20) : null;
   const note: Note = {
     id: randomUUID().slice(0, 8), project: view.root, variant: view.cfg?.variants[0]?.name ?? null, page: fields.page, rect: fields.rect, text,
     under: bbox ? textUnder(new TextDecoder().decode(bbox), fields.page, fields.rect) : null,
-    pdfSha256: currentPdf(view), createdAt: new Date().toISOString(), author: fields.author, state: "open",
+    pdfSha256: fields.pdfSha256, createdAt: new Date().toISOString(), author: fields.author, state: "open",
   };
-  saveNotes(view, [...notes, note]);
-  return note;
+  return updateNotes(view, notes => {
+    if (notes.length >= NOTES_MAX) {
+      const oldest = notes.findIndex(n => n.state === "resolved");
+      if (oldest < 0) return `the project has ${NOTES_MAX} open notes; resolve some with atex notes resolve ID`;
+      notes.splice(oldest, 1);
+    }
+    notes.push(note);
+    return note;
+  });
 }
 
 export function resolveNote(view: ProjectView, id: string): Note | null {
-  const notes = loadNotes(view);
-  const note = notes.find(n => n.id === id);
-  if (!note) return null;
-  note.state = "resolved";
-  saveNotes(view, notes);
-  return note;
+  return updateNotes(view, notes => {
+    const note = notes.find(n => n.id === id);
+    if (note) note.state = "resolved";
+    return note ?? null;
+  });
 }
 
 export const stale = (view: ProjectView, note: Note) => note.pdfSha256 !== null && note.pdfSha256 !== currentPdf(view);

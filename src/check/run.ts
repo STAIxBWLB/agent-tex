@@ -1,7 +1,7 @@
 import { frameForPage, parseFrameMap, type FrameRange } from "../beamer/framemap.ts";
 import { slideFindings } from "./slides.ts";
 // atex check (issue #5): a build with the check step, then host-side findings from the log, the raw PDF tool outputs and the sources.
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys, stripComments } from "../bib.ts";
 import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
@@ -283,13 +283,14 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
         texFiles: () => projectTexFiles(ctx.cfg), readBytes: projectBytes(ctx.cfg.root) });
       // Kept for the console (issue #13): the report, and the word boxes of the first output for the text under a note.
       const bbox = ctx.files.get(`check/${jobnames({ v: 1, main: ctx.cfg.main, engine: "pdflatex", variants: ctx.cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false })[0]}.bbox.html`);
+      // The boxes go first and check.json last, each by rename: check.json's pdfSha256 names the PDF both belong to.
+      const publish = (name: string, data: string | Uint8Array) => { const temp = join(ctx.last, `.${name}.${process.pid}.tmp`); writeFileSync(temp, data); renameSync(temp, join(ctx.last, name)); };
       try {
-        // pdfSha256 ties the report to the PDF it checked; null when the build failed.
-        writeFileSync(join(ctx.last, "check.json"), `${JSON.stringify({ ...report, pdfSha256: ctx.ok ? ctx.result.outputs[0]?.sha256 ?? null : null })}\n`);
-        if (bbox) writeFileSync(join(ctx.last, "bbox.html"), bbox);
-        else rmSync(join(ctx.last, "bbox.html"), { force: true });
+        rmSync(join(ctx.last, "check.json"), { force: true });
+        if (bbox) publish("bbox.html", bbox); else rmSync(join(ctx.last, "bbox.html"), { force: true });
+        publish("check.json", `${JSON.stringify({ ...report, pdfSha256: ctx.ok ? ctx.result.outputs[0]?.sha256 ?? null : null })}\n`);
       } catch (error) {
-        return fail({ ...io, tool: "atex check", json }, 3, `could not write the check state (${(error as NodeJS.ErrnoException).code})`, `check that ${ctx.cfg.stateDir} is writable, or set XDG_STATE_HOME`);
+        return fail({ ...io, tool: "atex check", json }, 3, `checked, but could not keep check.json and bbox.html in ${ctx.last} for the console (${(error as NodeJS.ErrnoException).code})`, `check that ${ctx.cfg.stateDir} is writable, or set XDG_STATE_HOME`);
       }
       io.out(json ? `${JSON.stringify(report)}\n` : renderCheck(report, join(ctx.last, "log"), io.stdout ?? {}));
       return report.status === "ok" ? 0 : 1;
