@@ -104,16 +104,18 @@ export function renderFolder(view: ProjectView): string | null {
 export function renderedPages(view: ProjectView): { pdfSha256: string | null; pages: { page: number; file: string }[] } {
   const dir = renderFolder(view);
   const data = dir ? readJson<{ pdfSha256?: unknown; pages?: unknown }>(join(dir, "render.json"), 1 << 20) : null;
-  if (!data || !Array.isArray(data.pages)) return { pdfSha256: null, pages: [] };
+  // Pages without the PDF they show are never offered: a note must name the images it was drawn on.
+  if (!data || !Array.isArray(data.pages) || typeof data.pdfSha256 !== "string" || !/^[0-9a-f]{64}$/.test(data.pdfSha256)) return { pdfSha256: null, pages: [] };
   const pages = (data.pages as { page?: unknown; file?: unknown }[]).flatMap(p =>
     Number.isInteger(p.page) && typeof p.file === "string" && /^[A-Za-z0-9._-]{1,200}-\d{1,5}\.png$/.test(p.file) ? [{ page: p.page as number, file: p.file }] : []);
   return { pdfSha256: typeof data.pdfSha256 === "string" && /^[0-9a-f]{64}$/.test(data.pdfSha256) ? data.pdfSha256 : null, pages: pages.sort((a, b) => a.page - b.page).slice(0, 100) };
 }
 
-/** A file of the render folder by a name render.json lists, read only when it resolves inside that folder. */
-export function readRendered(view: ProjectView, file: string): Uint8Array | null {
+/** A file of the render folder by a name render.json lists for the PDF `pdfSha256`, read only inside that folder. */
+export function readRendered(view: ProjectView, file: string, pdfSha256: string): Uint8Array | null {
   const dir = renderFolder(view);
-  if (!dir || !renderedPages(view).pages.some(p => p.file === file)) return null;
+  const rendered = renderedPages(view);
+  if (!dir || rendered.pdfSha256 !== pdfSha256 || !rendered.pages.some(p => p.file === file)) return null;
   try { if (!realpathSync(join(dir, file)).startsWith(dir + sep)) return null; } catch { return null; }
   return readFileBounded(join(dir, file));
 }

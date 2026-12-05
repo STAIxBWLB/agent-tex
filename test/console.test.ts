@@ -59,6 +59,9 @@ function setup() {
   return { home, root, env, state, cli, id: projectId(root) };
 }
 
+/** The PDF hash the default render folder of a test project shows (render.json). */
+const shown = (s: ReturnType<typeof setup>) => JSON.parse(readFileSync(join(s.env.XDG_STATE_HOME, "atex", "projects", s.id, "render", "render.json"), "utf8")).pdfSha256 as string;
+
 // Conformance runs at load time, so its fixture is a project that has been checked and rendered.
 const fixture = setup();
 await fixture.cli("console", "add");
@@ -67,7 +70,7 @@ await fixture.cli("render", "--pages", "1-2");
 registerConsoleConformance(createPlugin({ env: fixture.env, start: () => {} }), {
   home: join(fixture.home, "agenthub"),
   destructive: [{ action: "rebuild", project: fixture.id }, { action: "render", project: fixture.id }],
-  assets: [`${fixture.id}/pdf`, `${fixture.id}/render/paper-1.png`],
+  assets: [`${fixture.id}/pdf`, `${fixture.id}/render/${shown(fixture)}/paper-1.png`],
   reviewDocs: [{ panel: "pages", pick: (snap: Record<string, unknown>) => ((snap.byProject as Record<string, { review: { doc: unknown } }>)[fixture.id]!.review.doc) }],
 });
 
@@ -99,13 +102,15 @@ test("AC3: assets are only the declared PDF and the PNGs the render folder lists
   writeFileSync(join(s.root, "notes.txt"), "source");
   const p = await provider(s.env);
   expect((await p.asset!({ id: `${s.id}/pdf` }))?.mime).toBe("application/pdf");
-  expect((await p.asset!({ id: `${s.id}/render/paper-1.png` }))?.mime).toBe("image/png");
+  const hash = shown(s);
+  expect((await p.asset!({ id: `${s.id}/render/${hash}/paper-1.png` }))?.mime).toBe("image/png");
+  expect(await p.asset!({ id: `${s.id}/render/${"0".repeat(64)}/paper-1.png` })).toBeNull();
   // A render folder that is a link (here to a copy outside the state directory) serves nothing.
   const outside = join(s.home, "outside-render");
   cpSync(renderDir, outside, { recursive: true });
   renameSync(renderDir, `${renderDir}.real`);
   symlinkSync(outside, renderDir);
-  expect(await p.asset!({ id: `${s.id}/render/paper-1.png` })).toBeNull();
+  expect(await p.asset!({ id: `${s.id}/render/${hash}/paper-1.png` })).toBeNull();
   renameSync(renderDir, `${renderDir}.link`);
   renameSync(`${renderDir}.real`, renderDir);
   for (const id of [`${s.id}/render/paper-9.png`, `${s.id}/render/../../../secret.png`, `${s.id}/notes.txt`, `${s.id}/render/notes.txt`, "0000000000000000/pdf", "../pdf", `${s.id}/render/paper-sheet.png`]) {
@@ -141,9 +146,10 @@ test("AC5/AC6: a note on a page region carries page, rect, the text under it and
   await s.cli("check");
   await s.cli("render", "--pages", "1-2");
   const p = await provider(s.env);
-  const anchor = { path: `${s.id}/pages`, selectors: [{ kind: "page", page: 1, rect: [0.05, 0.05, 0.5, 0.2] }] };
+  const anchor = { path: `${s.id}/pages`, contentHash: shown(s), selectors: [{ kind: "page", page: 1, rect: [0.05, 0.05, 0.5, 0.2] }] };
+  expect(await p.action({ action: "comment", project: s.id, anchor: { ...anchor, contentHash: undefined }, body: "no identity" })).toMatchObject({ ok: false, error: expect.stringContaining("reload") });
   expect(await p.action({ action: "comment", project: s.id, anchor, body: "Move this table up" }, { identity: "local", node: "n", via: "console", actor: { kind: "person", id: "local" } })).toMatchObject({ ok: true });
-  expect(await p.action({ action: "comment", project: s.id, anchor: { selectors: [{ kind: "page", page: 9 }] }, body: "x" })).toMatchObject({ ok: false });
+  expect(await p.action({ action: "comment", project: s.id, anchor: { contentHash: shown(s), selectors: [{ kind: "page", page: 9 }] }, body: "x" })).toMatchObject({ ok: false, error: expect.stringContaining("select a page") });
   const listed = await s.cli("notes", "list");
   const pdf = (await s.cli("check")).code !== undefined ? JSON.parse(readFileSync(join(s.env.XDG_STATE_HOME, "atex", "projects", s.id, "last", "receipt.json"), "utf8")).outputs[0].sha256 : "";
   expect(listed.json.notes).toEqual([expect.objectContaining({ page: 1, rect: [0.05, 0.05, 0.5, 0.2], text: "Move this table up", under: "Results table", pdfSha256: pdf, state: "open", stale: false })]);
@@ -159,7 +165,10 @@ test("AC5/AC6: a note on a page region carries page, rect, the text under it and
   expect(before.review.threads[0]!.anchor.contentHash).toBe(before.review.doc.contentHash);
   expect(before.morePages).toContain("earlier build");
   // A mark drawn on those old images is refused once the folder shows the new build.
+  const oldAsset = `${s.id}/render/${shown(s)}/paper-1.png`;
   await s.cli("render", "--pages", "1-2");
+  // An image the panel fetches after the new render, by the id of the old one, is refused rather than mixed in.
+  expect(await p.asset!({ id: oldAsset })).toBeNull();
   const now = (await p.snapshot({ after: 0, panel: "pages" }) as Snap).byProject[s.id]!.review;
   expect(now.threads[0]!.anchor.contentHash).not.toBe(now.doc.contentHash);
   expect(await p.action({ action: "comment", project: s.id, anchor: { ...anchor, contentHash: pdf }, body: "late" })).toMatchObject({ ok: false, error: expect.stringContaining("reload") });
@@ -214,7 +223,7 @@ test("an unreadable note store is refused, never replaced by an empty one", asyn
   const store = join(s.env.XDG_STATE_HOME, "atex", "projects", s.id, "notes.json");
   writeFileSync(store, "{ not json");
   const p = await provider(s.env);
-  const anchor = { path: `${s.id}/pages`, selectors: [{ kind: "page", page: 1 }] };
+  const anchor = { path: `${s.id}/pages`, contentHash: shown(s), selectors: [{ kind: "page", page: 1 }] };
   expect(await p.action({ action: "comment", project: s.id, anchor, body: "x" })).toMatchObject({ ok: false, error: expect.stringContaining("cannot be read") });
   expect(await p.action({ action: "comment", project: s.id, anchor: { selectors: "bad" }, body: "x" })).toMatchObject({ ok: false });
   expect(readFileSync(store, "utf8")).toBe("{ not json");

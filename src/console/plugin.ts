@@ -96,9 +96,10 @@ function details(view: ProjectView) {
   const rendered = renderedPages(view);
   const pages = rendered.pages;
   const docPages = pages.flatMap(p => {
-    const bytes = readRendered(view, p.file);
+    const bytes = readRendered(view, p.file, rendered.pdfSha256!);
     const size = bytes && pngSize(bytes);
-    return size ? [{ asset: `${view.id}/render/${p.file}`, width: size.width, height: size.height, label: `p. ${p.page}` }] : [];
+    // The asset id names the PDF, so an image fetched after another render is refused instead of mixed in.
+    return size ? [{ asset: `${view.id}/render/${rendered.pdfSha256}/${p.file}`, width: size.width, height: size.height, label: `p. ${p.page}` }] : [];
   });
   const pdf = rendered.pdfSha256;
   const path = `${view.id}/pages`;
@@ -154,11 +155,11 @@ export function createPlugin(options: { env?: Env; start?: Starter } = {}): Cons
             const selector = (Array.isArray(anchor.selectors) ? anchor.selectors : []).find((s): s is { kind: string; page?: unknown; rect?: unknown } => !!s && typeof s === "object" && (s as { kind?: unknown }).kind === "page");
             const rendered = renderedPages(view);
             // The anchor was drawn on the page images of one PDF: refuse it when the folder shows another one now.
-            if (anchor.contentHash !== undefined && anchor.contentHash !== rendered.pdfSha256) return { ok: false, error: "the page images changed since this page was shown; reload the Pages panel and mark the region again" };
+            if (!rendered.pdfSha256 || anchor.contentHash !== rendered.pdfSha256) return { ok: false, error: "the page images changed since this page was shown (or carry no build identity); reload the Pages panel and mark the region again" };
             const page = typeof selector?.page === "number" && Number.isInteger(selector.page) ? rendered.pages[selector.page - 1]?.page : undefined;
             const rect = selector?.rect;
             const validRect = Array.isArray(rect) && rect.length === 4 && rect.every(v => typeof v === "number" && v >= 0 && v <= 1) && rect[0] < rect[2] && rect[1] < rect[3];
-            if (page === undefined || (rect !== undefined && !validRect)) return { ok: false, error: "a note needs a rendered page and an optional rectangle within it" };
+            if (page === undefined || (rect !== undefined && !validRect)) return { ok: false, error: "the note has no page of the rendered images; reload the Pages panel, then select a page or drag a region on it" };
             try {
               const note = addNote(view, { page, rect: validRect ? rect as [number, number, number, number] : null, text: String(input.body ?? ""), author: meta?.identity ?? "local", pdfSha256: rendered.pdfSha256 });
               return typeof note === "string" ? { ok: false, error: note } : { ok: true, message: `note ${note.id} saved`, id: note.id };
@@ -172,13 +173,13 @@ export function createPlugin(options: { env?: Env; start?: Starter } = {}): Cons
               const note = typeof input.id === "string" ? resolveNote(view, input.id) : null;
               return note ? { ok: true, message: `note ${note.id} resolved` } : { ok: false, error: "unknown note; atex notes list shows the ids" };
             } catch (error) {
-              return { ok: false, error: error instanceof NotesError ? `${error.message}; ${error.next}` : `could not resolve the note (${(error as NodeJS.ErrnoException).code ?? String(error)})` };
+              return { ok: false, error: error instanceof NotesError ? `${error.message}; ${error.next}` : `could not resolve the note (${(error as NodeJS.ErrnoException).code ?? String(error)}); check that the atex state directory is writable` };
             }
           }
           return { ok: false, error: `unknown action ${String(input.action)}` };
         },
         async asset({ id }) {
-          const m = /^([0-9a-f]{16})\/(pdf|render\/([A-Za-z0-9._-]{1,200}\.png))$/.exec(id);
+          const m = /^([0-9a-f]{16})\/(pdf|render\/([0-9a-f]{64})\/([A-Za-z0-9._-]{1,200}\.png))$/.exec(id);
           const view = m ? find(m[1]) : undefined;
           if (!m || !view) return null;
           if (m[2] === "pdf") {
@@ -187,8 +188,8 @@ export function createPlugin(options: { env?: Env; start?: Starter } = {}): Cons
             return bytes ? { bytes, mime: "application/pdf", name: path!.split("/").pop()! } : null;
           }
           // Only a name render.json lists, resolved inside the canonical render folder of the state directory.
-          const bytes = readRendered(view, m[3]!);
-          return bytes && pngSize(bytes) ? { bytes, mime: "image/png", name: m[3]! } : null;
+          const bytes = readRendered(view, m[4]!, m[3]!);
+          return bytes && pngSize(bytes) ? { bytes, mime: "image/png", name: m[4]! } : null;
         },
       };
     },
