@@ -244,7 +244,7 @@ Warnings (exit 0) name what arXiv may reject: `texlive-year` (arXiv offers TeX L
 
 ## agent-console
 
-`atex setup console --apply` registers the plugin with agent-console (`$AGENTHUB_HOME/console/plugins/atex.json`, default `~/.agenthub`); `--undo` removes a registration of this install, and a file of another tool is refused. `atex console add` lists the project in `$XDG_CONFIG_HOME/atex/console.json`. The plugin reads only the state directory and the output PDFs of listed projects:
+`atex setup console --apply` registers the plugin with agent-console (`$AGENTHUB_HOME/console/plugins/atex.json`, default `~/.agenthub`); `--undo` removes a registration of this install, and a file of another tool is refused. `atex console add` records the project and the paths the plugin can read in `$XDG_CONFIG_HOME/atex/console.json`. Run it again after changing the project output or state location. The plugin reads the state directory and the declared output PDFs of listed projects:
 
 - Projects: last build status, page count and receipt. Build: the findings of the last `atex check` (marked when an earlier build's) and the build log diagnostics. PDF: the output PDF. Pages: the PNGs `atex render` last wrote, as a page review.
 - Rebuild and check, and Render pages, go through the console's confirm flow and start `atex check` or `atex render` in the project as a separate process, which takes the project lock like any build.

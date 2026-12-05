@@ -4,12 +4,11 @@
 import type { ActionResult, ConsoleHost, ConsolePlugin, ReviewThread } from "@staix/agent-console/contract";
 import { createHash } from "node:crypto";
 import { spawn as spawnProcess } from "node:child_process";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseLog } from "../log/parse.ts";
 import { version } from "../../package.json";
 import {
-  addNote, currentPdf, listProjects, loadNotes, NotesError, pngSize, projectView, readFileBounded, readRendered, renderedPages, resolveNote, type ProjectView,
+  addNote, currentPdf, lastArtifact, listProjects, loadNotes, NotesError, pngSize, projectView, readFileBounded, readRendered, renderedPages, resolveNote, type ProjectView,
 } from "./state.ts";
 
 type Env = Record<string, string | undefined>;
@@ -32,6 +31,7 @@ const panel = (host: ConsoleHost) => {
     if ("message" in result && result.message) host.toast(String(result.message));
   };
   host.onSnapshot((snap) => {
+    if (typeof snap.error === "string") { root.replaceChildren(ui.notice(snap.error, "warn")); return; }
     const projects = (snap.projects ?? []) as { id: string; root: string; status: string; receipt: string; error?: string; pages: number | null }[];
     if (!projects.length) { root.replaceChildren(ui.empty("No projects", "Run atex console add DIR in a project folder.")); return; }
     const chosen = projects.find((p) => p.id === pick) ?? projects[0]!;
@@ -73,7 +73,9 @@ const where = (f: { file: string | null; line: number | null; page?: number | nu
 
 /** The check report belongs to the last build when it checked that build's PDF (or that failed build). */
 function checkCurrent(view: ProjectView): boolean {
-  return (view.check?.pdfSha256 ?? null) === (view.result?.status === "ok" ? currentPdf(view) : null);
+  if (!view.check || !view.result) return false;
+  if (view.result.status === "ok") return view.check.pdfSha256 != null && view.check.pdfSha256 === currentPdf(view);
+  return view.resultStamp != null && view.check.resultStamp === view.resultStamp;
 }
 
 function summary(view: ProjectView) {
@@ -88,7 +90,7 @@ function pageReview(view: ProjectView) {
   const rendered = renderedPages(view);
   const pdf = rendered.pdfSha256;
   const pages = pdf ? rendered.pages.flatMap(p => {
-    const bytes = readRendered(view, p.file, pdf);
+    const bytes = readRendered(view, p.file, pdf, 24);
     const size = bytes && pngSize(bytes);
     return size ? [{ ...p, ...size, asset: `${view.id}/render/${pdf}/${p.file}` }] : [];
   }) : [];
@@ -97,15 +99,19 @@ function pageReview(view: ProjectView) {
   return { pages, pdf, path: `${view.id}/pages/${generation}` };
 }
 
-function details(view: ProjectView) {
+function details(view: ProjectView, panel: string) {
+  if (panel === "pdf") return { pdf: view.receipt && view.project?.outputs[0] ? `${view.id}/pdf` : null };
+  if (panel === "build") {
+    const log = lastArtifact(view, "log", 64 << 20);
+    const diagnostics = log ? parseLog(new TextDecoder().decode(log)).diagnostics.filter(d => d.kind !== "info").slice(0, 500)
+      .map(d => ({ kind: d.kind, code: d.code, where: where(d), message: d.message })) : [];
+    const findings = (view.check?.findings ?? []).slice(0, 500).map(f => ({ severity: f.severity, code: f.code, where: where(f), message: f.message }));
+    return { findings, diagnostics, checkCurrent: view.check ? checkCurrent(view) : undefined };
+  }
+  if (panel !== "pages") return {};
   let notes: ReturnType<typeof loadNotes>;
   let notesError: string | undefined;
   try { notes = loadNotes(view); } catch (error) { notes = []; notesError = error instanceof NotesError ? `${error.message}; ${error.next}` : String(error); }
-  const pdfAsset = view.receipt && view.cfg?.outputs[0] ? `${view.id}/pdf` : null;
-  const log = readFileBounded(join(view.last, "log"), 64 << 20);
-  const diagnostics = log ? parseLog(new TextDecoder().decode(log)).diagnostics.filter(d => d.kind !== "info").slice(0, 500)
-    .map(d => ({ kind: d.kind, code: d.code, where: where(d), message: d.message })) : [];
-  const findings = (view.check?.findings ?? []).slice(0, 500).map(f => ({ severity: f.severity, code: f.code, where: where(f), message: f.message }));
   const { pages, pdf, path } = pageReview(view);
   const docPages = pages.map(({ asset, width, height, page }) => ({ asset, width, height, label: `p. ${page}` }));
   // A PDF page that is not rendered now lies past the document, so the console lists the note as unplaced.
@@ -117,7 +123,6 @@ function details(view: ProjectView) {
   }));
   const total = view.receipt?.outputs?.[0]?.pages ?? null;
   return {
-    pdf: pdfAsset, findings, diagnostics, checkCurrent: view.check ? checkCurrent(view) : undefined,
     review: docPages.length ? { doc: { kind: "pages", path, pages: docPages, ...(pdf ? { contentHash: pdf } : {}) }, threads } : undefined,
     morePages: notesError ?? (pdf && pdf !== currentPdf(view) ? "These pages show an earlier build; run Render pages." : total !== null && total > docPages.length ? `Showing ${docPages.length} of ${total} pages: Render pages renders up to 20.` : undefined),
   };
@@ -126,7 +131,7 @@ function details(view: ProjectView) {
 export function createPlugin(options: { env?: Env; start?: Starter } = {}): ConsolePlugin {
   const env = options.env ?? process.env;
   const start = options.start ?? startCli;
-  const views = () => listProjects(env).slice(0, SNAPSHOT_PROJECTS).map(root => projectView(root, env));
+  const views = () => listProjects(env).slice(0, SNAPSHOT_PROJECTS).map(projectView);
   const find = (id: unknown) => typeof id === "string" ? views().find(v => v.id === id && !v.error) : undefined;
   const fingerprint = (action: string, view: ProjectView) => createHash("sha256").update(`${action}\0${view.root}\0${view.receipt?.id ?? ""}`).digest("hex").slice(0, 16);
   return {
@@ -138,12 +143,16 @@ export function createPlugin(options: { env?: Env; start?: Starter } = {}): Cons
     async open() {
       return {
         assets: { js: PANEL_JS },
-        async snapshot() {
-          const all = views();
-          return { projects: all.map(summary), byProject: Object.fromEntries(all.filter(v => !v.error).map(v => [v.id, details(v)])) };
+        async snapshot({ panel }) {
+          try {
+            const all = views();
+            return { projects: all.map(summary), byProject: Object.fromEntries(all.filter(v => !v.error).map(v => [v.id, details(v, panel)])) };
+          } catch (error) { return { projects: [], error: error instanceof Error ? error.message : "could not read the console project list" }; }
         },
         async action(input, meta): Promise<ActionResult> {
-          const view = find(input.project);
+          let view: ProjectView | undefined;
+          try { view = find(input.project); }
+          catch (error) { return { ok: false, error: error instanceof Error ? error.message : "could not read the console project list" }; }
           if (!view) return { ok: false, error: "unknown project; list it with atex console add DIR" };
           if (input.action === "rebuild" || input.action === "render") {
             const want = fingerprint(input.action, view);
@@ -186,10 +195,11 @@ export function createPlugin(options: { env?: Env; start?: Starter } = {}): Cons
         },
         async asset({ id }) {
           const m = /^([0-9a-f]{16})\/(pdf|render\/([0-9a-f]{64})\/([A-Za-z0-9._-]{1,200}\.png))$/.exec(id);
-          const view = m ? find(m[1]) : undefined;
+          let view: ProjectView | undefined;
+          try { view = m ? find(m[1]) : undefined; } catch { return null; }
           if (!m || !view) return null;
           if (m[2] === "pdf") {
-            const path = view.cfg?.outputs[0];
+            const path = view.project?.outputs[0];
             const bytes = path ? readFileBounded(path) : null;
             return bytes ? { bytes, mime: "application/pdf", name: path!.split("/").pop()! } : null;
           }

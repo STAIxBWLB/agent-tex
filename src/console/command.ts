@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lock } from "../build.ts";
 import { renderError, renderFields, type OutputStream } from "../output.ts";
-import { listProjects, loadNotes, NotesError, projectView, readFileBounded, resolveNote, saveProjects, stale } from "./state.ts";
+import { cliProjectView, entryRoot, inspectProject, listProjects, loadNotes, NotesError, readFileBounded, resolveNote, stale, updateProjects } from "./state.ts";
 
 type Env = Record<string, string | undefined>;
 interface CmdIo { out: (text: string) => void; err: (text: string) => void; cwd?: string; env?: Env; stdout?: OutputStream; stderr?: OutputStream }
@@ -98,24 +98,39 @@ export function consoleCommand(args: string[], json: boolean, io: CmdIo, usage: 
   const r = reporter(io, json, "atex console");
   const [sub, dir, ...rest] = args;
   if (rest.length || (sub === "list" && dir !== undefined) || !["add", "remove", "list"].includes(sub ?? "")) return usage("use atex console add [DIR], atex console remove [DIR] or atex console list");
-  const projects = listProjects(env);
-  if (sub !== "list") {
-    const view = projectView(resolve(io.cwd ?? process.cwd(), dir ?? "."), env);
-    if (sub === "add" && view.error) return r.fail(2, view.error, "run it in a folder atex can build (atex build works there)");
-    const next = sub === "add" ? [...new Set([...projects, view.root])] : projects.filter(p => p !== view.root);
-    if (next.length > 200) return r.fail(2, "the console lists at most 200 projects", "remove one with atex console remove DIR");
-    try { saveProjects(env, next); }
-    catch (error) { return r.fail(3, `could not save the project list (${(error as NodeJS.ErrnoException).code})`, "check that the atex config folder is writable"); }
-    return r.print({ v: 1, projects: next }, [["projects", next.join(", ") || "none"]]);
+  const root = resolve(io.cwd ?? process.cwd(), dir ?? ".");
+  let declared: ReturnType<typeof inspectProject> | undefined;
+  if (sub === "add") {
+    try { declared = inspectProject(root, env); }
+    catch (error) { return r.fail(2, error instanceof Error ? error.message : "cannot read the project", "run it in a folder atex can build"); }
   }
-  return r.print({ v: 1, projects }, [["projects", projects.join(", ") || "none"]]);
+  try {
+    const projects = sub === "list" ? listProjects(env) : updateProjects(env, previous => {
+      if (declared) {
+        const old = previous.findIndex(p => entryRoot(p) === declared!.root);
+        if (old >= 0) return previous.map((entry, i) => i === old ? declared! : entry);
+        if (previous.length >= 200) throw new Error("the console lists at most 200 projects; remove one with atex console remove DIR");
+        return [...previous, declared];
+      }
+      let canonical = root;
+      try { canonical = inspectProject(root, env).root; }
+      catch {
+        try { canonical = realpathSync(root); } catch { /* a moved project can still be removed by its saved root */ }
+      }
+      return previous.filter(p => entryRoot(p) !== root && entryRoot(p) !== canonical);
+    });
+    const roots = projects.map(entryRoot);
+    return r.print({ v: 1, projects: roots }, [["projects", roots.join(", ") || "none"]]);
+  } catch (error) {
+    return r.fail(3, error instanceof Error ? error.message : "could not read or update the project list", "check console.json and the atex config folder");
+  }
 }
 
 export function notesCommand(args: string[], json: boolean, io: CmdIo, usage: (message: string) => number): number {
   const r = reporter(io, json, "atex notes");
   const [sub, id, ...rest] = args;
   if (rest.length || !["list", "show", "resolve"].includes(sub ?? "") || (sub === "list") !== (id === undefined)) return usage("use atex notes list, atex notes show ID or atex notes resolve ID");
-  const view = projectView(resolve(io.cwd ?? process.cwd()), io.env ?? process.env);
+  const view = cliProjectView(resolve(io.cwd ?? process.cwd()), io.env ?? process.env);
   if (view.error) return r.fail(2, view.error, "run it in the project folder");
   try { return notesIn(view, sub!, id, r); }
   catch (error) {
@@ -124,7 +139,7 @@ export function notesCommand(args: string[], json: boolean, io: CmdIo, usage: (m
   }
 }
 
-function notesIn(view: ReturnType<typeof projectView>, sub: string, id: string | undefined, r: ReturnType<typeof reporter>): number {
+function notesIn(view: ReturnType<typeof cliProjectView>, sub: string, id: string | undefined, r: ReturnType<typeof reporter>): number {
   const shown = (n: ReturnType<typeof loadNotes>[number]) => ({ ...n, stale: stale(view, n) });
   if (sub === "list") {
     const notes = loadNotes(view).map(shown);

@@ -1,12 +1,12 @@
 // Console state (issue #13): the listed projects, what the last build left in the state directory, and page notes.
 // Everything here reads the state directory and the declared output PDFs only; nothing reads the working folder.
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { lock, projectId, type Receipt } from "../build.ts";
-import type { CheckReport } from "../check/run.ts";
-import { ConfigError, loadConfig, readBounded, type Config } from "../config.ts";
+import { resultStamp, type CheckReport } from "../check/run.ts";
+import { ConfigError, loadConfig } from "../config.ts";
 import type { Result } from "../protocol.ts";
 
 type Env = Record<string, string | undefined>;
@@ -20,16 +20,28 @@ export interface Note {
   text: string; under: string | null; pdfSha256: string | null; createdAt: string; author: string; state: "open" | "resolved";
 }
 
+export interface ConsoleProject { root: string; stateDir: string; outputs: string[]; variant: string | null }
+type ProjectEntry = ConsoleProject | string;
+type ConsoleCheck = CheckReport & { pdfSha256?: string | null; bboxSha256?: string | null; resultStamp?: string | null };
+
 export interface ProjectView {
-  root: string; id: string; error?: string; cfg?: Config; last: string; renderDir: string;
-  result: Result | null; receipt: Receipt | null; check: (CheckReport & { pdfSha256?: string | null; bboxSha256?: string | null }) | null;
+  root: string; id: string; error?: string; project?: ConsoleProject; last: string; renderDir: string;
+  result: Result | null; resultStamp?: string | null; receipt: Receipt | null; check: ConsoleCheck | null;
 }
 
 const home = (env: Env) => env.HOME || homedir();
 export const projectsFile = (env: Env) => join(env.XDG_CONFIG_HOME || join(home(env), ".config"), "atex", "console.json");
 
 function readJson<T>(path: string, max = JSON_MAX): T | null {
-  try { return JSON.parse(readBounded(path, max, basename(path))) as T; } catch { return null; }
+  try {
+    const bytes = readFileBounded(path, max);
+    return bytes ? JSON.parse(new TextDecoder().decode(bytes)) as T : null;
+  } catch { return null; }
+}
+
+function absent(path: string): boolean {
+  try { lstatSync(path); return false; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
 }
 
 /** Write through a sibling temporary file and a rename, so a reader never sees half a file. */
@@ -40,38 +52,96 @@ function writeJson(path: string, value: unknown): void {
   renameSync(temp, path);
 }
 
-export function listProjects(env: Env): string[] {
-  const data = readJson<{ v?: unknown; projects?: unknown }>(projectsFile(env), 1 << 20);
-  return Array.isArray(data?.projects) ? data.projects.filter((p): p is string => typeof p === "string" && p.startsWith("/")).slice(0, 200) : [];
+export const entryRoot = (entry: ProjectEntry): string => typeof entry === "string" ? entry : entry.root;
+const absolute = (value: unknown): value is string => typeof value === "string" && isAbsolute(value) && !value.includes("\0");
+
+function isProjectEntry(value: unknown): value is ProjectEntry {
+  if (absolute(value)) return true; // Existing lists can be refreshed by adding each project again.
+  if (!value || typeof value !== "object") return false;
+  const p = value as Partial<ConsoleProject>;
+  return absolute(p.root) && absolute(p.stateDir) && Array.isArray(p.outputs) && p.outputs.length > 0
+    && p.outputs.every(absolute) && (p.variant === null || typeof p.variant === "string");
 }
 
-export function saveProjects(env: Env, projects: string[]): void {
-  writeJson(projectsFile(env), { v: 1, projects });
-}
-
-export function projectView(root: string, env: Env): ProjectView {
-  let cfg: Config;
-  try { cfg = loadConfig({ cwd: root, env }); }
-  catch (error) {
-    const message = error instanceof ConfigError ? error.message : `cannot read the project (${(error as NodeJS.ErrnoException).code ?? "error"})`;
-    return { root, id: projectId(root), error: message, last: "", renderDir: "", result: null, receipt: null, check: null };
+export function listProjects(env: Env): ProjectEntry[] {
+  const path = projectsFile(env);
+  if (absent(path)) return [];
+  const data = readJson<{ v?: unknown; projects?: unknown }>(path, 1 << 20);
+  if (data?.v !== 1 || !Array.isArray(data.projects) || data.projects.length > 200 || !data.projects.every(isProjectEntry)) {
+    throw new Error("the console project list is unreadable or invalid; restore console.json from a backup or move it aside before running atex console add");
   }
-  const dir = join(cfg.stateDir, "projects", projectId(cfg.root));
+  return data.projects;
+}
+
+export function updateProjects(env: Env, update: (projects: ProjectEntry[]) => ProjectEntry[]): ProjectEntry[] {
+  const path = projectsFile(env);
+  const dir = dirname(path);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const release = lock(dir);
+  if (!release) throw new Error("another process is changing the console project list; retry when it finishes");
+  try {
+    const projects = update(listProjects(env));
+    writeJson(path, { v: 1, projects });
+    return projects;
+  } finally { release(); }
+}
+
+/** Explicit CLI commands may read the project to declare or refresh its console metadata. */
+export function inspectProject(root: string, env: Env): ConsoleProject {
+  const cfg = loadConfig({ cwd: root, env });
+  return { root: cfg.root, stateDir: resolve(cfg.stateDir), outputs: cfg.outputs, variant: cfg.variants[0]?.name ?? null };
+}
+
+function unavailable(root: string, error: string): ProjectView {
+  return { root, id: projectId(root), error, last: "", renderDir: "", result: null, receipt: null, check: null };
+}
+
+/** Provider view from stored metadata, with no project configuration or source reads. */
+export function projectView(entry: ProjectEntry): ProjectView {
+  if (typeof entry === "string") return unavailable(entry, "refresh this project with atex console add DIR");
+  const { root, stateDir } = entry;
+  const id = projectId(root);
+  const dir = join(stateDir, "projects", id);
   const last = join(dir, "last");
+  const safe = stateFolder(stateDir, last);
   return {
-    root: cfg.root, id: projectId(cfg.root), cfg, last, renderDir: join(dir, "render"),
-    result: readJson<Result>(join(last, "result.json")), receipt: readJson<Receipt>(join(last, "receipt.json")), check: readJson<CheckReport>(join(last, "check.json")),
+    root, id, project: entry, last, renderDir: join(dir, "render"),
+    result: safe ? readJson<Result>(join(safe, "result.json")) : null,
+    resultStamp: safe ? resultStamp(safe) : null,
+    receipt: safe ? readJson<Receipt>(join(safe, "receipt.json")) : null,
+    check: safe ? readJson<ConsoleCheck>(join(safe, "check.json")) : null,
   };
 }
 
+export function cliProjectView(root: string, env: Env): ProjectView {
+  try { return projectView(inspectProject(root, env)); }
+  catch (error) {
+    return unavailable(root, error instanceof ConfigError ? error.message : `cannot read the project (${(error as NodeJS.ErrnoException).code ?? "error"})`);
+  }
+}
+
+function stateFolder(stateDir: string, dir: string): string | null {
+  try {
+    const base = realpathSync(stateDir);
+    const candidate = realpathSync(dir);
+    const expected = base + dir.slice(stateDir.length);
+    return candidate === expected && candidate.startsWith(base + sep) ? candidate : null;
+  } catch { return null; }
+}
+
+export function lastArtifact(view: ProjectView, name: "log" | "bbox.html", max: number): Uint8Array | null {
+  const folder = view.project && stateFolder(view.project.stateDir, view.last);
+  return folder ? readFileBounded(join(folder, name), max) : null;
+}
+
 /** A regular file read whole, refusing links, special files and anything over `max` bytes. */
-export function readFileBounded(path: string, max = ASSET_MAX): Uint8Array | null {
+export function readFileBounded(path: string, max = ASSET_MAX, head?: number): Uint8Array | null {
   let fd: number;
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return null; }
   try {
     const st = fstatSync(fd);
     if (!st.isFile() || st.size > max) return null;
-    const data = Buffer.alloc(st.size);
+    const data = Buffer.alloc(Math.min(st.size, head ?? max));
     let off = 0;
     for (let n; off < data.length && (n = readSync(fd, data, off, data.length - off, off)) > 0;) off += n;
     return data.subarray(0, off);
@@ -93,11 +163,7 @@ export function pngSize(bytes: Uint8Array): { width: number; height: number } | 
  * projects/<id>/render, so a linked folder or ancestor cannot lead outside the state.
  */
 export function renderFolder(view: ProjectView): string | null {
-  if (!view.cfg) return null;
-  try {
-    const expected = join(realpathSync(view.cfg.stateDir), "projects", view.id, "render");
-    return realpathSync(view.renderDir) === expected ? expected : null;
-  } catch { return null; }
+  return view.project ? stateFolder(view.project.stateDir, view.renderDir) : null;
 }
 
 /** What atex render last wrote to the default folder: the PDF those PNGs show and its pages (render.json). */
@@ -107,17 +173,17 @@ export function renderedPages(view: ProjectView): { pdfSha256: string | null; pa
   // Pages without the PDF they show are never offered: a note must name the images it was drawn on.
   if (!data || !Array.isArray(data.pages) || typeof data.pdfSha256 !== "string" || !/^[0-9a-f]{64}$/.test(data.pdfSha256)) return { pdfSha256: null, pages: [] };
   const pages = (data.pages as { page?: unknown; file?: unknown }[]).flatMap(p =>
-    Number.isInteger(p.page) && typeof p.file === "string" && /^[A-Za-z0-9._-]{1,200}-\d{1,5}\.png$/.test(p.file) ? [{ page: p.page as number, file: p.file }] : []);
+    p && Number.isInteger(p.page) && typeof p.file === "string" && /^[A-Za-z0-9._-]{1,200}-\d{1,5}\.png$/.test(p.file) ? [{ page: p.page as number, file: p.file }] : []);
   return { pdfSha256: typeof data.pdfSha256 === "string" && /^[0-9a-f]{64}$/.test(data.pdfSha256) ? data.pdfSha256 : null, pages: pages.sort((a, b) => a.page - b.page).slice(0, 100) };
 }
 
 /** A file of the render folder by a name render.json lists for the PDF `pdfSha256`, read only inside that folder. */
-export function readRendered(view: ProjectView, file: string, pdfSha256: string): Uint8Array | null {
+export function readRendered(view: ProjectView, file: string, pdfSha256: string, head?: number): Uint8Array | null {
   const dir = renderFolder(view);
   const rendered = renderedPages(view);
   if (!dir || rendered.pdfSha256 !== pdfSha256 || !rendered.pages.some(p => p.file === file)) return null;
   try { if (!realpathSync(join(dir, file)).startsWith(dir + sep)) return null; } catch { return null; }
-  const bytes = readFileBounded(join(dir, file));
+  const bytes = readFileBounded(join(dir, file), ASSET_MAX, head);
   // The writer removes the manifest before replacing PNGs. Refuse bytes if the requested render no longer exists.
   const current = renderedPages(view);
   return current.pdfSha256 === pdfSha256 && current.pages.some(page => page.file === file) ? bytes : null;
@@ -149,8 +215,9 @@ export class NotesError extends Error {
 
 /** The notes; an existing store that cannot be read is an error, never an empty list. */
 export function loadNotes(view: ProjectView): Note[] {
-  if (!view.last || !existsSync(notesFile(view))) return [];
-  const data = readJson<{ notes?: unknown }>(notesFile(view));
+  if (!view.project || absent(notesFile(view))) return [];
+  const folder = stateFolder(view.project.stateDir, dirname(view.last));
+  const data = folder ? readJson<{ notes?: unknown }>(join(folder, "notes.json")) : null;
   if (!data || !Array.isArray(data.notes)) throw new NotesError(`${notesFile(view)} cannot be read`, "restore it from a backup or move it away; atex never overwrites it");
   return (data.notes as Note[]).slice(0, NOTES_MAX);
 }
@@ -159,6 +226,9 @@ export function loadNotes(view: ProjectView): Note[] {
 function updateNotes<T>(view: ProjectView, change: (notes: Note[]) => T): T {
   const dir = dirname(notesFile(view));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!view.project || !stateFolder(view.project.stateDir, dir)) {
+    throw new NotesError("the notes folder resolves outside the state location", "restore the state folder before changing notes");
+  }
   let release: (() => void) | null = null;
   for (let i = 0; i < 50 && !release; i++) {
     release = lock(dir);
@@ -184,10 +254,10 @@ export function addNote(view: ProjectView, fields: { page: number; rect: Note["r
   const text = fields.text.trim();
   if (!text || text.length > NOTE_TEXT_MAX) return `a note needs 1 to ${NOTE_TEXT_MAX} characters`;
   const bboxDigest = fields.pdfSha256 && view.check?.pdfSha256 === fields.pdfSha256 ? view.check.bboxSha256 : null;
-  const bbox = bboxDigest ? readFileBounded(join(view.last, "bbox.html"), 64 << 20) : null;
+  const bbox = bboxDigest ? lastArtifact(view, "bbox.html", 64 << 20) : null;
   const matched = bbox && createHash("sha256").update(bbox).digest("hex") === bboxDigest;
   const note: Note = {
-    id: randomUUID().slice(0, 8), project: view.root, variant: view.cfg?.variants[0]?.name ?? null, page: fields.page, rect: fields.rect, text,
+    id: randomUUID().slice(0, 8), project: view.root, variant: view.project?.variant ?? null, page: fields.page, rect: fields.rect, text,
     under: matched ? textUnder(new TextDecoder().decode(bbox), fields.page, fields.rect) : null,
     pdfSha256: fields.pdfSha256, createdAt: new Date().toISOString(), author: fields.author, state: "open",
   };

@@ -28,11 +28,15 @@ const BBOX = '<page width="600" height="800"><word xMin="60" yMin="80" xMax="120
 const LOG = "(./paper.tex\nLaTeX Warning: Reference `sec:x' on page 1 undefined on input line 3.\n)";
 
 /** The container stand-in: a two-page PDF whose bytes change with `build`, check outputs, and render PNGs. */
-function runner(state: { build: number }): Runner {
+function runner(state: { build: number; fail?: boolean }): Runner {
   return async (_argv, input) => {
     const parts: Uint8Array[] = [];
     await input(async c => { parts.push(c); });
     const job = JSON.parse(new TextDecoder().decode(readTar(Buffer.concat(parts), () => Infinity).get(".atex/job.json")!)) as Job;
+    if (state.fail) {
+      const failed = { v: 1, status: "failed", steps: [{ name: "latexmk", exitCode: 1, seconds: 1, upToDate: false }], outputs: [], omitted: [] };
+      return { code: 1, stdout: tar([["result.json", enc.encode(JSON.stringify(failed))], ["log/paper.log", enc.encode(LOG)]]) };
+    }
     const pdf = enc.encode(`%PDF-1.5 build ${state.build}`);
     const files: [string, Uint8Array][] = [["out/paper.pdf", pdf], ["log/paper.log", enc.encode(LOG)]];
     const tools = job.check ? ["pdfinfo", "pdffonts", "chktex"].map(t => ({ path: `check/paper.${t}.txt`, exitCode: 0 })).concat({ path: "check/paper.bbox.html", exitCode: 0 }) : undefined;
@@ -47,7 +51,7 @@ function setup() {
   const home = project({ "work/paper.tex": "\\documentclass{article}\n\\begin{document}\nSee \\ref{sec:x}.\n\\end{document}\n" });
   const root = join(home, "work");
   const env = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), AGENTHUB_HOME: join(home, "agenthub") };
-  const state = { build: 1 };
+  const state = { build: 1, fail: false };
   const out: string[] = [];
   const err: string[] = [];
   const io: Io = { out: t => { out.push(t); }, err: t => { err.push(t); }, exec: async () => ({ code: 1, stdout: "", stderr: "" }), run: runner(state), cli: "docker", cwd: root, env };
@@ -91,11 +95,12 @@ test("AC2: the Build panel holds the findings atex check --json printed, and the
   const checked = await s.cli("check");
   expect(checked.code).toBe(1);
   await s.cli("render", "--pages", "1-2");
-  const snap = await (await provider(s.env)).snapshot({ after: 0, panel: "build" }) as { projects: { id: string }[]; byProject: Record<string, { findings: { code: string; message: string }[]; checkCurrent: boolean; review: { doc: { pages: unknown[] } } }> };
+  const p = await provider(s.env);
+  const snap = await p.snapshot({ after: 0, panel: "build" }) as { projects: { id: string }[]; byProject: Record<string, { findings: { code: string; message: string }[]; checkCurrent: boolean; review: { doc: { pages: unknown[] } } }> };
   const data = snap.byProject[s.id]!;
   expect(data.findings.map(f => [f.code, f.message])).toEqual(checked.json.findings.map((f: { code: string; message: string }) => [f.code, f.message]));
   expect(data.checkCurrent).toBe(true);
-  expect(data.review.doc.pages).toHaveLength(2);
+  expect((await reviewIdentity(p, s.id)).pages).toHaveLength(2);
 });
 
 test("AC3: assets are only the declared PDF and the PNGs the render folder lists; nothing else is reachable", async () => {
@@ -280,4 +285,74 @@ test("a comment binds to the ordered displayed pages even when the PDF hash stay
   expect(await comment(remaining, "first visible slot")).toMatchObject({ ok: true });
   expect((await s.cli("notes", "list")).json.notes.map(({ text, page, under }: { text: string; page: number; under: string | null }) => ({ text, page, under })))
     .toEqual([{ text: "selected second page", page: 2, under: "Two" }, { text: "first visible slot", page: 2, under: null }]);
+});
+
+
+test("the console provider uses its declared paths without reading the project sources again", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  await s.cli("check");
+  await s.cli("render", "--pages", "1");
+  rmSync(join(s.root, "paper.tex"));
+  const p = await provider(s.env);
+  expect(await p.snapshot({ after: 0, panel: "pages" })).toMatchObject({
+    projects: [expect.objectContaining({ id: s.id, status: "ok" })],
+  });
+  expect((await p.asset!({ id: `${s.id}/pdf` }))?.mime).toBe("application/pdf");
+});
+
+test("notes, check and render JSON symlinks never expose outside contents", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  await s.cli("check");
+  await s.cli("render", "--pages", "1");
+  const dir = join(s.env.XDG_STATE_HOME, "atex", "projects", s.id);
+  const p = await provider(s.env);
+  const render = join(dir, "render", "render.json");
+  const hash = shown(s);
+  const check = join(dir, "last", "check.json");
+  for (const file of [render, check]) {
+    const outside = join(s.home, file === render ? "outside-render.json" : "outside-check.json");
+    renameSync(file, outside);
+    symlinkSync(outside, file);
+  }
+  symlinkSync(join(s.home, "missing-notes.json"), join(dir, "notes.json"));
+  expect((await s.cli("notes", "list")).code).toBe(3);
+  writeFileSync(join(s.home, "missing-notes.json"), JSON.stringify({ v: 1, notes: [{ text: "outside notes" }] }));
+  expect((await s.cli("notes", "list")).code).toBe(3);
+  expect(await p.asset!({ id: `${s.id}/render/${hash}/paper-1.png` })).toBeNull();
+  expect(await p.snapshot({ after: 0, panel: "build" })).toMatchObject({ byProject: { [s.id]: { findings: [] } } });
+});
+
+test("invalid project lists are refused without replacing their contents", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  const file = join(s.env.XDG_CONFIG_HOME, "atex", "console.json");
+  for (const bad of ["{ invalid", '{"v":1,"projects":[null]}']) {
+    writeFileSync(file, bad);
+    expect((await s.cli("console", "list")).code).toBe(3);
+    expect((await s.cli("console", "add")).code).toBe(3);
+    expect((await s.cli("console", "remove")).code).toBe(3);
+    expect(readFileSync(file, "utf8")).toBe(bad);
+  }
+  writeFileSync(file, JSON.stringify({ v: 1, projects: [s.root] }));
+  expect((await s.cli("console", "list")).json.projects).toEqual([s.root]);
+  expect((await s.cli("console", "add")).code).toBe(0);
+  expect(JSON.parse(readFileSync(file, "utf8")).projects[0]).toMatchObject({ root: s.root, outputs: [join(s.root, "paper.pdf")] });
+});
+
+
+test("a newer unsuccessful build does not mark an earlier failed check current", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  s.state.fail = true;
+  expect((await s.cli("check")).code).toBe(1);
+  const p = await provider(s.env);
+  const current = async () => {
+    const snap = await p.snapshot({ after: 0, panel: "build" }) as { byProject: Record<string, { checkCurrent: boolean }> };
+    return snap.byProject[s.id]!.checkCurrent;
+  };
+  expect(await current()).toBe(true);
+  expect((await s.cli("build")).code).toBe(1);
+  expect(await current()).toBe(false);
 });
