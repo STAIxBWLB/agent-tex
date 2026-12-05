@@ -132,15 +132,27 @@ export async function compareCommand(args: string[], json: boolean, io: BuildIo 
   }
   // Apple container has no tmpfs mount for /work in the argv atex uses; compare needs a throwaway /work.
   if (executor.kind === "container") return fail(tio, 3, "atex compare does not support the Apple container executor yet", "pass --executor docker (or podman, nerdctl, or an SSH executor)");
-  const cli = executor.cli;
+  const report = await comparePdfs([a, b], pdfs as [Uint8Array, Uint8Array], threshold, executor, user.limits, tio);
+  if (typeof report === "number") return report;
+  io.out(json ? `${JSON.stringify(report)}\n` : renderCompare(report, io.stdout ?? {}));
+  return report.failed ? 1 : 0;
+}
+
+/** Run one job on a throwaway tmpfs /work: the input tar is the job and `entries`, in that order. */
+export async function runThrowaway(job: object, entries: [string, Uint8Array][], executor: Executor, limits: Parameters<typeof dockerArgv>[2], io: BuildIo) {
+  const all: [string, Uint8Array][] = [[".atex/job.json", new TextEncoder().encode(JSON.stringify(job))], ...entries];
+  return (io.run ?? runContainer)(executor.command(compareArgv(executor.cli, limits, imageRef(io.image ?? IMAGE)).slice(1)), async write => {
+    for (const [name, data] of all) { for (const h of tarHeader(name, data.length)) await write(h); await write(data); await write(padding(data.length)); }
+    await write(TAR_END);
+  });
+}
+
+/** The compare report of two PDFs, or the exit code after the failure was reported. */
+export async function comparePdfs([a, b]: [string, string], pdfs: [Uint8Array, Uint8Array], threshold: number | null, executor: Executor, limits: Parameters<typeof dockerArgv>[2], tio: BuildIo): Promise<CompareReport | number> {
   const job: CompareJob = { v: 1, mode: "compare" };
-  const entries: [string, Uint8Array][] = [[".atex/job.json", new TextEncoder().encode(JSON.stringify(job))], ["cmp/a.pdf", pdfs[0]!], ["cmp/b.pdf", pdfs[1]!]];
   let res;
   try {
-    res = await (io.run ?? runContainer)(executor.command(compareArgv(cli, user.limits, imageRef(io.image ?? IMAGE)).slice(1)), async write => {
-      for (const [name, data] of entries) { for (const h of tarHeader(name, data.length)) await write(h); await write(data); await write(padding(data.length)); }
-      await write(TAR_END);
-    });
+    res = await runThrowaway(job, [["cmp/a.pdf", pdfs[0]], ["cmp/b.pdf", pdfs[1]]], executor, limits, tio);
   } catch (error) {
     if (error instanceof ProtocolError) return fail(tio, 3, `rejected the container output: ${error.message}`, "atex env check");
     throw error;
@@ -171,7 +183,5 @@ export async function compareCommand(args: string[], json: boolean, io: BuildIo 
   // An ok result must carry both texts: a missing one would otherwise compare as an empty, unchanged document.
   if (!ta || !tb) return fail(tio, 3, `rejected the container output: compare/${ta ? "b" : "a"}.txt is missing from an ok result`, "atex env check; report it with the image version");
   const dec = new TextDecoder();
-  const report = compareText({ path: a, text: dec.decode(ta) }, { path: b, text: dec.decode(tb) }, threshold);
-  io.out(json ? `${JSON.stringify(report)}\n` : renderCompare(report, io.stdout ?? {}));
-  return report.failed ? 1 : 0;
+  return compareText({ path: a, text: dec.decode(ta) }, { path: b, text: dec.decode(tb) }, threshold);
 }

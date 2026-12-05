@@ -21,6 +21,10 @@ export interface Job {
   beamer?: boolean;
   /** Issue #5: PNGs of a page range of the first variant, and an optional contact sheet. */
   render?: RenderJob;
+  /** Issue #11: return bbl/<name>.bbl after a successful build. */
+  bbl?: boolean;
+  /** Issue #11: false runs latexmk with -bibtex- (no BibTeX or Biber), for the bundle verification. */
+  bibtex?: false;
 }
 
 /** Issue #5: pdftotext of two PDFs, with no sources and no cache volume. */
@@ -49,7 +53,7 @@ const enc = new TextEncoder();
 // Caps on what the container may send back. A larger output fails the build instead of being written.
 export const OUTPUT_CAPS = {
   total: 640 << 20, pdf: 512 << 20, log: 64 << 20, fls: 16 << 20, result: 1 << 20, txt: 16 << 20, html: 64 << 20, aux: 16 << 20, png: 32 << 20,
-  tex: 16 << 20, json: 64 << 20,
+  tex: 16 << 20, json: 64 << 20, bbl: 16 << 20,
 } as const;
 
 function octal(buf: Uint8Array, offset: number, width: number, value: number) {
@@ -188,6 +192,7 @@ export function allowedOutputs(job: Job | CompareJob | PandocJob): Map<string, n
     allowed.set(`log/${n}.log`, OUTPUT_CAPS.log);
     allowed.set(`deps/${n}.fls`, OUTPUT_CAPS.fls);
     if (job.beamer) allowed.set(`nav/${n}.nav`, OUTPUT_CAPS.aux);
+    if (job.bbl) allowed.set(`bbl/${n}.bbl`, OUTPUT_CAPS.bbl);
     if (job.check) {
       for (const t of ["pdfinfo", "pdffonts", "chktex"]) allowed.set(`check/${n}.${t}.txt`, OUTPUT_CAPS.txt);
       allowed.set(`check/${n}.bbox.html`, OUTPUT_CAPS.html);

@@ -98,6 +98,13 @@ export const TOOLS: readonly McpTool[] = [
     argv: a => ["compare", String(a.a), String(a.b), ...opt("--threshold", a.threshold), ...opt("--executor", a.executor)],
   },
   {
+    name: "atex_pack",
+    description: "Build, bundle the project files the build read plus the generated .bbl, check that the bundle builds alone (no BibTeX, no shell escape) to the same pages and text, then write it to out as .tar.gz. Warnings name what the target may reject. On exit 1 nothing was written.",
+    inputSchema: input({ out: text("Archive path (.tar.gz), relative to the project folder"), target: { type: "string", enum: ["arxiv"], description: "Submission target (default arxiv)" }, main: MAIN, executor: EXECUTOR }, ["out"]),
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    argv: a => ["pack", "--out", String(a.out), ...opt("--target", a.target), ...opt("--main", a.main), ...opt("--executor", a.executor)],
+  },
+  {
     name: "atex_new",
     description: "Create a TeX project from a template. The target must be empty or absent; a non-empty one is refused.",
     inputSchema: input({

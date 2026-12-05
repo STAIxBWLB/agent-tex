@@ -13,6 +13,8 @@ import { compareCommand } from "./compare.ts";
 import { guidelinesCommand, newCommand, templateCommand } from "./new.ts";
 import { logCommand } from "./log/command.ts";
 import { manifest } from "./manifest.ts";
+import { packCommand } from "./pack.ts";
+import { watchCommand } from "./watch.ts";
 import { serveMcp } from "./mcp.ts";
 import { setupCommand } from "./setup.ts";
 import { renderCommand } from "./render.ts";
@@ -62,6 +64,15 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
   if (args[0] === "check") return checkCommand(args.slice(1), json, cmdIo, usageOf("atex check"));
   if (args[0] === "render") return renderCommand(args.slice(1), json, cmdIo, usageOf("atex render"));
   if (args[0] === "compare") return compareCommand(args.slice(1), json, cmdIo, usageOf("atex compare"));
+  if (args[0] === "pack") return packCommand(args.slice(1), json, cmdIo, usageOf("atex pack"));
+  if (args[0] === "watch") {
+    const stop = new AbortController();
+    const abort = () => stop.abort();
+    process.once("SIGINT", abort);
+    process.once("SIGTERM", abort);
+    try { return await watchCommand(args.slice(1), json, cmdIo, usageOf("atex watch"), stop.signal); }
+    finally { process.off("SIGINT", abort); process.off("SIGTERM", abort); }
+  }
   if (args[0] === "adopt") return adoptCommand(args.slice(1), json, cmdIo, usageOf("atex adopt"));
   if (args[0] === "clean") return cleanCommand(args.slice(1), json, cmdIo, usageOf("atex clean"));
   if (args[0] === "ares") return aresCommand(args.slice(1), json, cmdIo, usageOf("atex ares build"));

@@ -19,7 +19,7 @@ import { scan, SnapshotError, stream } from "./snapshot.ts";
 export interface BuildOptions {
   cwd: string; main?: string; out?: string; fresh?: boolean; executor?: string; json?: boolean; env?: Record<string, string | undefined>; now?: number;
   /** Extra job fields (issue #5): atex check and atex render ride on a build. */
-  job?: Pick<Job, "check" | "render">;
+  job?: Pick<Job, "check" | "render" | "bbl">;
   /** Replaces build's own report: called once the state is written, on a failed build and after the PDFs are placed. */
   after?: (ctx: AfterBuild) => number | Promise<number>;
 }

@@ -5,6 +5,7 @@ import type { CheckReport } from "./check/run.ts";
 import type { CleanReport } from "./clean.ts";
 import type { CompareReport } from "./compare.ts";
 import type { LogReport } from "./log/parse.ts";
+import type { PackReport } from "./pack.ts";
 import type { RenderReport } from "./render.ts";
 import type { SetupReport } from "./setup.ts";
 
@@ -114,6 +115,13 @@ export function renderCompare(value: CompareReport, stream: OutputStream = {}): 
   return render(report, stream);
 }
 
+export function renderPack(value: PackReport, stream: OutputStream = {}): string {
+  const report = reportFor(stream).header("atex", `pack --target ${value.target}`);
+  report.bullet(value.warnings.length ? "warn" : "ok", `${value.out} (${value.files.length} files, ${value.bytes} bytes; the bundle builds alone to the same ${value.pages} pages)`);
+  for (const w of value.warnings) report.bullet("warn", `${w.code}: ${w.message}`, true);
+  return render(report.kv([["files", value.files.join(", ")]]), stream);
+}
+
 export function renderAdopt(value: AdoptReport, stream: OutputStream = {}): string {
   const scan = value.scan;
   const report = reportFor(stream).header("atex", `adopt ${value.dir}`);
@@ -219,6 +227,18 @@ const COMMANDS = {
     summary: "Build, then render pages to PNG (state directory by default)",
     flags: [["--frames N,M", "Render selected Beamer frames and overlays"], ["--pages N-M", "Pages to render, at most 20 (default 1-3)"], ["--dpi N", "Resolution, 30 to 300 (default 110)"], ["--sheet", "Add a contact sheet"], ["--out DIR", "Write the PNGs to DIR"], ["--executor NAME", "Select a build executor"], ["--json", "Emit the PNG paths"]],
     example: "atex render --pages 1-3 --sheet",
+  },
+  pack: {
+    usage: "atex pack [DIR] --out FILE.tar.gz [--target arxiv] [--main FILE] [--executor NAME] [--json]",
+    summary: "Build, bundle the files the build read plus the .bbl, verify the bundle builds alone, write the archive",
+    flags: [["--out FILE.tar.gz", "Archive to write (required)"], ["--target arxiv", "Submission target (default arxiv)"], ["--main FILE", "Main .tex file"], ["--executor NAME", "Select a build executor"], ["--json", "Emit the files, size, page count and warnings"]],
+    example: "atex pack --out ../paper-arxiv.tar.gz",
+  },
+  watch: {
+    usage: "atex watch [DIR] [--main FILE] [--executor NAME] [--json]",
+    summary: "Build, then rebuild once per burst of changes until Ctrl-C",
+    flags: [["--main FILE", "Main .tex file"], ["--executor NAME", "Select a build executor"], ["--json", "Emit one build result per line"]],
+    example: "atex watch",
   },
   compare: {
     usage: "atex compare A.pdf B.pdf [--threshold X] [--executor NAME] [--json]",
