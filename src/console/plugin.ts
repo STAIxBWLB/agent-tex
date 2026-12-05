@@ -83,6 +83,20 @@ function summary(view: ProjectView) {
   };
 }
 
+/** The same available, ordered pages back the document, its thread positions and incoming selectors. */
+function pageReview(view: ProjectView) {
+  const rendered = renderedPages(view);
+  const pdf = rendered.pdfSha256;
+  const pages = pdf ? rendered.pages.flatMap(p => {
+    const bytes = readRendered(view, p.file, pdf);
+    const size = bytes && pngSize(bytes);
+    return size ? [{ ...p, ...size, asset: `${view.id}/render/${pdf}/${p.file}` }] : [];
+  }) : [];
+  // A new subset of the same PDF has different review slots, even though saved notes still use the same PDF hash.
+  const generation = createHash("sha256").update(JSON.stringify([pdf, pages.map(p => [p.page, p.file])])).digest("hex").slice(0, 16);
+  return { pages, pdf, path: `${view.id}/pages/${generation}` };
+}
+
 function details(view: ProjectView) {
   let notes: ReturnType<typeof loadNotes>;
   let notesError: string | undefined;
@@ -92,17 +106,8 @@ function details(view: ProjectView) {
   const diagnostics = log ? parseLog(new TextDecoder().decode(log)).diagnostics.filter(d => d.kind !== "info").slice(0, 500)
     .map(d => ({ kind: d.kind, code: d.code, where: where(d), message: d.message })) : [];
   const findings = (view.check?.findings ?? []).slice(0, 500).map(f => ({ severity: f.severity, code: f.code, where: where(f), message: f.message }));
-  // The pages and their hash come from render.json, so a PNG is always shown with the PDF it was rendered from.
-  const rendered = renderedPages(view);
-  const pages = rendered.pages;
-  const docPages = pages.flatMap(p => {
-    const bytes = readRendered(view, p.file, rendered.pdfSha256!);
-    const size = bytes && pngSize(bytes);
-    // The asset id names the PDF, so an image fetched after another render is refused instead of mixed in.
-    return size ? [{ asset: `${view.id}/render/${rendered.pdfSha256}/${p.file}`, width: size.width, height: size.height, label: `p. ${p.page}` }] : [];
-  });
-  const pdf = rendered.pdfSha256;
-  const path = `${view.id}/pages`;
+  const { pages, pdf, path } = pageReview(view);
+  const docPages = pages.map(({ asset, width, height, page }) => ({ asset, width, height, label: `p. ${page}` }));
   // A PDF page that is not rendered now lies past the document, so the console lists the note as unplaced.
   const placed = (page: number) => { const at = pages.findIndex(p => p.page === page); return at >= 0 ? at + 1 : pages.length + 1; };
   // A note keeps its PDF page; the review page is its position among the rendered pages.
@@ -151,17 +156,18 @@ export function createPlugin(options: { env?: Env; start?: Starter } = {}): Cons
             return { ok: true, message: `atex ${args[0]} started in ${view.root}` };
           }
           if (input.action === "comment") {
-            const anchor = (input.anchor && typeof input.anchor === "object" ? input.anchor : {}) as { contentHash?: unknown; selectors?: unknown };
+            const anchor = (input.anchor && typeof input.anchor === "object" ? input.anchor : {}) as { path?: unknown; contentHash?: unknown; selectors?: unknown };
             const selector = (Array.isArray(anchor.selectors) ? anchor.selectors : []).find((s): s is { kind: string; page?: unknown; rect?: unknown } => !!s && typeof s === "object" && (s as { kind?: unknown }).kind === "page");
-            const rendered = renderedPages(view);
-            // The anchor was drawn on the page images of one PDF: refuse it when the folder shows another one now.
-            if (!rendered.pdfSha256 || anchor.contentHash !== rendered.pdfSha256) return { ok: false, error: "the page images changed since this page was shown (or carry no build identity); reload the Pages panel and mark the region again" };
-            const page = typeof selector?.page === "number" && Number.isInteger(selector.page) ? rendered.pages[selector.page - 1]?.page : undefined;
+            const review = pageReview(view);
+            if (!review.pdf || anchor.contentHash !== review.pdf || anchor.path !== review.path) {
+              return { ok: false, error: "the page images changed since this view opened or the note has no render identity; reload the Pages panel and mark the region again" };
+            }
+            const page = typeof selector?.page === "number" && Number.isInteger(selector.page) ? review.pages[selector.page - 1]?.page : undefined;
             const rect = selector?.rect;
             const validRect = Array.isArray(rect) && rect.length === 4 && rect.every(v => typeof v === "number" && v >= 0 && v <= 1) && rect[0] < rect[2] && rect[1] < rect[3];
             if (page === undefined || (rect !== undefined && !validRect)) return { ok: false, error: "the note has no page of the rendered images; reload the Pages panel, then select a page or drag a region on it" };
             try {
-              const note = addNote(view, { page, rect: validRect ? rect as [number, number, number, number] : null, text: String(input.body ?? ""), author: meta?.identity ?? "local", pdfSha256: rendered.pdfSha256 });
+              const note = addNote(view, { page, rect: validRect ? rect as [number, number, number, number] : null, text: String(input.body ?? ""), author: meta?.identity ?? "local", pdfSha256: review.pdf });
               return typeof note === "string" ? { ok: false, error: note } : { ok: true, message: `note ${note.id} saved`, id: note.id };
             } catch (error) {
               if (error instanceof NotesError) return { ok: false, error: `${error.message}; ${error.next}` };

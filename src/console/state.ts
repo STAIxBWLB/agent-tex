@@ -1,6 +1,6 @@
 // Console state (issue #13): the listed projects, what the last build left in the state directory, and page notes.
 // Everything here reads the state directory and the declared output PDFs only; nothing reads the working folder.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -22,7 +22,7 @@ export interface Note {
 
 export interface ProjectView {
   root: string; id: string; error?: string; cfg?: Config; last: string; renderDir: string;
-  result: Result | null; receipt: Receipt | null; check: (CheckReport & { pdfSha256?: string | null }) | null;
+  result: Result | null; receipt: Receipt | null; check: (CheckReport & { pdfSha256?: string | null; bboxSha256?: string | null }) | null;
 }
 
 const home = (env: Env) => env.HOME || homedir();
@@ -117,7 +117,10 @@ export function readRendered(view: ProjectView, file: string, pdfSha256: string)
   const rendered = renderedPages(view);
   if (!dir || rendered.pdfSha256 !== pdfSha256 || !rendered.pages.some(p => p.file === file)) return null;
   try { if (!realpathSync(join(dir, file)).startsWith(dir + sep)) return null; } catch { return null; }
-  return readFileBounded(join(dir, file));
+  const bytes = readFileBounded(join(dir, file));
+  // The writer removes the manifest before replacing PNGs. Refuse bytes if the requested render no longer exists.
+  const current = renderedPages(view);
+  return current.pdfSha256 === pdfSha256 && current.pages.some(page => page.file === file) ? bytes : null;
 }
 
 /** The words of one page of `pdftotext -bbox` output whose centre lies in a rectangle normalized to the page. */
@@ -180,10 +183,12 @@ export const currentPdf = (view: ProjectView) => view.receipt?.outputs?.[0]?.sha
 export function addNote(view: ProjectView, fields: { page: number; rect: Note["rect"]; text: string; author: string; pdfSha256: string | null }): Note | string {
   const text = fields.text.trim();
   if (!text || text.length > NOTE_TEXT_MAX) return `a note needs 1 to ${NOTE_TEXT_MAX} characters`;
-  const bbox = fields.pdfSha256 && view.check?.pdfSha256 === fields.pdfSha256 ? readFileBounded(join(view.last, "bbox.html"), 64 << 20) : null;
+  const bboxDigest = fields.pdfSha256 && view.check?.pdfSha256 === fields.pdfSha256 ? view.check.bboxSha256 : null;
+  const bbox = bboxDigest ? readFileBounded(join(view.last, "bbox.html"), 64 << 20) : null;
+  const matched = bbox && createHash("sha256").update(bbox).digest("hex") === bboxDigest;
   const note: Note = {
     id: randomUUID().slice(0, 8), project: view.root, variant: view.cfg?.variants[0]?.name ?? null, page: fields.page, rect: fields.rect, text,
-    under: bbox ? textUnder(new TextDecoder().decode(bbox), fields.page, fields.rect) : null,
+    under: matched ? textUnder(new TextDecoder().decode(bbox), fields.page, fields.rect) : null,
     pdfSha256: fields.pdfSha256, createdAt: new Date().toISOString(), author: fields.author, state: "open",
   };
   return updateNotes(view, notes => {

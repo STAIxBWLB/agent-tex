@@ -1,7 +1,7 @@
 // P12 (issue #13): the agent-console plugin against a throwaway home and state, with a stand-in container.
 import { expect, test } from "bun:test";
 import { registerConsoleConformance } from "@staix/agent-console/conformance";
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { projectId } from "../src/build.ts";
@@ -78,6 +78,13 @@ async function provider(env: Record<string, string>, start: (args: string[], cwd
   return createPlugin({ env, start }).open({ home: env.AGENTHUB_HOME!, log: () => {} });
 }
 
+async function reviewIdentity(p: Awaited<ReturnType<typeof provider>>, id: string) {
+  const snapshot = await p.snapshot({ after: 0, panel: "pages" }) as {
+    byProject: Record<string, { review: { doc: { path: string; contentHash: string; pages: { label: string }[] } } }>;
+  };
+  return snapshot.byProject[id]!.review.doc;
+}
+
 test("AC2: the Build panel holds the findings atex check --json printed, and the Pages panel every rendered page", async () => {
   const s = setup();
   expect((await s.cli("console", "add")).json.projects).toEqual([s.root]);
@@ -146,10 +153,11 @@ test("AC5/AC6: a note on a page region carries page, rect, the text under it and
   await s.cli("check");
   await s.cli("render", "--pages", "1-2");
   const p = await provider(s.env);
-  const anchor = { path: `${s.id}/pages`, contentHash: shown(s), selectors: [{ kind: "page", page: 1, rect: [0.05, 0.05, 0.5, 0.2] }] };
+  const { path, contentHash } = await reviewIdentity(p, s.id);
+  const anchor = { path, contentHash, selectors: [{ kind: "page", page: 1, rect: [0.05, 0.05, 0.5, 0.2] }] };
   expect(await p.action({ action: "comment", project: s.id, anchor: { ...anchor, contentHash: undefined }, body: "no identity" })).toMatchObject({ ok: false, error: expect.stringContaining("reload") });
   expect(await p.action({ action: "comment", project: s.id, anchor, body: "Move this table up" }, { identity: "local", node: "n", via: "console", actor: { kind: "person", id: "local" } })).toMatchObject({ ok: true });
-  expect(await p.action({ action: "comment", project: s.id, anchor: { contentHash: shown(s), selectors: [{ kind: "page", page: 9 }] }, body: "x" })).toMatchObject({ ok: false, error: expect.stringContaining("select a page") });
+  expect(await p.action({ action: "comment", project: s.id, anchor: { ...anchor, selectors: [{ kind: "page", page: 9 }] }, body: "x" })).toMatchObject({ ok: false, error: expect.stringContaining("select a page") });
   const listed = await s.cli("notes", "list");
   const pdf = (await s.cli("check")).code !== undefined ? JSON.parse(readFileSync(join(s.env.XDG_STATE_HOME, "atex", "projects", s.id, "last", "receipt.json"), "utf8")).outputs[0].sha256 : "";
   expect(listed.json.notes).toEqual([expect.objectContaining({ page: 1, rect: [0.05, 0.05, 0.5, 0.2], text: "Move this table up", under: "Results table", pdfSha256: pdf, state: "open", stale: false })]);
@@ -223,7 +231,8 @@ test("an unreadable note store is refused, never replaced by an empty one", asyn
   const store = join(s.env.XDG_STATE_HOME, "atex", "projects", s.id, "notes.json");
   writeFileSync(store, "{ not json");
   const p = await provider(s.env);
-  const anchor = { path: `${s.id}/pages`, contentHash: shown(s), selectors: [{ kind: "page", page: 1 }] };
+  const { path, contentHash } = await reviewIdentity(p, s.id);
+  const anchor = { path, contentHash, selectors: [{ kind: "page", page: 1 }] };
   expect(await p.action({ action: "comment", project: s.id, anchor, body: "x" })).toMatchObject({ ok: false, error: expect.stringContaining("cannot be read") });
   expect(await p.action({ action: "comment", project: s.id, anchor: { selectors: "bad" }, body: "x" })).toMatchObject({ ok: false });
   expect(readFileSync(store, "utf8")).toBe("{ not json");
@@ -240,4 +249,35 @@ test("setup console leaves a link or a non-atex file at the registration path al
   expect((await s.cli("setup", "console", "--apply")).code).toBe(2);
   expect((await s.cli("setup", "console", "--undo")).code).toBe(2);
   expect(readFileSync(join(s.home, "elsewhere.json"), "utf8")).toBe("{}");
+});
+
+
+test("a comment binds to the ordered displayed pages even when the PDF hash stays the same", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  await s.cli("check");
+  await s.cli("render", "--pages", "1");
+  const p = await provider(s.env);
+  const comment = (doc: Awaited<ReturnType<typeof reviewIdentity>>, body: string) =>
+    p.action({ action: "comment", project: s.id, body, anchor: { path: doc.path, contentHash: doc.contentHash, selectors: [{ kind: "page", page: 1 }] } });
+  const first = await reviewIdentity(p, s.id);
+
+  await s.cli("render", "--pages", "2");
+  const second = await reviewIdentity(p, s.id);
+  expect(second.contentHash).toBe(first.contentHash);
+  expect(second.path).not.toBe(first.path);
+  expect(await comment(first, "stale range")).toMatchObject({ ok: false, error: expect.stringContaining("reload") });
+  expect(await comment(second, "selected second page")).toMatchObject({ ok: true });
+
+  await s.cli("render", "--pages", "1-2");
+  const both = await reviewIdentity(p, s.id);
+  const dir = join(s.env.XDG_STATE_HOME, "atex", "projects", s.id);
+  rmSync(join(dir, "render", "paper-1.png"));
+  const remaining = await reviewIdentity(p, s.id);
+  expect(remaining.pages.map(page => page.label)).toEqual(["p. 2"]);
+  expect(await comment(both, "stale availability")).toMatchObject({ ok: false, error: expect.stringContaining("reload") });
+  writeFileSync(join(dir, "last", "bbox.html"), BBOX.replace("Two", "stale text"));
+  expect(await comment(remaining, "first visible slot")).toMatchObject({ ok: true });
+  expect((await s.cli("notes", "list")).json.notes.map(({ text, page, under }: { text: string; page: number; under: string | null }) => ({ text, page, under })))
+    .toEqual([{ text: "selected second page", page: 2, under: "Two" }, { text: "first visible slot", page: 2, under: null }]);
 });
