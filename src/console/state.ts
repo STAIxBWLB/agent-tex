@@ -203,6 +203,8 @@ export function readRendered(view: ProjectView, file: string, pdfSha256: string,
   return current.pdfSha256 === pdfSha256 && current.pages.some(page => page.file === file) ? bytes : null;
 }
 
+const XML_ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
 /** The words of one page of `pdftotext -bbox` output whose centre lies in a rectangle normalized to the page. */
 export function textUnder(html: string, page: number, rect: [number, number, number, number] | null): string | null {
   const pages = html.split(/<page /).slice(1);
@@ -216,7 +218,7 @@ export function textUnder(html: string, page: number, rect: [number, number, num
   for (const m of body.matchAll(/<word xMin="(-?[\d.]+)" yMin="(-?[\d.]+)" xMax="(-?[\d.]+)" yMax="(-?[\d.]+)">([^<]*)<\/word>/g)) {
     const cx = (Number(m[1]) + Number(m[3])) / 2 / w;
     const cy = (Number(m[2]) + Number(m[4])) / 2 / h;
-    if (cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1) words.push(m[5]!.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\""));
+    if (cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1) words.push(m[5]!.replace(/&(amp|lt|gt|quot|apos);/g, (_, entity: string) => XML_ENTITIES[entity]!));
   }
   return words.join(" ").slice(0, NOTE_TEXT_MAX);
 }
