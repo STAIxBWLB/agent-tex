@@ -6,11 +6,12 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { lock, projectId, type Receipt } from "../build.ts";
 import type { CheckReport } from "../check/run.ts";
-import { ConfigError, loadConfig } from "../config.ts";
+import { canonicalDirectory, ConfigError, loadConfig } from "../config.ts";
 import { OUTPUT_CAPS, type Result } from "../protocol.ts";
 
 type Env = Record<string, string | undefined>;
 const JSON_MAX = 8 << 20;
+const NOTES_JSON_MAX = 32 << 20;
 export const ASSET_MAX = OUTPUT_CAPS.png;
 export const PROJECTS_MAX = 200;
 export const NOTES_MAX = 500;
@@ -46,10 +47,14 @@ function absent(path: string): boolean {
 }
 
 /** Write through a sibling temporary file and a rename, so a reader never sees half a file. */
-function writeJson(path: string, value: unknown): void {
+function writeJson(path: string, value: unknown, notesLimit?: number): void {
+  const payload = `${JSON.stringify(value, null, 2)}\n`;
+  if (notesLimit !== undefined && Buffer.byteLength(payload) > notesLimit) {
+    throw new NotesError("the notes have reached the storage size limit", "back up the notes before starting a new store");
+  }
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temp = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+  writeFileSync(temp, payload, { flag: "wx", mode: 0o600 });
   renameSync(temp, path);
 }
 
@@ -99,16 +104,6 @@ export function updateProjects(env: Env, update: (projects: ProjectEntry[]) => P
     writeJson(path, { v: 1, projects });
     return projects;
   } finally { release(); }
-}
-
-/** Resolve existing directory ancestors even when the configured leaf does not exist yet. */
-function canonicalDirectory(dir: string): string {
-  try { return realpathSync(dir); }
-  catch (error) {
-    const parent = dirname(dir);
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === dir) throw error;
-    return join(canonicalDirectory(parent), basename(dir));
-  }
 }
 
 /** Explicit CLI commands may read the project to declare or refresh its console metadata. */
@@ -277,13 +272,13 @@ export class NotesError extends Error {
 export function loadNotes(view: ProjectView): Note[] {
   if (!view.project || absent(notesFile(view))) return [];
   const folder = stateFolder(view.project.stateDir, dirname(view.last));
-  const data = folder ? readJson<{ notes?: unknown }>(join(folder, "notes.json")) : null;
+  const data = folder ? readJson<{ notes?: unknown }>(join(folder, "notes.json"), NOTES_JSON_MAX) : null;
   if (!data || !Array.isArray(data.notes)) throw new NotesError(`${notesFile(view)} cannot be read`, "restore it from a backup or move it away; atex never overwrites it");
   return (data.notes as Note[]).slice(0, NOTES_MAX);
 }
 
 /** Read, change and write the notes under a lock on their folder, so concurrent writers never lose an update. */
-function updateNotes<T>(view: ProjectView, change: (notes: Note[]) => T): T {
+function updateNotes<T>(view: ProjectView, change: (notes: Note[]) => T, max = NOTES_JSON_MAX): T {
   const dir = view.project && stateFolder(view.project.stateDir, dirname(notesFile(view)));
   if (!dir) {
     throw new NotesError("the notes folder resolves outside the state location", "restore the state folder before changing notes");
@@ -297,7 +292,7 @@ function updateNotes<T>(view: ProjectView, change: (notes: Note[]) => T): T {
   try {
     const notes = loadNotes(view);
     const result = change(notes);
-    writeJson(join(dir, "notes.json"), { v: 1, notes });
+    writeJson(join(dir, "notes.json"), { v: 1, notes }, max);
     return result;
   } finally { release(); }
 }
@@ -328,7 +323,7 @@ export function addNote(view: ProjectView, fields: { page: number; rect: Note["r
     }
     notes.push(note);
     return note;
-  });
+  }, NOTES_JSON_MAX - 4096); // Leave room for resolving every existing note.
 }
 
 export function resolveNote(view: ProjectView, id: string): Note | null {

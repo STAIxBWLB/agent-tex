@@ -5,6 +5,7 @@ import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } 
 import { basename, join, resolve } from "node:path";
 import { build, fail, projectId, type AfterBuild, type BuildIo } from "./build.ts";
 import { renderRender } from "./output.ts";
+import { canonicalDirectory } from "./config.ts";
 import { builtFloatMap, paperPreflight } from "./floats/command.ts";
 import type { FloatTile, RenderJob } from "./protocol.ts";
 
@@ -227,16 +228,19 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
           omitted ? omitted.next : "rerun atex render; if it repeats, run atex env check and report it with the image version");
       }
       const defaultDir = resolve(ctx.cfg.stateDir, "projects", projectId(ctx.cfg.root), "render");
-      const dir = out ? resolve(cwd, out) : defaultDir;
-      const isDefault = dir === defaultDir;
+      let dir = out ? resolve(cwd, out) : defaultDir;
       let report: RenderReport;
       const selected = selection.pages;
       const outputs = selected ? new Map([...ctx.files].filter(([name]) => {
         if (!name.startsWith("render/")) return false;
         return floatSheet ? name.endsWith("-sheet.png") : selected.has(Number(/-(\d+)\.png$/.exec(name)?.[1]));
       })) : ctx.files;
-      const pdfSha256 = isDefault ? ctx.result.outputs[0]?.sha256 ?? null : undefined;
-      try { report = writeRender(outputs, dir, isDefault, renameSync, pdfSha256); }
+      try {
+        dir = canonicalDirectory(dir);
+        const isDefault = dir === canonicalDirectory(defaultDir);
+        const pdfSha256 = isDefault ? ctx.result.outputs[0]?.sha256 ?? null : undefined;
+        report = writeRender(outputs, dir, isDefault, renameSync, pdfSha256);
+      }
       catch (error) {
         if (error instanceof RestoreError) return fail(tio, 3, `could not write the page images, and ${error.message}`, `move the files in ${error.kept} back into ${error.dir}`);
         return fail(tio, 3, `could not write the page images or their render metadata (${(error as NodeJS.ErrnoException).code ?? String(error)})`, "check that the output directory is writable, or choose another --out");

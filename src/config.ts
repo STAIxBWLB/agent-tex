@@ -120,6 +120,16 @@ export function parseVenue(value: unknown, where: string, inTemplate = false): V
   };
 }
 
+/** Resolve existing directory ancestors even when the configured leaf does not exist yet. */
+export function canonicalDirectory(dir: string): string {
+  try { return realpathSync(dir); }
+  catch (error) {
+    const parent = dirname(dir);
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === dir) throw error;
+    return join(canonicalDirectory(parent), basename(dir));
+  }
+}
+
 export function findRoot(cwd: string): string {
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
     if (existsSync(join(dir, "atex.toml"))) return dir;

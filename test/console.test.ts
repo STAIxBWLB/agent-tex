@@ -468,3 +468,22 @@ test("console setup and undo report registration lock contention as an environme
   } finally { release(); }
   expect((await s.cli("setup", "console", "--apply")).code).toBe(0);
 });
+
+
+test("render through an output alias keeps the default render manifest current", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  expect((await s.cli("render", "--pages", "1")).code).toBe(0);
+  const oldHash = shown(s);
+  const dir = join(s.env.XDG_STATE_HOME, "atex", "projects", s.id, "render");
+  const alias = join(s.home, "render-alias");
+  symlinkSync(dir, alias);
+  s.state.build = 2;
+  expect((await s.cli("render", "--out", alias, "--pages", "2")).code).toBe(0);
+  expect(shown(s)).not.toBe(oldHash);
+  expect(existsSync(join(dir, "paper-1.png"))).toBe(false);
+  const p = await provider(s.env);
+  const review = await reviewIdentity(p, s.id);
+  expect(review.contentHash).toBe(shown(s));
+  expect(review.pages.map(page => page.label)).toEqual(["p. 2"]);
+});
