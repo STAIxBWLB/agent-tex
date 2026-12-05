@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.4.1] - 2026-12-05
+
 - Dependencies: `@staix/cli-output` 0.1.6 (Indic conjunct and Lam-Alef widths) and `@staix/agent-hosts` 0.7.0 (adds the `kiro` host; atex does not offer it as a setup target yet).
 
 ## [0.4.0] - 2026-12-05
