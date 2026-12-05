@@ -48,8 +48,8 @@ function runner(state: { build: number; fail?: boolean }): Runner {
   };
 }
 
-function setup(main = "paper.tex") {
-  const home = project({ [`work/${main}`]: "\\documentclass{article}\n\\begin{document}\nSee \\ref{sec:x}.\n\\end{document}\n" });
+function setup(mainFile = "paper.tex") {
+  const home = project({ [`work/${mainFile}`]: "\\documentclass{article}\n\\begin{document}\nSee \\ref{sec:x}.\n\\end{document}\n" });
   const root = join(home, "work");
   const env = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), AGENTHUB_HOME: join(home, "agenthub") };
   const state = { build: 1, fail: false };
