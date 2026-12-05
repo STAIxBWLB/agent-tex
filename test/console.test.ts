@@ -434,3 +434,19 @@ test("the Pages panel serves renderer filenames containing spaces and non-ASCII 
   expect(await p.asset!({ id })).toMatchObject({ mime: "image/png", name: filename });
   expect(await p.asset!({ id: pageAssetId(s.id, pdf, "../실험 결과 #1-1.png") })).toBeNull();
 });
+
+
+test("adding a project through a directory alias uses the build's canonical state and deduplicates", async () => {
+  const s = setup();
+  const alias = join(s.home, "alias");
+  symlinkSync(s.root, alias);
+  const file = join(s.env.XDG_CONFIG_HOME, "atex", "console.json");
+  mkdirSync(join(s.env.XDG_CONFIG_HOME, "atex"), { recursive: true });
+  writeFileSync(file, JSON.stringify({ v: 1, projects: [alias, s.root] }));
+  expect(await s.cli("console", "add", alias)).toMatchObject({ code: 0, json: { projects: [s.root] } });
+  expect(await s.cli("console", "add", s.root)).toMatchObject({ code: 0, json: { projects: [s.root] } });
+  expect((await s.cli("render", "--pages", "1")).code).toBe(0);
+  const p = await provider(s.env);
+  expect((await reviewIdentity(p, s.id)).pages.map(p => p.label)).toEqual(["p. 1"]);
+  expect((await p.asset!({ id: `${s.id}/pdf` }))?.mime).toBe("application/pdf");
+});

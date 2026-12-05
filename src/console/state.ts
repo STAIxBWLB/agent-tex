@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { lock, projectId, type Receipt } from "../build.ts";
 import type { CheckReport } from "../check/run.ts";
 import { ConfigError, loadConfig } from "../config.ts";
@@ -101,10 +101,26 @@ export function updateProjects(env: Env, update: (projects: ProjectEntry[]) => P
   } finally { release(); }
 }
 
+/** Resolve existing directory ancestors even when the configured leaf does not exist yet. */
+function canonicalDirectory(dir: string): string {
+  try { return realpathSync(dir); }
+  catch (error) {
+    const parent = dirname(dir);
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === dir) throw error;
+    return join(canonicalDirectory(parent), basename(dir));
+  }
+}
+
 /** Explicit CLI commands may read the project to declare or refresh its console metadata. */
 export function inspectProject(root: string, env: Env): ConsoleProject {
-  const cfg = loadConfig({ cwd: root, env });
-  return { root: cfg.root, stateDir: resolve(cfg.stateDir), outputs: cfg.outputs, variant: cfg.variants[0]?.name ?? null };
+  const cfg = loadConfig({ cwd: realpathSync(root), env });
+  return {
+    root: realpathSync(cfg.root),
+    stateDir: canonicalDirectory(resolve(cfg.stateDir)),
+    // Build publication replaces the final PDF entry rather than following a link at its name.
+    outputs: cfg.outputs.map(path => join(canonicalDirectory(dirname(path)), basename(path))),
+    variant: cfg.variants[0]?.name ?? null,
+  };
 }
 
 function unavailable(root: string, error: string): ProjectView {
