@@ -6,7 +6,7 @@ import { assertPackageFiles, distTagFor, inspectStaged, releaseSection } from ".
 import { main } from "../src/cli.ts";
 import pkg from "../package.json";
 
-const FILES = ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "bin/atex.js", "src/cli.ts", "src/index.ts", "templates/LICENSES.md", "templates/article/template.toml"];
+const FILES = ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "bin/atex.js", "src/cli.ts", "src/index.ts", "templates/LICENSES.md", "templates/article/template.toml", "skills/tex/SKILL.md"];
 
 test("dist-tag follows the prerelease marker", () => {
   expect(distTagFor("0.1.0")).toBe("latest");

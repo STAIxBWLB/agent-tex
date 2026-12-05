@@ -2,6 +2,7 @@
 import { IMAGE, imageRef } from "./image.ts";
 import { TOOLS } from "./mcp-tools.ts";
 import { commandList } from "./output.ts";
+import { SKILL_NAME } from "./setup.ts";
 import { version } from "../package.json";
 
 /** Versions of the formats other tools read: atex.toml, the container stream protocol and the build receipt. */
@@ -15,6 +16,8 @@ export interface Manifest {
   formats: typeof FORMATS;
   image: { ref: string; repo: string; tag: string; digest: string };
   mcp: { server: "atex"; tools: { name: string; readOnly: boolean }[] };
+  /** Issue #12: the skill shipped with this version (atex skill export). */
+  skills: { name: string; version: string }[];
 }
 
 export function manifest(): Manifest {
@@ -22,5 +25,6 @@ export function manifest(): Manifest {
     v: 1, name: "atex", version, commands: commandList(), formats: { ...FORMATS },
     image: { ref: imageRef(), ...IMAGE },
     mcp: { server: "atex", tools: TOOLS.map(tool => ({ name: tool.name, readOnly: tool.annotations.readOnlyHint })) },
+    skills: [{ name: SKILL_NAME, version }],
   };
 }
