@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { DEFAULT_CHECK, isCheckCode, venueBlocking, type CheckConfig, type VenueConfig } from "./check/codes.ts";
 
 import { beamerVariant } from "./beamer/variants.ts";
+import { DEFAULT_FLOATS, type FloatChecks } from "./check/floats.ts";
 import { DEFAULT_DENSE_CHARS, type SlideChecks } from "./check/slides.ts";
 
 export const ENGINES = ["pdflatex", "xelatex", "lualatex"] as const;
@@ -19,6 +20,7 @@ export interface Config {
   engine: Engine;
   documentClass: string | null;
   slides?: SlideChecks;
+  floats: FloatChecks;
   variants: Variant[];
   dateEpoch: number;
   shellEscape: "restricted" | "unrestricted";
@@ -210,7 +212,7 @@ export function loadConfig(opts: LoadOptions): Config {
   check(data, "atex.toml", {
     main: str, engine: v => (ENGINES as readonly unknown[]).includes(v), out: str, date: v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v),
     shellEscape: v => v === "restricted" || v === "unrestricted", latexmkrc: bool, variants: v => Array.isArray(v) && v.every(isTable), snapshot: isTable, check: isTable, slides: isTable,
-    venue: isTable, template: v => typeof v === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(v),
+    venue: isTable, floats: isTable, template: v => typeof v === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(v),
   }, hint);
   const venue = data.venue === undefined ? undefined : parseVenue(data.venue, "atex.toml");
 
@@ -260,6 +262,18 @@ export function loadConfig(opts: LoadOptions): Config {
     throw new ConfigError("atex.toml [check]: bodyEndLabel needs maxPages", "set maxPages, or remove bodyEndLabel");
   }
 
+  const floatTable = isTable(data.floats) ? data.floats : {};
+  check(floatTable, "atex.toml [floats]", {
+    expected: v => strs(v) && (v as string[]).every(label => /^[^{}\\%#,\s]{1,128}$/.test(label)),
+    maxDistance: v => typeof v === "number" && Number.isSafeInteger(v) && v >= 0,
+    minTextChars: posInt,
+  }, "list label names in expected, use a nonnegative integer for maxDistance and a positive integer for minTextChars");
+  const floats: FloatChecks = {
+    expected: floatTable.expected as string[] | undefined ?? [],
+    maxDistance: floatTable.maxDistance as number | undefined ?? DEFAULT_FLOATS.maxDistance,
+    minTextChars: floatTable.minTextChars as number | undefined ?? DEFAULT_FLOATS.minTextChars,
+  };
+
   const snap = isTable(data.snapshot) ? data.snapshot : {};
   check(snap, "atex.toml [snapshot]", { exclude: strs, extra: v => Array.isArray(v) && v.every(isTable), maxBytes: posInt, maxFiles: posInt }, hint);
   const extra: Extra[] = [];
@@ -287,7 +301,7 @@ export function loadConfig(opts: LoadOptions): Config {
   if (!Number.isInteger(dateEpoch) || dateEpoch < 0) throw new ConfigError(`atex.toml: date ${String(data.date)} is not a valid day`, "write date as YYYY-MM-DD");
 
   return {
-    root, main, engine: (data.engine as Engine | undefined) ?? detectEngine(text), documentClass: cls, variants, slides, dateEpoch,
+    root, main, engine: (data.engine as Engine | undefined) ?? detectEngine(text), documentClass: cls, variants, slides, floats, dateEpoch,
     shellEscape: (data.shellEscape as Config["shellEscape"] | undefined) ?? "restricted", latexmkrc: data.latexmkrc === true, outputs,
     snapshot: { exclude: (snap.exclude as string[] | undefined) ?? [], extra, maxBytes: (snap.maxBytes as number | undefined) ?? 200 << 20, maxFiles: (snap.maxFiles as number | undefined) ?? 5000 },
     ...userConfig(env),

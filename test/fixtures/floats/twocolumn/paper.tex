@@ -1,0 +1,13 @@
+\documentclass[twocolumn]{article}
+\usepackage{hyperref}
+\begin{document}
+\section{Two columns}
+The wide figure is referenced here, Figure~\ref{fig:wide}.
+\begin{figure*}[t]
+\centering\rule{8cm}{1cm}
+\caption{Wide starred figure.}\label{fig:wide}
+\end{figure*}
+\newpage
+Body text in the second column and following pages.
+\clearpage
+\end{document}

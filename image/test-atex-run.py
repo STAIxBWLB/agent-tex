@@ -6,6 +6,7 @@ Usage: python3 image/test-atex-run.py
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import sys
 import tarfile
@@ -80,6 +81,9 @@ CASES = {
     "invalid Beamer notes mode": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "beamer": true, "variants": [{"name": "x", "beamerNotes": "bad"}]}', "file"), ("src/a.tex", b"x", "file")), "invalid Beamer notes mode"),
     "render dpi out of range": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "render": {"first": 1, "last": 1, "dpi": 2000, "sheet": false}}', "file"), ("src/a.tex", b"x", "file")), "job.render"),
     "render with extra keys": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "render": {"first": 1, "last": 1, "dpi": 110, "sheet": false, "out": "/"}}', "file"), ("src/a.tex", b"x", "file")), "job.render"),
+    "float sheet with sheet disabled": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "render": {"first": 1, "last": 1, "dpi": 110, "sheet": false, "floatSheet": [{"page": 1, "label": "Figure 1"}]}}', "file"), ("src/a.tex", b"x", "file")), "job.render.floatSheet"),
+    "float sheet with invalid tile": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "render": {"first": 1, "last": 1, "dpi": 110, "sheet": true, "floatSheet": [{"page": 0, "label": "Figure 1"}]}}', "file"), ("src/a.tex", b"x", "file")), "job.render.floatSheet"),
+    "float sheet with control label": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "render": {"first": 1, "last": 1, "dpi": 110, "sheet": true, "floatSheet": [{"page": 1, "label": "bad\\nlabel"}]}}', "file"), ("src/a.tex", b"x", "file")), "job.render.floatSheet"),
     "unknown mode": (tar((".atex/job.json", b'{"v": 1, "mode": "shell"}', "file"),), "job.mode"),
     "compare with build fields": (tar((".atex/job.json", b'{"v": 1, "mode": "compare", "main": "a.tex"}', "file"),), "job.mode"),
     "compare with sources": (tar((".atex/job.json", b'{"v": 1, "mode": "compare"}', "file"), ("src/a.tex", b"x", "file")), "does not belong"),
@@ -153,6 +157,76 @@ def beamer_sheet_ok():
     return ok
 
 
+def qpdf_links_ok():
+    """Exercise named destinations and annotation targets against the qpdf JSON shape."""
+    data = {
+        "pages": [{"object": "4 0 R"}, {"object": "5 0 R"}],
+        "qpdf": [{"jsonversion": 2}, {
+            "obj:1 0 R": {"value": {"/Type": "/Catalog", "/Names": "6 0 R"}},
+            "obj:2 0 R": {"value": {"/D": ["5 0 R", "/Fit"]}},
+            "obj:3 0 R": {"value": {"/S": "/GoTo", "/D": "u:target"}},
+            "obj:4 0 R": {"value": {"/Annots": "11 0 R"}},
+            "obj:5 0 R": {"value": {}},
+            "obj:6 0 R": {"value": {"/Dests": "9 0 R"}},
+            "obj:7 0 R": {"value": {"/Subtype": "/Link", "/Dest": "u:target"}},
+            "obj:8 0 R": {"value": {"/Subtype": "/Text", "/A": "3 0 R"}},
+            "obj:9 0 R": {"value": {"/Names": "10 0 R", "/Kids": ["9 0 R"]}},
+            "obj:10 0 R": {"value": ["u:target", "2 0 R"]},
+            "obj:11 0 R": {"value": ["7 0 R", "8 0 R"]},
+            "trailer": {"value": {"/Root": "1 0 R"}},
+        }],
+    }
+    expected = {"links": [{"page": 1, "dest": "target"}], "dests": {"target": 2}}
+    with tempfile.TemporaryDirectory() as work:
+        use(work)
+        result = {"omitted": []}
+        archive_out = io.BytesIO()
+
+        def fake_tool(cmd, path, **_kwargs):
+            # Like tool(), opening stdout requires its parent directory to exist before qpdf starts.
+            with open(path, "w", encoding="utf-8") as output:
+                if cmd[0] == "qpdf":
+                    json.dump(data, output)
+            return 0
+
+        with patch.object(atex_run, "tool", fake_tool), tarfile.open(fileobj=archive_out, mode="w") as archive:
+            atex_run.run_checks(archive, [("paper", "default", "paper.pdf")], work, "paper.tex", {}, result)
+        archive_out.seek(0)
+        with tarfile.open(fileobj=archive_out) as archive:
+            got = json.load(archive.extractfile("links/paper.json"))
+    ok = got == expected and {"path": "links/paper.json", "exitCode": 0} in result["tools"]
+    print(f"{'ok  ' if ok else 'FAIL'} qpdf named destinations and GoTo annotations" + ("" if ok else f": {got!r}"))
+    return ok
+
+
+def float_sheet_ok():
+    """Check that each float page is rendered and its supplied label reaches montage."""
+    with tempfile.TemporaryDirectory() as work:
+        use(work)
+        calls = []
+
+        def fake_tool(cmd, *_args, **_kwargs):
+            calls.append(cmd)
+            target = cmd[-1] + ".png" if cmd[0] == "pdftoppm" else cmd[-1]
+            with open(target, "wb") as f:
+                f.write(b"PNG")
+            return 0
+
+        output = io.BytesIO()
+        render = {"first": 1, "last": 2, "dpi": 200, "sheet": True,
+                  "floatSheet": [{"page": 2, "label": "Figure 100% @literal, tab:overview"}]}
+        with patch.object(atex_run, "tool", fake_tool), tarfile.open(fileobj=output, mode="w") as archive:
+            atex_run.run_render(archive, [("paper", "default", "paper.pdf")], render, {},
+                                {"outputs": [{"pages": 2}], "omitted": []})
+        montage = calls[-1]
+        labels = [montage[i + 1] for i, arg in enumerate(montage) if arg == "-label"]
+        sheet_pages = [cmd[cmd.index("-f") + 1] for cmd in calls if cmd[0] == "pdftoppm"]
+        label_arg = labels[0] if labels else ""
+    ok = label_arg == "Float: Figure 100%% @literal, tab:overview" and sheet_pages == ["1", "2", "2"]
+    print(f"{'ok  ' if ok else 'FAIL'} float sheet uses literal labelled page tiles" + ("" if ok else f": label={label_arg!r}, pages={sheet_pages!r}"))
+    return ok
+
+
 def main():
     failures = 0
     for label, (payload, expected) in CASES.items():
@@ -162,6 +236,8 @@ def main():
         print(f"{'ok  ' if ok else 'FAIL'} {label}" + ("" if ok else f": exit {code}, stderr {err!r}"))
     failures += not sync_ok()
     failures += not beamer_sheet_ok()
+    failures += not qpdf_links_ok()
+    failures += not float_sheet_ok()
     atex_run.INPUT_ENTRIES_MAX = 2
     code, err = run(tar((".atex/job.json", JOB, "file"), ("src/a.tex", b"x", "file"), ("src/b.tex", b"x", "file")))
     ok = code == 2 and "exceeds" in err and "next: " in err

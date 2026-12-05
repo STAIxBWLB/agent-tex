@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { cpSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { build } from "../src/build.ts";
 import { main, type Io } from "../src/cli.ts";
 import { exec } from "../src/env.ts";
 import { env, project } from "./helpers.ts";
@@ -10,6 +11,7 @@ const IMAGE = process.env.ATEX_TEST_IMAGE;
 const CLI = process.env.ATEX_TEST_CLI ?? "docker";
 const LONG = 600_000;
 const PAPER = join(import.meta.dir, "fixtures", "check", "paper");
+const FLOATS = join(import.meta.dir, "fixtures", "floats");
 
 async function atex(root: string, args: string[]) {
   const [repo, tag] = IMAGE!.split(":");
@@ -128,5 +130,93 @@ describe.skipIf(!IMAGE)("venue rules in the container (issue #14)", () => {
     const a4 = await atex(root, ["check"]);
     expect(a4.code).toBe(1);
     expect(a4.json.findings.filter((f: { code: string }) => f.code === "page-size")).toMatchObject([{ page: 1, severity: "blocking" }]);
+  }, LONG);
+});
+
+describe.skipIf(!IMAGE)("float mapping and rendering in the container (issue #15)", () => {
+  function floatPaper(name: string): string {
+    const root = project({});
+    cpSync(join(FLOATS, name), root, { recursive: true });
+    return root;
+  }
+
+  test("AC1: maps all three figures and two tables with and without hyperref", async () => {
+    const plain = await atex(floatPaper("map-plain"), ["floats"]);
+    const linkedRoot = floatPaper("map-hyperref");
+    const [repo, tag] = IMAGE!.split(":");
+    const code = await build({ cwd: linkedRoot, env: env(linkedRoot), job: { check: true }, after: ctx => {
+      const decode = new TextDecoder();
+      const aux = decode.decode(ctx.files.get("aux/paper.aux"));
+      const linksEntry = ctx.files.get("links/paper.json");
+      const entry = aux.split("\n").find(line => line.includes("\\newlabel{fig:alpha}"));
+      const listEntry = aux.split("\n").find(line => line.includes("\\contentsline") && line.includes("Alpha"));
+      const tool = ctx.result.tools?.find(item => item.path === "links/paper.json");
+      console.log("T1 float evidence:", entry, listEntry, JSON.stringify(tool), linksEntry ? decode.decode(linksEntry).slice(0, 1200) : "(no link output)");
+      expect(tool?.exitCode).toBe(0);
+      expect(entry).toBeDefined();
+      const links = JSON.parse(decode.decode(linksEntry)) as { links: { page: number; dest: string }[]; dests: Record<string, number> };
+      const link = links.links.find(item => item.page === 1 && links.dests[item.dest] === 2);
+      expect(link).toBeDefined();
+      expect(entry).toContain(link!.dest);
+      expect(listEntry).toContain(link!.dest);
+      return 0;
+    } }, { out: () => {}, err: () => {}, exec, cli: CLI, image: { repo: repo!, tag: tag ?? "latest", digest: "" } });
+    expect(code).toBe(0);
+    const linked = await atex(linkedRoot, ["floats"]);
+    const snapshot = (result: typeof plain) => result.json.rows.map((row: { kind: string; number: string | number; label: string | null; page: number | null }) => ({
+      kind: row.kind, number: row.number, label: row.label, page: row.page,
+    }));
+
+    expect(plain.code).toBe(0);
+    expect(linked.code).toBe(0);
+    expect(linked.json.placement).toBe("links");
+    expect(snapshot(plain)).toEqual([
+      { kind: "figure", number: "1", label: "fig:alpha", page: 2 },
+      { kind: "figure", number: "2", label: "fig:beta", page: 3 },
+      { kind: "figure", number: "3", label: "fig:gamma", page: 4 },
+      { kind: "table", number: "1", label: "tab:summary", page: 5 },
+      { kind: "table", number: "2", label: "tab:details", page: 6 },
+    ]);
+    expect(snapshot(linked)).toEqual(snapshot(plain));
+  }, LONG);
+
+  test("AC2: reports unreferenced, distant and post-body floats with their labels", async () => {
+    const root = floatPaper("misplaced");
+    writeFileSync(join(root, "atex.toml"), '[check]\nmaxPages = 20\nbodyEndLabel = "body-end"\n');
+    const result = await atex(root, ["check"]);
+    const findings = result.json.findings.filter((f: { code: string }) => ["float-unreferenced", "float-far-from-reference", "float-after-body"].includes(f.code));
+    expect(findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "float-unreferenced", message: expect.stringContaining("fig:unreferenced") }),
+      expect.objectContaining({ code: "float-far-from-reference", message: expect.stringContaining("fig:far") }),
+      expect.objectContaining({ code: "float-after-body", message: expect.stringContaining("fig:unreferenced") }),
+    ]));
+  }, LONG);
+
+  test("AC4: renders only the page for a selected float and returns label, page and PNG path", async () => {
+    const root = floatPaper("map-hyperref");
+    const map = await atex(root, ["floats"]);
+    const selected = map.json.rows.find((row: { label: string }) => row.label === "fig:alpha");
+    const rendered = await atex(root, ["render", "--labels", "fig:alpha", "--dpi", "50"]);
+    expect(rendered.code).toBe(0);
+    expect(rendered.json.floats).toEqual([expect.objectContaining({ label: "fig:alpha", page: selected.page, path: expect.any(String) })]);
+    const path = rendered.json.floats[0].path as string;
+    expect(path.startsWith(root + "/")).toBe(false);
+    expect(readFileSync(path).subarray(1, 4).toString()).toBe("PNG");
+  }, LONG);
+
+  test("the float contact sheet is a PNG, with no individual page images", async () => {
+    const root = floatPaper("map-hyperref");
+    const result = await atex(root, ["render", "--sheet", "--floats"]);
+    expect(result.code).toBe(0);
+    expect(result.json.pages).toEqual([]);
+    expect(readFileSync(result.json.sheet).subarray(1, 4).toString()).toBe("PNG");
+  }, LONG);
+
+  test("AC7: maps a starred float in a two-column document", async () => {
+    const result = await atex(floatPaper("twocolumn"), ["floats"]);
+    expect(result.code).toBe(0);
+    expect(result.json.rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "figure", number: "1", label: "fig:wide", page: expect.any(Number) }),
+    ]));
   }, LONG);
 });

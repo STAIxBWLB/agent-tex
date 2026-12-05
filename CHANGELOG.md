@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Float placement (#15): `atex floats` maps figures and tables, `atex check` checks their placement and expected labels, and `atex render` selects float pages or creates a labelled contact sheet.
 - The `tex` skill (#12): `skills/tex/` drives the CLI alone; `atex skill export --out DIR | --install AGENT` and `atex skill status`; `atex setup` also links the skill; `atex manifest` lists it; `scripts/check-skill.ts` keeps it in line with the CLI.
 - Pin `@staix/mcp-stdio` 1.4.1 for image-result validation and compatibility when the handler and server load separate copies.
 - Environment image `2026.6`, pinned in `src/image.ts`: `atex-run` with the `bbl` and `bibtex` job fields that `atex pack` needs (#11). Older images refuse them.

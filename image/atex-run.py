@@ -8,9 +8,9 @@ stdout: tar with `result.json`, `out/<name>.pdf` (only when every variant built)
 The /work volume keeps `src/` and the intermediates between builds; sources missing from a new snapshot are deleted.
 stderr: progress (latexmk output).
 Optional job fields (issue #5), refused by older images as unsupported fields:
-  check: true   adds check/<name>.{pdfinfo,pdffonts,chktex}.txt, check/<name>.bbox.html and aux/<name>.aux after a successful build,
+  check: true   adds check/<name>.{pdfinfo,pdffonts,chktex}.txt, check/<name>.bbox.html, aux/<name>.aux and links/<name>.json after a successful build,
                 and result.json "tools": [{path, exitCode}] (124 timeout, 127 tool missing) so the host never reads a failed tool as clean.
-  render: {first, last, dpi, sheet}   adds render/<name>-<page>.png (first variant only) and render/<name>-sheet.png.
+  render: {first, last, dpi, sheet, floatSheet?}   adds render/<name>-<page>.png (first variant only) and render/<name>-sheet.png.
   bbl: true      (issue #11) adds bbl/<name>.bbl after a successful build, when the build left one.
   bibtex: false  (issue #11) runs latexmk with -bibtex-: no BibTeX or Biber, a .bbl among the sources is used as is.
   mode: "compare"   takes cmp/a.pdf and cmp/b.pdf instead of sources and returns compare/a.txt and compare/b.txt.
@@ -208,7 +208,7 @@ def check_job(job):
         raise InputError("job.dateEpoch must be a non-negative integer")
     render = job.get("render")
     if render is not None:
-        ints = isinstance(render, dict) and {"first", "last", "dpi", "sheet"} <= set(render) <= {"first", "last", "dpi", "sheet", "frames"} and all(
+        ints = isinstance(render, dict) and {"first", "last", "dpi", "sheet"} <= set(render) <= {"first", "last", "dpi", "sheet", "frames", "floatSheet"} and all(
             isinstance(render[k], int) and not isinstance(render[k], bool) for k in ("first", "last", "dpi"))
         if not ints or not isinstance(render["sheet"], bool) or not (1 <= render["first"] <= render["last"]) \
                 or render["last"] - render["first"] >= RENDER_PAGES_MAX or not (30 <= render["dpi"] <= 300):
@@ -218,6 +218,15 @@ def check_job(job):
             if not job.get("beamer") or not isinstance(frames, list) or not (1 <= len(frames) <= RENDER_PAGES_MAX) or any(
                     type(n) is not int or not (1 <= n <= 99999) for n in frames) or len(set(frames)) != len(frames):
                 raise InputError("job.render.frames needs up to 20 distinct positive Beamer frame numbers")
+        if "floatSheet" in render:
+            tiles = render["floatSheet"]
+            if not render["sheet"] or not isinstance(tiles, list) or not (1 <= len(tiles) <= 200) or any(
+                    not isinstance(tile, dict) or set(tile) != {"page", "label"}
+                    or type(tile["page"]) is not int or not (1 <= tile["page"] <= 99999)
+                    or not isinstance(tile["label"], str) or not (1 <= len(tile["label"]) <= 200)
+                    or any(ord(char) < 32 or ord(char) == 127 for char in tile["label"])
+                    for tile in tiles):
+                raise InputError("job.render.floatSheet needs sheet true and 1-200 {page, label} tiles with positive pages and plain labels")
     for key in ("latexmkrc", "fresh", "check", "beamer", "bbl", "bibtex"):
         if not isinstance(job.get(key, False), bool):
             raise InputError(f"job.{key} must be true or false")
@@ -342,6 +351,120 @@ def run_checks(tar, built, cwd, main_tex, env, result, beamer=False):
         aux = os.path.join(cwd, f"{name}.aux")
         if os.path.isfile(aux):
             add_file(tar, f"aux/{name}.aux", aux, result)
+        link_path = scratch("links", f"{name}.qpdf.json")
+        link_entry = f"links/{name}.json"
+        link_code = tool(["qpdf", "--warning-exit-0", "--json=2", pdf], link_path, env=env)
+        if link_code == 0:
+            try:
+                if not os.path.isfile(link_path) or os.path.islink(link_path) or os.path.getsize(link_path) > OUTPUT_MAX["json"]:
+                    link_code = 126
+                else:
+                    with open(link_path, encoding="utf-8") as source:
+                        data = json.load(source)
+                    extracted = qpdf_links(data)
+                    with open(scratch(link_entry), "w", encoding="utf-8") as target:
+                        json.dump(extracted, target, ensure_ascii=True, separators=(",", ":"))
+            except (OSError, ValueError, TypeError):
+                link_code = 126
+        result.setdefault("tools", []).append({"path": link_entry, "exitCode": link_code})
+        if link_code == 0:
+            add_file(tar, link_entry, scratch(link_entry), result)
+
+
+def qpdf_links(data):
+    """Extract named GoTo links and destination pages from qpdf JSON format 2."""
+    if not isinstance(data, dict) or not isinstance(data.get("pages"), list) or not isinstance(data.get("qpdf"), list) or len(data["qpdf"]) != 2:
+        raise ValueError("not qpdf JSON format 2")
+    objects = data["qpdf"][1]
+    if not isinstance(objects, dict):
+        raise ValueError("qpdf objects are missing")
+    page_numbers = {}
+    for page, item in enumerate(data["pages"], 1):
+        if isinstance(item, dict) and isinstance(item.get("object"), str):
+            page_numbers[item["object"]] = page
+
+    def value(obj):
+        if isinstance(obj, str) and re.fullmatch(r"[0-9]+ [0-9]+ R", obj):
+            wrapper = objects.get("obj:" + obj)
+            if not isinstance(wrapper, dict):
+                return None
+            return wrapper.get("value", wrapper.get("stream", {}).get("dict"))
+        return obj
+
+    def destination_page(dest):
+        dest = value(dest)
+        if isinstance(dest, dict):
+            dest = dest.get("/D")
+        if isinstance(dest, list) and dest and isinstance(dest[0], str):
+            return page_numbers.get(dest[0])
+        return None
+
+    def text_name(raw):
+        if isinstance(raw, str) and raw.startswith("u:"):
+            return raw[2:]
+        return None
+
+    dests = {}
+    trailer_wrapper = objects.get("trailer")
+    trailer = value(trailer_wrapper.get("value")) if isinstance(trailer_wrapper, dict) else None
+    catalog = value(trailer.get("/Root")) if isinstance(trailer, dict) else None
+    names = value(catalog.get("/Names")) if isinstance(catalog, dict) else None
+    dest_tree = value(names.get("/Dests")) if isinstance(names, dict) else None
+    pending = [dest_tree] if dest_tree is not None else []
+    visited = set()
+    while pending:
+        raw_node = pending.pop()
+        marker = raw_node if isinstance(raw_node, str) else None
+        if marker is not None:
+            if marker in visited:
+                continue
+            visited.add(marker)
+        node = value(raw_node)
+        if not isinstance(node, dict):
+            continue
+        pairs = value(node.get("/Names"))
+        if isinstance(pairs, list):
+            for offset in range(0, len(pairs) - 1, 2):
+                key = text_name(pairs[offset])
+                page = destination_page(pairs[offset + 1])
+                if key is not None and page is not None:
+                    dests[key] = page
+        kids = value(node.get("/Kids"))
+        if isinstance(kids, list):
+            pending.extend(kids)
+    legacy = value(catalog.get("/Dests")) if isinstance(catalog, dict) else None
+    if isinstance(legacy, dict):
+        for key, dest in legacy.items():
+            page = destination_page(dest)
+            if key.startswith("/") and page is not None:
+                dests[key[1:]] = page
+
+    links = []
+    for page, item in enumerate(data["pages"], 1):
+        page_dict = value(item.get("object")) if isinstance(item, dict) else None
+        annotations = value(page_dict.get("/Annots")) if isinstance(page_dict, dict) else None
+        if not isinstance(annotations, list):
+            continue
+        for annotation in annotations:
+            annotation = value(annotation)
+            if not isinstance(annotation, dict):
+                continue
+            if annotation.get("/Subtype") != "/Link":
+                continue
+            dest = annotation.get("/Dest")
+            if dest is None:
+                action = value(annotation.get("/A"))
+                if isinstance(action, dict) and action.get("/S") == "/GoTo":
+                    dest = action.get("/D")
+            dest = value(dest)
+            if isinstance(dest, dict):
+                dest = dest.get("/D")
+            key = text_name(dest)
+            if key is None and isinstance(dest, str) and dest.startswith("/"):
+                key = dest[1:]
+            if key is not None:
+                links.append({"page": page, "dest": key})
+    return {"links": links, "dests": dests}
 
 
 def wrote_nav(cwd, name):
@@ -405,10 +528,23 @@ def run_render(tar, built, render, env, result, nav=None):
         pngs.append(stem + ".png")
     for page, path in zip(wanted, pngs):
         add_file(tar, f"render/{name}-{page}.png", path, result)
-    if not render["sheet"] or not pngs:
+    if not render["sheet"] or (not pngs and "floatSheet" not in render):
         return
     sheet = os.path.join(folder, "sheet.png")
-    if frames:
+    if "floatSheet" in render:
+        tiles = []
+        for index, tile in enumerate(render["floatSheet"], 1):
+            page = tile["page"]
+            if count is None or page > count:
+                return
+            stem = os.path.join(folder, f"float-{index}")
+            if not render_page(pdf, page, 60, stem, env):
+                return
+            # Avoid ImageMagick's @file and image-property expansion, including on images where @file is disabled.
+            label = "Float: " + tile["label"].replace("\\", "\\\\").replace("%", "%%")
+            tiles.extend(["-label", label, stem + ".png"])
+        args = ["-font", "DejaVu-Sans", "-pointsize", "16", *tiles, "-tile", "4x", "-geometry", "360x+8+8"]
+    elif frames:
         # One last overlay per frame, independent of individual page selection.
         if len(frames) > 200:
             return
