@@ -12,8 +12,9 @@ import { readTar, sha256, tar, type Job } from "../src/protocol.ts";
 import { DOC, env, project } from "./helpers.ts";
 
 const enc = new TextEncoder();
-/** The PNG signature's first four bytes and a page number. */
-const png = (n: number) => Uint8Array.of(0x89, 0x50, 0x4e, 0x47, n);
+/** A valid 1x1 PNG (IHDR, IDAT and IEND with correct CRCs). */
+const PNG_1X1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+const png = (_page: number) => PNG_1X1;
 
 /** A container stand-in: a two-page PDF and its log, plus the two page images when the job asks for a render. */
 const runner: Runner = async (_argv, input) => {
@@ -209,16 +210,20 @@ test("AC2: atex_render returns the PNGs as image content after the JSON text, an
   const [, reply] = await serveOnce({ ...io, cwd: root }, call);
   const [text, ...images] = reply.result.content;
   expect(JSON.parse(text.text)).toMatchObject({ exit: 0, truncated: [] });
-  expect(images).toEqual([1, 2].map(n => ({ type: "image", mimeType: "image/png", data: Buffer.from(png(n)).toString("base64") })));
+  expect(images).toEqual([1, 2].map(n => ({ type: "image", mimeType: "image/png", data: png(n).toString("base64") })));
 
-  const rendered = await callTool(tool("atex_render"), { pages: "1-2" }, main, io, root);
-  const all = renderImages(rendered);
-  expect(all.images.map(i => [...i.data])).toEqual([[...png(1)], [...png(2)]]);
-  // Room for exactly one 5-byte PNG (8 Base64 bytes) beside the JSON text and the reserve for the truncated row.
-  const one = renderImages(rendered, Buffer.byteLength(JSON.stringify(rendered)) + 1024 + 8);
+  // The bytes come from the render itself, not from rereading its output paths.
+  const rendered = new Map<string, Uint8Array>();
+  const value = await callTool(tool("atex_render"), { pages: "1-2" }, main, { ...io, images: (path, data) => rendered.set(path, data) }, root) as ToolResult & { result: { pages: { path: string }[] } };
+  expect([...rendered.keys()]).toEqual(value.result.pages.map(p => p.path));
+  expect(renderImages(value, rendered).images).toHaveLength(2);
+  const each = Math.ceil(PNG_1X1.length / 3) * 4;
+  const one = renderImages(value, rendered, Buffer.byteLength(JSON.stringify(value)) + 1024 + each);
   expect(one.images).toHaveLength(1);
   expect(one.value.truncated).toEqual([{ path: "images", kept: 1, total: 2 }]);
-  expect(renderImages({ ...rendered, exit: 1 }).images).toEqual([]);
-  const elsewhere = { ...rendered, result: { pages: [{ page: 1, path: join(root, "paper.tex") }], sheet: null } };
-  expect(renderImages(elsewhere)).toMatchObject({ images: [], value: { truncated: [{ path: "images", kept: 0, total: 1 }] } });
+  expect(renderImages({ ...value, exit: 1 }, rendered).images).toEqual([]);
+  const [first, second] = value.result.pages.map(p => p.path) as [string, string];
+  const broken = new Map([[first, Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 1)], [second, rendered.get(second)!]]);
+  expect(renderImages(value, broken)).toMatchObject({ images: [{ mimeType: "image/png" }], value: { truncated: [{ path: "images.unavailable", kept: 0, total: 1 }] } });
+  expect(renderImages(value, new Map()).value.truncated).toEqual([{ path: "images.unavailable", kept: 0, total: 2 }]);
 });

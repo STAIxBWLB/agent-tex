@@ -173,6 +173,8 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
         report.frameMap = map;
         if (report.sheet && map.length) report.sheetFrames = map.map(frame => frame.frame);
       }
+      // The validated container bytes that were just written, so a caller never rereads a path another render may replace.
+      for (const path of [...report.pages.map(p => p.path), ...(report.sheet ? [report.sheet] : [])]) io.images?.(path, ctx.files.get(`render/${basename(path)}`)!);
       io.out(json ? `${JSON.stringify(report)}\n` : renderRender(report, io.stdout ?? {}));
       return 0;
     },

@@ -1,8 +1,6 @@
 // atex mcp (issue #9): the tool table over MCP stdio. The loop, negotiation and argument validation live in
 // @staix/mcp-stdio, which only this file imports.
 import { ResultTooLarge, serve, withImages, type ServeOptions } from "@staix/mcp-stdio";
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
-import { isAbsolute } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import type { Io } from "./cli.ts";
 import { callTool, TOOLS, type Cli, type ToolResult } from "./mcp-tools.ts";
@@ -11,42 +9,32 @@ import { version } from "../package.json";
 const RESULT_BYTES = 1024 * 1024;
 /** Room kept beside the JSON text for the truncated row that names omitted images. */
 const IMAGE_SLACK = 1024;
-const PNG = [0x89, 0x50, 0x4e, 0x47];
+/** The eight-byte PNG signature. */
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const base64Bytes = (n: number) => Math.ceil(n / 3) * 4;
-
-/** A PNG the render report names, if it is a regular file whose Base64 fits in `room` bytes; otherwise null. */
-function readPng(path: unknown, room: number): Uint8Array | null {
-  if (typeof path !== "string" || !isAbsolute(path) || !path.endsWith(".png")) return null;
-  let fd: number;
-  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return null; }
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile() || base64Bytes(st.size) > room) return null;
-    const data = Buffer.alloc(st.size);
-    let off = 0;
-    for (let n; off < data.length && (n = readSync(fd, data, off, data.length - off, off)) > 0;) off += n;
-    return off === data.length && PNG.every((b, i) => data[i] === b) ? data : null;
-  } finally { closeSync(fd); }
-}
 
 /**
  * Issue #9 AC2: an atex_render result with its PNGs as image content, pages in order and then the contact sheet, as many
- * as fit in the result budget beside the JSON text. Images left out are reported as a truncated row with path "images".
+ * as fit in the result budget beside the JSON text. `rendered` holds the bytes the render wrote, by path, so nothing is
+ * reread from disk. Truncated rows: "images" for those the budget left out (ask for fewer pages or a lower dpi), and
+ * "images.unavailable" for those with no valid PNG bytes.
  */
-export function renderImages(value: ToolResult, resultBytes = RESULT_BYTES): { value: ToolResult; images: { data: Uint8Array; mimeType: "image/png" }[] } {
+export function renderImages(value: ToolResult, rendered: ReadonlyMap<string, Uint8Array>, resultBytes = RESULT_BYTES): { value: ToolResult; images: { data: Uint8Array; mimeType: "image/png" }[] } {
   const report = value.result as { pages?: { path?: unknown }[]; sheet?: unknown } | null;
   if (value.exit !== 0 || !report || !Array.isArray(report.pages)) return { value, images: [] };
   const paths = [...report.pages.map(p => p?.path), ...(report.sheet ? [report.sheet] : [])];
+  const valid = paths.map(path => (typeof path === "string" ? rendered.get(path) : undefined)).filter((data): data is Uint8Array => !!data && PNG.every((b, i) => data[i] === b));
   let room = resultBytes - Buffer.byteLength(JSON.stringify(value)) - IMAGE_SLACK;
   const images: { data: Uint8Array; mimeType: "image/png" }[] = [];
-  for (const path of paths) {
-    const data = readPng(path, room);
-    if (!data) continue;
+  for (const data of valid) {
+    if (base64Bytes(data.length) > room) break; // in order: a later page never appears without the ones before it
     images.push({ data, mimeType: "image/png" });
     room -= base64Bytes(data.length);
   }
-  const shown = images.length < paths.length ? { ...value, truncated: [...value.truncated, { path: "images", kept: images.length, total: paths.length }] } : value;
-  return { value: shown, images };
+  const rows: ToolResult["truncated"] = [];
+  if (images.length < valid.length) rows.push({ path: "images", kept: images.length, total: valid.length });
+  if (valid.length < paths.length) rows.push({ path: "images.unavailable", kept: 0, total: paths.length - valid.length });
+  return { value: rows.length ? { ...value, truncated: [...value.truncated, ...rows] } : value, images };
 }
 
 const INSTRUCTIONS = [
@@ -70,9 +58,10 @@ export function mcpOptions(cli: Cli, io: Io, streams: { input?: Readable; output
     name: "atex", version, instructions: INSTRUCTIONS,
     tools: TOOLS.map(({ argv: _argv, ...tool }) => tool),
     handlers: Object.fromEntries(TOOLS.map(tool => [tool.name, async (args: Record<string, unknown>, context: { cwd: string }) => {
-      const value = await callTool(tool, args, cli, io, io.cwd ?? context.cwd);
+      const rendered = new Map<string, Uint8Array>();
+      const value = await callTool(tool, args, cli, { ...io, images: (path, data) => rendered.set(path, data) }, io.cwd ?? context.cwd);
       if (tool.name !== "atex_render") return value;
-      const shown = renderImages(value);
+      const shown = renderImages(value, rendered);
       return shown.images.length ? withImages(shown.value, shown.images) : shown.value;
     }])),
     limits: { resultBytes: RESULT_BYTES },

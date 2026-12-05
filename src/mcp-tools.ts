@@ -69,7 +69,7 @@ export const TOOLS: readonly McpTool[] = [
   },
   {
     name: "atex_render",
-    description: "Build, then render pages to PNG files and return their paths. Use pages for a range or frames for Beamer frames, not both.",
+    description: "Build, then render pages to PNG files. Returns the report with their paths, followed by the pages as image content, as many as fit in the 1 MiB result (truncated row \"images\" lists the rest: ask for fewer pages or a lower dpi). Use pages for a range or frames for Beamer frames, not both.",
     inputSchema: input({
       main: MAIN,
       pages: { type: "string", pattern: "^[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?$", description: "N or N-M, at most 20 pages (default 1-3)" },
