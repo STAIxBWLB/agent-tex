@@ -40,6 +40,6 @@
   "dependencies": {
     "@staix/agent-hosts": "0.6.1",
     "@staix/cli-output": "0.1.5",
-    "@staix/mcp-stdio": "1.4.0"
+    "@staix/mcp-stdio": "1.4.1"
   }
 }
