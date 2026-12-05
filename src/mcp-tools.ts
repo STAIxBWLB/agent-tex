@@ -22,7 +22,8 @@ export interface ToolResult {
   result: unknown;
   /** The command's error text (what failed and the next step); empty on success. */
   message: string;
-  /** Every list or string that was cut to fit: where it is, how much was kept and how much there was. */
+  /** Every cut made to fit: a path into result for a list (items) or a string (characters), `message` for the error
+   *  text (characters), or an empty path when the whole result was dropped for its size (bytes). */
   truncated: { path: string; kept: number; total: number }[];
 }
 
@@ -31,6 +32,9 @@ export type Cli = (argv: string[], io: Io) => Promise<number>;
 const LIST_MAX = 200;
 const TEXT_MAX = 32 * 1024;
 const MESSAGE_MAX = 4 * 1024;
+/** Characters of a command's output kept for parsing, and bytes of a whole tool result (the server refuses 1 MiB). */
+const CAPTURE_MAX = 8 * 1024 * 1024;
+const RESULT_MAX = 768 * 1024;
 
 // The CLI parser reads a leading "-" as a flag, so no path or name may start with one.
 const text = (description: string, maxLength = 4096) => ({ type: "string", minLength: 1, maxLength, pattern: "^[^-]", description });
@@ -95,17 +99,17 @@ export const TOOLS: readonly McpTool[] = [
   },
   {
     name: "atex_new",
-    description: "Create a TeX project from a template. The target must be empty unless force is set.",
+    description: "Create a TeX project from a template. The target must be empty or absent; a non-empty one is refused.",
     inputSchema: input({
       kind: { type: "string", enum: ["paper", "slides"] },
       target: text("Folder to create, relative to dir"),
       template: text("Template id (default: article for paper, beamer for slides)", 64),
       title: LINE("Document title"),
       author: LINE("Author line"),
-      force: flag("Allow a non-empty target; generated paths are replaced, other files are kept"),
     }, ["kind", "target"]),
-    annotations: { readOnlyHint: false, destructiveHint: true },
-    argv: a => ["new", String(a.kind), String(a.target), ...opt("--template", a.template), ...opt("--title", a.title), ...opt("--author", a.author), ...opt("--force", a.force)],
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    // No force here: replacing files has no preview to fingerprint, so it stays a CLI action (issue #9).
+    argv: a => ["new", String(a.kind), String(a.target), ...opt("--template", a.template), ...opt("--title", a.title), ...opt("--author", a.author)],
   },
   {
     name: "atex_adopt",
@@ -159,15 +163,23 @@ function bound(value: unknown, path: string, cuts: ToolResult["truncated"]): unk
 export async function callTool(tool: McpTool, args: Args, cli: Cli, io: Io, cwd: string): Promise<ToolResult> {
   const argv = tool.argv(args);
   if (typeof argv === "string") return { exit: 2, result: null, message: `${tool.name}: ${argv}`, truncated: [] };
-  let out = "";
-  let err = "";
-  const exit = await cli([...argv, "--json"], {
-    ...io, out: chunk => { out += chunk; }, err: chunk => { err += chunk; },
-    cwd: resolve(cwd, typeof args.dir === "string" ? args.dir : "."),
-  });
+  // Output is counted as it arrives and kept only up to its budget, so a runaway command cannot grow the server.
+  const capture = (max: number) => {
+    const kept = { text: "", total: 0, write: (chunk: string) => { kept.total += chunk.length; if (kept.text.length < max) kept.text += chunk.slice(0, max - kept.text.length); } };
+    return kept;
+  };
+  const out = capture(CAPTURE_MAX);
+  const err = capture(MESSAGE_MAX);
+  const exit = await cli([...argv, "--json"], { ...io, out: out.write, err: err.write, cwd: resolve(cwd, typeof args.dir === "string" ? args.dir : ".") });
+  const truncated: ToolResult["truncated"] = [];
+  const message = err.text.trim();
+  if (err.total > MESSAGE_MAX) truncated.push({ path: "message", kept: MESSAGE_MAX, total: err.total });
+  const dropped = (total: number): ToolResult => ({ exit, result: null, message, truncated: [...truncated.filter(cut => cut.path === "message"), { path: "", kept: 0, total }] });
+  if (out.total > CAPTURE_MAX) return dropped(out.total);
   let result: unknown = null;
   // --json prints one JSON document; anything else is passed on as text instead of being dropped.
-  if (out.trim()) { try { result = JSON.parse(out); } catch { result = out; } }
-  const truncated: ToolResult["truncated"] = [];
-  return { exit, result: bound(result, "", truncated), message: err.trim().slice(0, MESSAGE_MAX), truncated };
+  if (out.text.trim()) { try { result = JSON.parse(out.text); } catch { result = out.text; } }
+  const value: ToolResult = { exit, result: bound(result, "", truncated), message, truncated };
+  const bytes = Buffer.byteLength(JSON.stringify(value));
+  return bytes > RESULT_MAX ? dropped(bytes) : value;
 }

@@ -96,6 +96,23 @@ test("all covers the user-level agents and is all or nothing: one refused config
   expect(tree(h.root)).toEqual(fixed);
 });
 
+test("all is all or nothing at apply time too: a lock held on one config restores the agents already written", async () => {
+  const h = home({ ".claude.json": CONFIGS.claude.body, ".codex/config.toml": CONFIGS.codex.body, ".qwen/settings.json": CONFIGS.qwen.body });
+  // The preview takes no lock, so this refusal shows only while writing, after claude, codex, kimi and pi.
+  const lock = join(h.root, ".qwen", "settings.json.agent-hosts.lock");
+  writeFileSync(lock, "");
+  const before = tree(h.root);
+  const stopped = await h.run("all", "--apply");
+  expect(stopped.code).toBe(3);
+  expect(stopped.report).toMatchObject({ applied: false, notes: [expect.any(String), expect.stringContaining("stopped at qwen")] });
+  expect(stopped.report?.actions.map(a => [a.agent, a.change])).toEqual([["claude", "removed"], ["codex", "removed"], ["kimi", "removed"], ["pi", "removed"], ["qwen", "refused"]]);
+  expect(stopped.report?.actions[4]).toMatchObject({ code: "lock-held", file: lock });
+  const after = tree(h.root);
+  for (const file of Object.keys(before)) expect(after[file]).toBe(before[file]!);
+  // Nothing an agent reads was left behind: only receipt and lock bookkeeping may differ.
+  expect(Object.keys(after).filter(file => !(file in before) && !file.startsWith("state/") && !file.endsWith(".lock"))).toEqual([]);
+});
+
 test("the entry an agent edited after --apply is left alone by --undo, which names the file", async () => {
   const h = home({ ".claude.json": CONFIGS.claude.body });
   await h.run("claude", "--apply");

@@ -51,7 +51,7 @@ const TABLE: { name: string; args: Record<string, unknown>; argv: string[]; sub?
   { name: "atex_log", args: {}, argv: ["log"] },
   { name: "atex_compare", args: { a: "a.pdf", b: "b.pdf", threshold: 0.9 }, argv: ["compare", "a.pdf", "b.pdf", "--threshold", "0.9"] },
   { name: "atex_new", args: { kind: "paper", target: "draft", title: "A title", author: "An author" }, argv: ["new", "paper", "draft", "--title", "A title", "--author", "An author"], reset: root => rmSync(join(root, "draft"), { recursive: true, force: true }) },
-  { name: "atex_new", args: { kind: "slides", target: "deck", template: "article", force: true }, argv: ["new", "slides", "deck", "--template", "article", "--force"] },
+  { name: "atex_new", args: { kind: "slides", target: "deck", template: "article" }, argv: ["new", "slides", "deck", "--template", "article"], reset: root => rmSync(join(root, "deck"), { recursive: true, force: true }) },
   { name: "atex_adopt", args: {}, argv: ["adopt"] },
   { name: "atex_adopt", args: { confirm: "0123456789abcdef" }, argv: ["adopt", "--confirm", "0123456789abcdef"] },
   { name: "atex_clean", args: {}, argv: ["clean"] },
@@ -131,10 +131,31 @@ test("results are bounded: long lists and strings are cut and the cut is reporte
   expect(got.result.raw.startsWith("HEAD")).toBe(true);
   expect(got.result.raw.endsWith("TAIL")).toBe(true);
   expect(got.result.raw).toContain("[... 67240 characters omitted ...]");
-  expect(got.truncated).toEqual([{ path: "/diagnostics", kept: 200, total: 450 }, { path: "/raw", kept: 32768, total: 100_008 }, { path: "/nested/list/0", kept: 32768, total: 40_000 }]);
+  expect(got.truncated).toEqual([{ path: "message", kept: 4096, total: 10_011 }, { path: "/diagnostics", kept: 200, total: 450 }, { path: "/raw", kept: 32768, total: 100_008 }, { path: "/nested/list/0", kept: 32768, total: 40_000 }]);
   expect(got.message).toHaveLength(4096);
   // Output that is not JSON is passed on as text instead of being dropped.
   expect((await callTool(tool("atex_log"), {}, async (_argv, o) => { o.out("not json\n"); return 0; }, io, root)).result).toBe("not json\n");
+});
+
+test("results have byte budgets: output or a result over its budget comes back as null with one row for the whole result", async () => {
+  const { root, io } = session();
+  // 200 strings of 32 KiB pass the per-field cuts and still make a result over the budget.
+  const wide = async (_argv: string[], o: Io) => { o.out(JSON.stringify({ rows: Array.from({ length: 200 }, () => "r".repeat(32 * 1024)) })); o.err("e".repeat(5000)); return 0; };
+  const big = await callTool(tool("atex_log"), {}, wide, io, root);
+  expect(big).toMatchObject({ exit: 0, result: null, truncated: [{ path: "message", kept: 4096, total: 5000 }, { path: "", kept: 0 }] });
+  expect(big.truncated[1]!.total).toBeGreaterThan(768 * 1024);
+  expect(Buffer.byteLength(JSON.stringify(big))).toBeLessThan(8 * 1024);
+  // Output past the capture budget is counted, not kept or parsed.
+  const flood = async (_argv: string[], o: Io) => { for (let i = 0; i < 9; i++) o.out("x".repeat(1024 * 1024)); return 0; };
+  expect(await callTool(tool("atex_log"), {}, flood, io, root)).toEqual({ exit: 0, result: null, message: "", truncated: [{ path: "", kept: 0, total: 9 * 1024 * 1024 }] });
+});
+
+test("atex_new cannot replace files: it has no force, and a non-empty target is refused (issue #9)", async () => {
+  expect(Object.keys((tool("atex_new").inputSchema as { properties: object }).properties)).not.toContain("force");
+  expect(tool("atex_new").argv({ kind: "paper", target: "x", force: true })).not.toContain("--force");
+  const { root, io } = session({ "draft/keep.txt": "mine" });
+  expect((await callTool(tool("atex_new"), { kind: "paper", target: "draft" }, main, io, root)).exit).toBe(2);
+  expect(readdirSync(join(root, "draft"))).toEqual(["keep.txt"]);
 });
 
 const frames = (...messages: unknown[]) => messages.map(m => `${JSON.stringify(m)}\n`).join("");

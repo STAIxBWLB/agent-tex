@@ -66,10 +66,21 @@ export function runSetup(target: SetupTarget | "all", mode: SetupMode, options: 
     v: 1, target, mode, applied: false, entry, receipts, actions: [],
     notes: target === "all" ? ["all covers the user-level agents; run atex setup agy inside its workspace"] : [],
   };
-  // Apply is all or nothing: one refused agent leaves every config as it was.
+  // Apply is all or nothing. A refusal the preview finds writes nothing. One that only shows while writing (a held
+  // lock, a file changed since the preview) stops the run and restores the agents already written from their receipts.
   const preview = mode === "apply" ? agents.map(agent => act(agent, "preview")) : [];
-  const blocked = preview.some(action => action.change === "refused");
-  report.actions = blocked ? preview : agents.map(agent => act(agent, mode));
+  let blocked = preview.some(action => action.change === "refused");
+  if (blocked) report.actions = preview;
+  else for (const agent of agents) {
+    const action = act(agent, mode);
+    if (mode === "apply" && action.change === "refused") {
+      blocked = true;
+      report.actions = report.actions.map(done => done.change === "unchanged" ? done : act(done.agent, "undo"));
+      report.notes.push(`stopped at ${agent}: the agents before it are as they were, the ones after it were not written`);
+    }
+    report.actions.push(action);
+    if (blocked) break;
+  }
   report.applied = mode !== "preview" && !blocked && report.actions.some(action => action.change !== "unchanged" && action.change !== "refused");
   return report;
 }
@@ -86,8 +97,9 @@ export function setupCommand(args: string[], json: boolean, io: SetupIo, usage: 
   let report: SetupReport;
   try { report = runSetup(target as SetupTarget | "all", mode, { env: io.env ?? process.env, cwd: io.cwd ?? process.cwd() }); }
   catch (error) {
-    const what = `could not resolve the home or working directory (${(error as NodeJS.ErrnoException).code ?? String(error)})`;
-    const next = "check that HOME names an existing directory";
+    const { code, path, message } = error as NodeJS.ErrnoException;
+    const what = path ? `could not read ${path} (${code ?? "error"})` : `setup stopped: ${message}`;
+    const next = path ? `check that ${path} exists and can be read` : "check HOME, XDG_STATE_HOME and the working directory, then run it again";
     io.err(json ? `atex setup: ${what}\n  next: ${next}\n` : renderError(what, next, io.stderr, "atex setup"));
     return 3;
   }
