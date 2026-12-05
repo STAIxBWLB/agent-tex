@@ -6,12 +6,14 @@ import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { main, type Io } from "../src/cli.ts";
 import type { Runner } from "../src/executor/docker.ts";
-import { mcpOptions, serveMcp } from "../src/mcp.ts";
+import { mcpOptions, renderImages, serveMcp } from "../src/mcp.ts";
 import { callTool, TOOLS, type ToolResult } from "../src/mcp-tools.ts";
 import { readTar, sha256, tar, type Job } from "../src/protocol.ts";
 import { DOC, env, project } from "./helpers.ts";
 
 const enc = new TextEncoder();
+/** The PNG signature's first four bytes and a page number. */
+const png = (n: number) => Uint8Array.of(0x89, 0x50, 0x4e, 0x47, n);
 
 /** A container stand-in: a two-page PDF and its log, plus the two page images when the job asks for a render. */
 const runner: Runner = async (_argv, input) => {
@@ -22,7 +24,7 @@ const runner: Runner = async (_argv, input) => {
   const pdf = enc.encode("%PDF-1.5 mcp");
   const result = { v: 1, status: "ok", steps: [{ name: "latexmk", exitCode: 0, seconds: 1, upToDate: false }], outputs: [{ variant: "default", path: `out/${base}.pdf`, sha256: await sha256(pdf), pages: 2 }], omitted: [] };
   return { code: 0, stdout: tar([["result.json", enc.encode(JSON.stringify(result))], [`out/${base}.pdf`, pdf], [`log/${base}.log`, enc.encode("(./paper.tex\n! Undefined control sequence.\nl.3 \\oops\n)")],
-    ...(job.render ? [[`render/${base}-1.png`, enc.encode("\x89PNG 1")], [`render/${base}-2.png`, enc.encode("\x89PNG 2")]] as [string, Uint8Array][] : [])]) };
+    ...(job.render ? [[`render/${base}-1.png`, png(1)], [`render/${base}-2.png`, png(2)]] as [string, Uint8Array][] : [])]) };
 };
 
 function session(files: Record<string, string> = { "paper.tex": DOC, "atex.toml": 'main = "paper.tex"\ndate = "2026-01-01"\n' }) {
@@ -199,4 +201,24 @@ test("atex mcp takes no arguments", async () => {
   let err = "";
   expect(await main(["mcp", "--listen"], { ...io, err: t => { err += t; } })).toBe(2);
   expect(err).toContain("unknown argument: --listen");
+});
+
+test("AC2: atex_render returns the PNGs as image content after the JSON text, and drops what the result budget cannot hold", async () => {
+  const { root, io } = session();
+  const call = { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "atex_render", arguments: { pages: "1-2" } } };
+  const [, reply] = await serveOnce({ ...io, cwd: root }, call);
+  const [text, ...images] = reply.result.content;
+  expect(JSON.parse(text.text)).toMatchObject({ exit: 0, truncated: [] });
+  expect(images).toEqual([1, 2].map(n => ({ type: "image", mimeType: "image/png", data: Buffer.from(png(n)).toString("base64") })));
+
+  const rendered = await callTool(tool("atex_render"), { pages: "1-2" }, main, io, root);
+  const all = renderImages(rendered);
+  expect(all.images.map(i => [...i.data])).toEqual([[...png(1)], [...png(2)]]);
+  // Room for exactly one 5-byte PNG (8 Base64 bytes) beside the JSON text and the reserve for the truncated row.
+  const one = renderImages(rendered, Buffer.byteLength(JSON.stringify(rendered)) + 1024 + 8);
+  expect(one.images).toHaveLength(1);
+  expect(one.value.truncated).toEqual([{ path: "images", kept: 1, total: 2 }]);
+  expect(renderImages({ ...rendered, exit: 1 }).images).toEqual([]);
+  const elsewhere = { ...rendered, result: { pages: [{ page: 1, path: join(root, "paper.tex") }], sheet: null } };
+  expect(renderImages(elsewhere)).toMatchObject({ images: [], value: { truncated: [{ path: "images", kept: 0, total: 1 }] } });
 });
