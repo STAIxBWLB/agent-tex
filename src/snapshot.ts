@@ -47,7 +47,7 @@ export function excluded(rel: string, isDir: boolean, list: Rule[]): boolean {
 }
 
 // `path` is the canonical file scanned; stream reopens it without following links and checks it is the same file.
-export interface Entry { name: string; path: string; size: number; dev: number; ino: number }
+export interface Entry { name: string; path: string; size: number; dev: number; ino: number; mtimeMs: number }
 export interface Snapshot { entries: Entry[]; bytes: number }
 
 function inspectPath<T>(path: string, inspect: () => T, operation: string): T {
@@ -96,7 +96,7 @@ export function scan(cfg: Config): Snapshot {
         walk(base, abs, prefix, new Set(seen).add(real));
       } else if (st.isFile()) {
         bytes += st.size;
-        entries.push({ name: `${prefix}${rel}`, path: real, size: st.size, dev: st.dev, ino: st.ino });
+        entries.push({ name: `${prefix}${rel}`, path: real, size: st.size, dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs });
         if (entries.length > cfg.snapshot.maxFiles) throw new SnapshotError(`snapshot has more than ${cfg.snapshot.maxFiles} files`, shrink);
         if (bytes > cfg.snapshot.maxBytes) throw new SnapshotError(`snapshot is over ${cfg.snapshot.maxBytes} bytes`, shrink);
       } else {
@@ -117,7 +117,7 @@ export function scan(cfg: Config): Snapshot {
 }
 
 /** Read exactly the scanned file: no link at the last component, same identity and size, bounded by the scanned size. */
-function readEntry(e: Entry): Uint8Array {
+export function readEntry(e: Entry): Uint8Array {
   const changed = () => new SnapshotError(`${e.name} changed while it was being sent`, "rerun atex build when the file is no longer being written");
   let fd: number;
   try { fd = openSync(e.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { throw changed(); }
@@ -141,12 +141,18 @@ function readEntry(e: Entry): Uint8Array {
 export async function stream(snap: Snapshot, job: object, write: (chunk: Uint8Array) => Promise<void>): Promise<string> {
   const jobBytes = new TextEncoder().encode(JSON.stringify(job));
   for (const part of [...tarHeader(".atex/job.json", jobBytes.length), jobBytes, padding(jobBytes.length)]) await write(part);
+  const tree = await readTree(snap, async (e, data) => { for (const part of [...tarHeader(e.name, data.length), data, padding(data.length)]) await write(part); });
+  await write(TAR_END);
+  return tree;
+}
+
+/** Read every entry once, handing each to `each`, and return the tree hash stream() reports. */
+export async function readTree(snap: Snapshot, each: (e: Entry, data: Uint8Array) => void | Promise<void>): Promise<string> {
   const lines: string[] = [];
   for (const e of snap.entries) {
     const data = readEntry(e);
     lines.push(`${e.name}\0${await sha256(data)}\n`);
-    for (const part of [...tarHeader(e.name, data.length), data, padding(data.length)]) await write(part);
+    await each(e, data);
   }
-  await write(TAR_END);
   return sha256(new TextEncoder().encode(lines.sort().join("")));
 }

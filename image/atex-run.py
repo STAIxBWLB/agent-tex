@@ -11,6 +11,8 @@ Optional job fields (issue #5), refused by older images as unsupported fields:
   check: true   adds check/<name>.{pdfinfo,pdffonts,chktex}.txt, check/<name>.bbox.html and aux/<name>.aux after a successful build,
                 and result.json "tools": [{path, exitCode}] (124 timeout, 127 tool missing) so the host never reads a failed tool as clean.
   render: {first, last, dpi, sheet}   adds render/<name>-<page>.png (first variant only) and render/<name>-sheet.png.
+  bbl: true      (issue #11) adds bbl/<name>.bbl after a successful build, when the build left one.
+  bibtex: false  (issue #11) runs latexmk with -bibtex-: no BibTeX or Biber, a .bbl among the sources is used as is.
   mode: "compare"   takes cmp/a.pdf and cmp/b.pdf instead of sources and returns compare/a.txt and compare/b.txt.
   mode: "pandoc"    (issue #10) takes md/manuscript.md instead of sources and returns pandoc/body.tex (LaTeX, natbib
                     citations) and pandoc/ast.json (pandoc JSON).
@@ -35,7 +37,7 @@ SRC = os.path.join(WORK, "src")
 EXT = os.path.join(WORK, "ext")
 MANIFEST = os.path.join(WORK, "sources.json")
 ENGINES = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}
-JOB_KEYS = {"v", "main", "engine", "variants", "dateEpoch", "shellEscape", "latexmkrc", "fresh", "check", "render", "beamer"}
+JOB_KEYS = {"v", "main", "engine", "variants", "dateEpoch", "shellEscape", "latexmkrc", "fresh", "check", "render", "beamer", "bbl", "bibtex"}
 COMPARE_KEYS = {"v", "mode"}
 COMPARE_INPUTS = ("cmp/a.pdf", "cmp/b.pdf")
 MODE_INPUTS = {"compare": COMPARE_INPUTS, "pandoc": ("md/manuscript.md",)}
@@ -52,7 +54,7 @@ INPUT_ENTRIES_MAX = 10_000
 HEADER_ROOM = 8 << 10
 # Output caps per artifact; an oversize artifact is omitted and listed in result.json.
 OUTPUT_MAX = {"pdf": 512 << 20, "log": 64 << 20, "fls": 16 << 20, "txt": 16 << 20, "html": 64 << 20, "aux": 16 << 20, "nav": 16 << 20, "png": 32 << 20,
-              "tex": 16 << 20, "json": 64 << 20}
+              "tex": 16 << 20, "json": 64 << 20, "bbl": 16 << 20}
 PROTOCOL = "send the tar stream atex builds (stream protocol v1, issue #3)"
 SHRINK = "exclude large or generated files from the snapshot ([snapshot] exclude in atex.toml)"
 OVERSIZE_NEXT = {
@@ -66,6 +68,7 @@ OVERSIZE_NEXT = {
     "png": "render fewer pages or use a lower --dpi",
     "tex": "shorten the manuscript",
     "json": "shorten the manuscript",
+    "bbl": "reduce the number of references",
 }
 
 
@@ -215,7 +218,7 @@ def check_job(job):
             if not job.get("beamer") or not isinstance(frames, list) or not (1 <= len(frames) <= RENDER_PAGES_MAX) or any(
                     type(n) is not int or not (1 <= n <= 99999) for n in frames) or len(set(frames)) != len(frames):
                 raise InputError("job.render.frames needs up to 20 distinct positive Beamer frame numbers")
-    for key in ("latexmkrc", "fresh", "check", "beamer"):
+    for key in ("latexmkrc", "fresh", "check", "beamer", "bbl", "bibtex"):
         if not isinstance(job.get(key, False), bool):
             raise InputError(f"job.{key} must be true or false")
     variants = job.get("variants", [])
@@ -508,6 +511,8 @@ def main():
         cmd += [ENGINES[engine], "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "-recorder", f"-jobname={name}"]
         if job.get("shellEscape") == "unrestricted":
             cmd.append("-shell-escape")
+        if job.get("bibtex") is False:
+            cmd.append("-bibtex-")
         options = variant.get("classOptions") or []
         pretex = f"\\PassOptionsToClass{{{','.join(options)}}}{{{match.group(1)}}}" if options and match else ""
         notes = variant.get("beamerNotes")
@@ -553,6 +558,11 @@ def main():
             run_render(tar, built, job["render"], env, result, navs.get(built[0][0]))
         for name, path in navs.items():
             add_file(tar, f"nav/{name}.nav", path, result)
+        if result["status"] == "ok" and job.get("bbl"):
+            for name, _, _ in built:
+                path = os.path.join(cwd, f"{name}.bbl")
+                if os.path.isfile(path):
+                    add_file(tar, f"bbl/{name}.bbl", path, result)
         for name, _, _ in built:
             for ext, folder in (("log", "log"), ("fls", "deps")):
                 path = os.path.join(cwd, f"{name}.{ext}")

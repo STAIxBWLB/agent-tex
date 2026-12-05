@@ -53,6 +53,8 @@ const TABLE: { name: string; args: Record<string, unknown>; argv: string[]; sub?
   { name: "atex_render", args: { frames: [1, 2], sheet: true, out: "png" }, argv: ["render", "--frames", "1,2", "--sheet", "--out", "png"] },
   { name: "atex_log", args: {}, argv: ["log"] },
   { name: "atex_compare", args: { a: "a.pdf", b: "b.pdf", threshold: 0.9 }, argv: ["compare", "a.pdf", "b.pdf", "--threshold", "0.9"] },
+  { name: "atex_pack", args: { out: "p.tar.gz", executor: "nowhere" }, argv: ["pack", "--out", "p.tar.gz", "--executor", "nowhere"] },
+  { name: "atex_pack", args: { out: "p.tar.gz", target: "arxiv", main: "paper.tex", executor: "nowhere" }, argv: ["pack", "--out", "p.tar.gz", "--target", "arxiv", "--main", "paper.tex", "--executor", "nowhere"] },
   { name: "atex_new", args: { kind: "paper", target: "draft", title: "A title", author: "An author" }, argv: ["new", "paper", "draft", "--title", "A title", "--author", "An author"], reset: root => rmSync(join(root, "draft"), { recursive: true, force: true }) },
   { name: "atex_new", args: { kind: "slides", target: "deck", template: "article" }, argv: ["new", "slides", "deck", "--template", "article"], reset: root => rmSync(join(root, "deck"), { recursive: true, force: true }) },
   { name: "atex_adopt", args: {}, argv: ["adopt"] },
@@ -179,14 +181,14 @@ test("atex mcp lists the tools and answers a call over stdio; unknown fields and
   const call = (id: number, name: string, args: unknown) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
   const replies = await serveOnce({ ...io, cwd: root }, { jsonrpc: "2.0", id: 2, method: "tools/list" }, call(3, "atex_clean", {}), call(4, "atex_clean", { force: true }), call(5, "atex_build", { main: "--fresh" }), call(6, "atex_manifest", {}));
   expect(replies[0].result.serverInfo.name).toBe("atex");
-  expect(replies[1].result.tools.map((t: { name: string }) => t.name)).toEqual(["atex_build", "atex_check", "atex_render", "atex_log", "atex_compare", "atex_new", "atex_adopt", "atex_clean", "atex_env_check", "atex_manifest"]);
+  expect(replies[1].result.tools.map((t: { name: string }) => t.name)).toEqual(["atex_build", "atex_check", "atex_render", "atex_log", "atex_compare", "atex_pack", "atex_new", "atex_adopt", "atex_clean", "atex_env_check", "atex_manifest"]);
   expect(replies[1].result.tools.every((t: Record<string, unknown>) => !("argv" in t))).toBe(true);
   const clean = JSON.parse(replies[2].result.content[0].text);
   expect(clean).toMatchObject({ exit: 0, message: "", truncated: [], result: { status: "preview", entries: [{ path: "paper.aux" }] } });
   expect(replies[3].result.isError).toBe(true);
   expect(replies[3].result.content[0].text).toContain("force");
   expect(replies[4].result.isError).toBe(true);
-  expect(JSON.parse(replies[5].result.content[0].text).result.mcp.tools).toHaveLength(10);
+  expect(JSON.parse(replies[5].result.content[0].text).result.mcp.tools).toHaveLength(11);
   expect(existsSync(join(root, "paper.aux"))).toBe(true);
 });
 

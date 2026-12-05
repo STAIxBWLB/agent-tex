@@ -71,6 +71,8 @@ CASES = {
     "engine of the wrong type": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "engine": ["pdflatex"]}', "file"), ("src/a.tex", b"x", "file")), "job.engine"),
     "shellEscape of the wrong type": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "shellEscape": {}}', "file"), ("src/a.tex", b"x", "file")), "job.shellEscape"),
     "bad engine": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "engine": "tectonic"}', "file"), ("src/a.tex", b"x", "file")), "job.engine"),
+    "bbl of the wrong type": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "bbl": "yes"}', "file"), ("src/a.tex", b"x", "file")), "job.bbl"),
+    "bibtex of the wrong type": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "bibtex": 0}', "file"), ("src/a.tex", b"x", "file")), "job.bibtex"),
     "check of the wrong type": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "check": 1}', "file"), ("src/a.tex", b"x", "file")), "job.check"),
     "render over the page cap": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "render": {"first": 1, "last": 21, "dpi": 110, "sheet": false}}', "file"), ("src/a.tex", b"x", "file")), "job.render"),
     "render duplicate Beamer frames": (tar((".atex/job.json", b'{"v": 1, "main": "a.tex", "beamer": true, "render": {"first": 1, "last": 3, "dpi": 110, "sheet": false, "frames": [1, 1]}}', "file"), ("src/a.tex", b"x", "file")), "distinct positive Beamer frame numbers"),

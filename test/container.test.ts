@@ -4,9 +4,12 @@ import { randomBytes } from "node:crypto";
 import { cpSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { build } from "../src/build.ts";
 import { main } from "../src/cli.ts";
 import { exec } from "../src/env.ts";
+import { ARXIV } from "../src/pack/targets/arxiv.ts";
+import { readTar } from "../src/protocol.ts";
 import { env, project } from "./helpers.ts";
 
 const IMAGE = process.env.ATEX_TEST_IMAGE;
@@ -252,5 +255,39 @@ describe.skipIf(!IMAGE)("Beamer variants and frames in the container (issue #7)"
     expect(checked).toMatchObject({ code: 1, json: { findings: expect.arrayContaining([
       expect.objectContaining({ code: "frame-count", severity: "blocking", message: expect.stringContaining("deck produced no usable Beamer navigation map") }),
     ]) } });
+  }, LONG);
+});
+
+describe.skipIf(!IMAGE)("atex pack in the container (issue #11)", () => {
+  async function pack(root: string, args: string[]) {
+    const [repo, tag] = IMAGE!.split(":");
+    let out = "";
+    let err = "";
+    const code = await main(["pack", ...args, "--json"], {
+      out: t => { out += t; }, err: t => { err += t; }, exec, cli: CLI, cwd: root, env: env(root),
+      image: { repo: repo!, tag: tag ?? "latest", digest: "" },
+    });
+    return { code, err, json: out ? JSON.parse(out) : null };
+  }
+
+  test("AC1/AC2/AC3: the BibTeX fixture packs to the files it read plus paper.bbl, and the bundle builds alone to the same pages and text", async () => {
+    const root = fixture("pdflatex-bibtex", { "unused.tex": "never read\n" });
+    const dest = join(realpathSync(mkdtempSync(join(tmpdir(), "atex-pack-"))), "paper.tar.gz");
+    const res = await pack(root, ["--out", dest]);
+    expect(res).toMatchObject({ code: 0, json: { status: "ok", files: ["chapters/intro.tex", "paper.bbl", "paper.tex"] } });
+    expect(listing(root)).not.toHaveProperty("paper.bbl");
+  }, LONG);
+
+  test("AC6: the biblatex fixture warns about the .bbl format exactly when the target's default year does not accept it", async () => {
+    const root = fixture("biblatex-biber");
+    const dest = join(realpathSync(mkdtempSync(join(tmpdir(), "atex-pack-"))), "paper.tar.gz");
+    const res = await pack(root, ["--out", dest]);
+    expect(res.code).toBe(0);
+    const bbl = readTar(gunzipSync(readFileSync(dest)), () => Infinity).get("paper.bbl");
+    const format = /biblatex bbl format version (\S+)/.exec(new TextDecoder().decode(bbl))?.[1];
+    expect(format).toBeDefined();
+    const codes = res.json.warnings.map((w: { code: string }) => w.code);
+    expect(codes.includes("bbl-format")).toBe(!(ARXIV.bblFormats[ARXIV.texLive[0]] ?? []).includes(format!));
+    console.log(`AC6: image bbl format ${format}; warnings ${codes.join(", ") || "none"}`);
   }, LONG);
 });

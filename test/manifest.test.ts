@@ -26,7 +26,7 @@ test("AC5: atex manifest --json needs no project and no container runtime", asyn
 
 test("the manifest's command list is the help table: every name has a help page, and the new commands are in it", async () => {
   const names = manifest().commands.map(c => c.name);
-  expect(names).toEqual(expect.arrayContaining(["build", "check", "render", "mcp", "setup", "manifest"]));
+  expect(names).toEqual(expect.arrayContaining(["build", "check", "render", "mcp", "setup", "manifest", "pack", "watch"]));
   for (const name of names) expect(await main(["help", ...name.split(" ")], cli(project({})).io)).toBe(0);
   const human = cli(project({}));
   expect(await main(["manifest", "--color=never"], human.io)).toBe(0);
