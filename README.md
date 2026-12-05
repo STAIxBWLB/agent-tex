@@ -224,7 +224,7 @@ minTextChars = 400
 
 The `expected-float-missing` finding blocks by default when a declared label is missing. `float-unreferenced`, `float-far-from-reference`, `float-after-body` and `float-only-page` warn about references, distance, placement after `[check] bodyEndLabel` and pages with little extracted text. Float checks apply to papers.
 
-Run `atex render --labels fig:overview,tab:main` for the pages with those floats. Select labels spanning at most 20 PDF pages per call. Run `atex render --sheet --floats` for a labelled contact sheet of up to 200 float tiles. The labelled sheet and PDF link extraction require an image newer than 2026.6. On older images the map uses text search.
+Run `atex render --labels fig:overview,tab:main` for the pages with those floats. Select labels spanning at most 20 PDF pages per call. Run `atex render --sheet --floats` for a labelled contact sheet of up to 200 float tiles. The labelled sheet and PDF link extraction need image 2026.7 or later; on older images the map uses text search.
 
 ## Submission bundles and watch
 
