@@ -291,3 +291,32 @@ describe.skipIf(!IMAGE)("atex pack in the container (issue #11)", () => {
     console.log(`AC6: image bbl format ${format}; warnings ${codes.join(", ") || "none"}`);
   }, LONG);
 });
+
+describe.skipIf(!IMAGE)("the tex skill core loop with the CLI alone (issue #12 AC1)", () => {
+  test("env check, check finds the seeded error at its file and line, the fix, a clean check and a render", async () => {
+    const [repo, tag] = IMAGE!.split(":");
+    const root = project({ "paper.tex": "\\documentclass{article}\n\\begin{document}\n\\section{Intro}\nSee Section~\\ref{sec:method}.\n\\section{Method}\nText.\n\\end{document}\n" });
+    const step = async (...args: string[]) => {
+      let out = "";
+      const code = await main([...args, "--json"], {
+        out: t => { out += t; }, err: () => {}, exec, cli: CLI, cwd: root, env: env(root), image: { repo: repo!, tag: tag ?? "latest", digest: "" },
+      });
+      return { code, json: out ? JSON.parse(out) : null };
+    };
+    // Step 1 of the skill is the environment gate. CI tests an image built from the branch, which has no registry digest,
+    // so atex env check cannot answer ready for it; the walk checks the two facts env check checks instead (the runtime
+    // answers, and the image the build uses is present in it) and stops here if either fails, as the skill says.
+    const ready = await exec([CLI, "image", "inspect", "--format", "{{.Id}}", IMAGE!], { timeoutMs: 30_000 });
+    expect(ready.code).toBe(0);
+    const first = await step("check");
+    expect(first.code).toBe(1);
+    const finding = first.json.findings.find((f: { code: string }) => f.code === "undefined-reference");
+    expect(finding).toMatchObject({ file: "paper.tex", line: 4, severity: "blocking" });
+    // The fix the skill asks for: add the missing label at the place the finding names.
+    writeFileSync(join(root, "paper.tex"), readFileSync(join(root, "paper.tex"), "utf8").replace("\\section{Method}", "\\section{Method}\\label{sec:method}"));
+    expect((await step("check")).code).toBe(0);
+    const pages = await step("render", "--pages", "1");
+    expect(pages.code).toBe(0);
+    expect(readFileSync(pages.json.pages[0].path).subarray(1, 4).toString()).toBe("PNG");
+  }, LONG);
+});

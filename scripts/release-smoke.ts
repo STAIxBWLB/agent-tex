@@ -81,6 +81,9 @@ export async function smokeStagedPackage(dir: string, root = process.cwd()): Pro
     requireValue((await ok("--version", executable, ["--version"], cwd, env)).trim() === metadata.version, "installed CLI version mismatch");
     requireValue((await ok("--help", executable, ["--help"], cwd, env)).includes("atex env check"), "installed CLI help lacks env check");
     requireValue(json(await ok("manifest", executable, ["manifest", "--json"], cwd, env), "manifest").version === metadata.version, "installed manifest version mismatch");
+    // The skill ships in the package (#12): the installed CLI exports it with its version.
+    requireValue(json(await ok("skill export", executable, ["skill", "export", "--out", join(cwd, "skill"), "--json"], cwd, env), "skill export").version === metadata.version, "installed skill export version mismatch");
+    requireValue(readTextBounded(join(cwd, "skill", "SKILL.md"), PACKAGE_BYTES).startsWith("---\nname: tex\n"), "installed skill is missing SKILL.md");
     await ok("new paper", executable, ["new", "paper", "starter", "--template", "article", "--json"], cwd, env);
     requireValue(readTextBounded(join(cwd, "starter", "paper.tex"), PACKAGE_BYTES).includes("\\documentclass{article}"), "installed starter is missing its LaTeX source");
     // env check reads only: whatever this host has, the answer is a v1 report with exit 0 (ready) or 3.

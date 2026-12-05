@@ -177,7 +177,7 @@ export function renderSetup(value: SetupReport, stream: OutputStream = {}): stri
   for (const a of value.actions) {
     const settled = a.change === "unchanged" || a.change === "refused";
     report.bullet(a.change === "refused" ? "fail" : pending && !settled ? "pending" : "ok",
-      `${a.agent}: ${pending && !settled ? `would ${a.change}` : a.change}${a.code && !a.reason ? ` (${a.code})` : ""}${a.file ? ` ${a.file}` : ""}`);
+      `${a.agent}${a.item ? ` ${a.item}` : ""}: ${pending && !settled ? `would ${a.change}` : a.change}${a.code && !a.reason ? ` (${a.code})` : ""}${a.file ? ` ${a.file}` : ""}`);
     if (a.reason) report.bullet("fail", `${a.code}: ${a.reason}`, true);
   }
   report.kv([["entry", `atex = ${value.entry.command} ${value.entry.args.join(" ")}`], ["receipts", value.receipts]]);
@@ -299,6 +299,18 @@ const COMMANDS = {
     summary: "Register the atex MCP server with an agent (preview unless --apply)",
     flags: [["--apply", "Write the entry and a receipt"], ["--undo", "Restore what the receipt recorded"], ["--json", "Emit each file and its change"]],
     example: "atex setup claude --apply",
+  },
+  "skill export": {
+    usage: "atex skill export --out DIR | --install AGENT [--json]",
+    summary: "Copy the tex skill into a folder, or link it into an agent's skill root",
+    flags: [["--out DIR", "Copy the skill tree into a new or empty folder"], ["--install AGENT", "Link it for claude, codex, kimi, pi, qwen, jcode or agy"], ["--json", "Emit the path and change"]],
+    example: "atex skill export --install claude",
+  },
+  "skill status": {
+    usage: "atex skill status [--json]",
+    summary: "Show whether each agent has the tex skill, and its version",
+    flags: [["--json", "Emit one row per agent: current, outdated, absent or foreign"]],
+    example: "atex skill status",
   },
   manifest: {
     usage: "atex manifest [--json]",

@@ -1,18 +1,27 @@
-// atex setup <agent|all> [--apply|--undo] (issue #9): register the atex MCP server in an agent's config. The default
-// is a preview that writes nothing; --apply writes the entry and a receipt, --undo restores what the receipt recorded.
-// Path resolution, locking, the edit and the receipt live in @staix/agent-hosts, which only this file imports.
-import { applyEntry, EntryRefusal, planEntry, realPath, resolveHostPaths, undoEntry } from "@staix/agent-hosts";
+// atex setup <agent|all> [--apply|--undo] (issues #9 and #12): register the atex MCP server in an agent's config and
+// link the tex skill into its skill root. The default is a preview that writes nothing; --apply writes the entries and
+// their receipts, --undo restores what the receipts recorded.
+// Path resolution, locking, the edits and the receipts live in @staix/agent-hosts, which only this file imports.
+import {
+  applyEntry, applySkillEntry, classifySkillTarget, EntryRefusal, planEntry, planSkillEntry, realPath, resolveHostPaths,
+  resolveSkillRoots, undoEntry, undoSkillEntry,
+} from "@staix/agent-hosts";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readBounded } from "./config.ts";
 import { renderError, renderSetup, type OutputStream } from "./output.ts";
 
+/** Agents atex setup and atex skill serve (the setup help lists them too). */
 export const SETUP_TARGETS = ["claude", "codex", "kimi", "pi", "qwen", "jcode", "agy"] as const;
 export type SetupTarget = typeof SETUP_TARGETS[number];
 export type SetupMode = "preview" | "apply" | "undo";
 
 export interface SetupAction {
   agent: SetupTarget;
+  /** "skill" for the tex skill link (issue #12); absent for the MCP entry. */
+  item?: "skill";
   file: string;
   change: "add" | "replace" | "remove" | "unchanged" | "restored" | "removed" | "refused";
   /** A refusal code, why an undo changed nothing (no-receipt, entry-already-absent, entry-already-restored), or
@@ -34,10 +43,83 @@ export interface SetupReport {
 
 export interface SetupIo { out: (text: string) => void; err: (text: string) => void; cwd?: string; env?: Record<string, string | undefined>; stdout?: OutputStream; stderr?: OutputStream }
 
-export function runSetup(target: SetupTarget | "all", mode: SetupMode, options: { env: Record<string, string | undefined>; cwd: string }): SetupReport {
+export const SKILL_NAME = "tex";
+export type SkillState = "current" | "outdated" | "absent" | "foreign";
+export interface SkillRow { agent: SetupTarget; path: string; state: SkillState; version: string | null; code?: string; reason?: string }
+type Options = { env: Record<string, string | undefined>; cwd: string };
+
+/** The skill tree shipped in this package. */
+export function bundledSkill(): string {
+  return realPath(fileURLToPath(new URL("../skills/tex", import.meta.url)));
+}
+
+/** The atex version a skill tree belongs to: the package two levels above it, or null for any other tree. */
+export function treeVersion(tree: string): string | null {
+  try {
+    // Bounded and regular files only: the tree may be another install's, and its package.json anything.
+    const pkg = JSON.parse(readBounded(join(tree, "..", "..", "package.json"), 64 << 10, "package.json")) as { name?: unknown; version?: unknown };
+    return pkg.name === "@staix/agent-tex" && typeof pkg.version === "string" ? pkg.version : null;
+  } catch { return null; }
+}
+
+const stateHome = (env: Record<string, string | undefined>, home: string) => resolve(env.XDG_STATE_HOME || join(home, ".local", "state"), "atex");
+
+/** Where an agent's tex skill link goes, and the receipts that make it atex's own. */
+function skillTarget(agent: SetupTarget, { env, cwd }: Options) {
+  const home = realPath(env.HOME || homedir());
+  // agy reads skills from its workspace, as it reads its MCP file there.
+  const roots = resolveSkillRoots({ env, home, hosts: [agent], ...(agent === "agy" ? { scopes: ["project" as const], workspaceRoot: realPath(cwd) } : {}) });
+  const refusal = roots.refusals.find(row => row.host === agent);
+  if (refusal) throw new EntryRefusal(refusal.code, refusal.reason, { file: refusal.file });
+  const root = roots.roots[agent]?.[0];
+  if (!root) throw new EntryRefusal("invalid-target", `no skill root for ${agent}`, {});
+  return { host: agent, root, name: SKILL_NAME, receiptDir: join(stateHome(env, home), "skills") };
+}
+
+/** Preview, apply or undo the tex skill link for one agent. `source` is the tree to link (another install's, in tests). */
+export function skillAction(agent: SetupTarget, step: SetupMode, options: Options, source = bundledSkill()): SetupAction {
+  let file = "";
+  try {
+    const target = skillTarget(agent, options);
+    file = join(target.root, SKILL_NAME);
+    if (step === "undo") {
+      const done = undoSkillEntry(target);
+      return { agent, item: "skill", file, change: done.change === "removed" ? "removed" : "unchanged", ...(done.code ? { code: done.code } : {}) };
+    }
+    const plan = planSkillEntry({ ...target, sourcePath: source });
+    if (plan.change === "refused") throw new EntryRefusal(plan.code, plan.reason, { file: plan.file });
+    const change = step === "preview" ? plan.change : applySkillEntry(plan).change;
+    return { agent, item: "skill", file, change: change === "retarget" ? "replace" : change === "removed" ? "removed" : change };
+  } catch (error) {
+    if (!(error instanceof EntryRefusal)) throw error;
+    return { agent, item: "skill", file: error.file ?? file, change: "refused", code: error.code, reason: error.reason };
+  }
+}
+
+/** Whether each agent has the tex skill linked, and to which version. */
+export function skillStatus(agents: readonly SetupTarget[], options: Options): SkillRow[] {
+  const bundled = treeVersion(bundledSkill());
+  return agents.map(agent => {
+    let path = "";
+    try {
+      const target = skillTarget(agent, options);
+      path = join(target.root, SKILL_NAME);
+      const kind = classifySkillTarget({ targetPath: path, host: agent, receiptDir: target.receiptDir }).kind;
+      if (kind === "absent") return { agent, path, state: "absent", version: null };
+      if (kind !== "owned-symlink") return { agent, path, state: "foreign", version: null };
+      const version = existsSync(path) ? treeVersion(realpathSync(path)) : null;
+      return { agent, path, state: version !== null && version === bundled ? "current" : "outdated", version };
+    } catch (error) {
+      if (!(error instanceof EntryRefusal)) throw error;
+      return { agent, path: error.file ?? path, state: "absent", version: null, code: error.code, reason: error.reason };
+    }
+  });
+}
+
+export function runSetup(target: SetupTarget | "all", mode: SetupMode, options: Options): SetupReport {
   const { env } = options;
   const home = realPath(env.HOME || homedir());
-  const receipts = resolve(env.XDG_STATE_HOME || join(home, ".local", "state"), "atex", "setup");
+  const receipts = resolve(stateHome(env, home), "setup");
   const entry = { command: "bun", args: [join(realPath(fileURLToPath(new URL("..", import.meta.url))), "bin", "atex.js"), "mcp"] };
   // agy reads a file in its workspace, so it is set up from there and never as part of `all`.
   const agents = target === "all" ? SETUP_TARGETS.filter(agent => agent !== "agy") : [target];
@@ -71,14 +153,19 @@ export function runSetup(target: SetupTarget | "all", mode: SetupMode, options: 
   // writing (a held lock, a file changed since the preview) stops the run there. Nothing is rolled back, because undo
   // returns an agent to its state before atex was first set up, not to its state before this run; the report says
   // what was written, refused and not attempted, and a second run continues from there.
-  const preview = mode === "apply" ? agents.map(agent => act(agent, "preview")) : [];
+  // Each agent has two items: the MCP entry, then the skill link (issue #12).
+  const steps = agents.flatMap(agent => [{ agent, skill: false }, { agent, skill: true }]);
+  const run = (step: { agent: SetupTarget; skill: boolean }, how: SetupMode) => (step.skill ? skillAction(step.agent, how, options) : act(step.agent, how));
+  const preview = mode === "apply" ? steps.map(step => run(step, "preview")) : [];
   const blocked = preview.some(action => action.change === "refused");
   let stopped: SetupTarget | undefined;
   if (blocked) report.actions = preview;
-  else for (const agent of agents) {
-    const action: SetupAction = stopped ? { agent, file: paths.paths[agent]?.[0] ?? "", change: "unchanged", code: "not-attempted" } : act(agent, mode);
+  else for (const step of steps) {
+    const action: SetupAction = stopped
+      ? { agent: step.agent, ...(step.skill ? { item: "skill" as const } : {}), file: step.skill ? "" : paths.paths[step.agent]?.[0] ?? "", change: "unchanged", code: "not-attempted" }
+      : run(step, mode);
     report.actions.push(action);
-    if (mode === "apply" && action.change === "refused") stopped = agent;
+    if (mode === "apply" && action.change === "refused") stopped ??= step.agent;
   }
   if (stopped && report.actions.length > 1) {
     report.notes.push(`stopped at ${stopped}: the agents listed before it are written and the ones after it were not attempted; fix the cause and run atex setup ${target} --apply again, or atex setup ${target} --undo`);

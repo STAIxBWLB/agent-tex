@@ -1,6 +1,6 @@
 import type { Variant } from "../config.ts";
 
-const PRESETS: Readonly<Record<string, Pick<Variant, "classOptions" | "beamerNotes">>> = {
+export const PRESETS: Readonly<Record<string, Pick<Variant, "classOptions" | "beamerNotes">>> = {
   slides: { classOptions: [] },
   handout: { classOptions: ["handout"] },
   notes: { classOptions: [], beamerNotes: "second-screen" },

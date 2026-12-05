@@ -32,7 +32,9 @@ atex clean [DIR] [--confirm FINGERPRINT] [--json]  # list intermediates; delete 
 atex ares build STUDY --out FILE.pdf [--template article|acmart] [--executor NAME] [--json]  # an ares study's built manuscript
 atex mcp                  # serve the atex tools over MCP stdio
 atex setup claude|codex|kimi|pi|qwen|jcode|agy|all [--apply | --undo] [--json]  # register the MCP server with an agent
-atex manifest [--json]    # version, commands, MCP tools, format versions, pinned image
+atex manifest [--json]    # version, commands, MCP tools, format versions, pinned image, skill
+atex skill export --out DIR | --install AGENT [--json]  # the tex skill for agents without MCP
+atex skill status [--json]  # current, outdated, absent or foreign per agent
 atex env check [--json]   # container runtime, pinned image present or not
 atex env pull [--json]    # pull the pinned image
 atex --version
@@ -215,6 +217,12 @@ pids = 512
 Warnings (exit 0) name what arXiv may reject: `texlive-year` (arXiv offers TeX Live 2025, the default, and 2023), `bbl-format` (a biblatex `.bbl` must be format 3.3 for 2025), `shell-escape` (minted and similar packages, or `shellEscape = "unrestricted"`), `hidden-path` (arXiv deletes names starting with a period) and `file-name` (spaces or non-ASCII). These rules were read from arXiv's help pages on 2026-12-05 (`src/pack/targets/arxiv.ts`). `atex pack` needs image 2026.6 or later.
 
 `atex watch` builds, then rebuilds once after each burst of changes (300 ms quiet) to the files the snapshot sends, until Ctrl-C. It rereads `atex.toml` and `.atexignore` on every rescan. The PDF it writes starts no build. With `--json` it prints one build result per line. It is not an MCP tool.
+
+## Agent skill
+
+`skills/tex/` is a skill that drives the CLI alone: an agent with `atex` and a container runtime, and no MCP server, follows its core loop (`atex check`, fix by file and line, `atex render`, `atex compare` after a repair). `SKILL.md` stays under 100 lines and points to `references/` for papers, slides, adoption, every check code, exit codes and the family workflows. It never tells an agent to install TeX or a container runtime.
+
+`atex skill export --install claude` links the skill into that agent's skill root (`claude`, `codex`, `kimi`, `pi`, `qwen`, `jcode`, and `agy` from its workspace), pointing at the tree in the installed package so it follows upgrades, with a receipt under `$XDG_STATE_HOME/atex/skills/`. It replaces only its own link and refuses a folder, file or link of the same name that atex did not create (exit 2). `atex setup AGENT` previews, applies and undoes the link beside the MCP entry. `atex skill export --out DIR` copies the tree with a `skill.json` (name, version) into a new folder. `atex skill status` reports `current`, `outdated`, `absent` or `foreign` per agent. `bun scripts/check-skill.ts` (part of `bun run check`) fails when the skill names a command, flag or check code the CLI does not have.
 
 ## ares studies
 

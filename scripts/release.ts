@@ -10,8 +10,8 @@ import { plain, readBytesBounded, readTextBounded, writeAtomic } from "./release
 export const METADATA_BYTES = 65_536, CHANGELOG_BYTES = 1024 * 1024, ARCHIVE_BYTES = 16 * 1024 * 1024, OUTPUT_BYTES = 4 * 1024 * 1024;
 export interface ReleaseManifest { name: string; version: string; tag: string; commit: string; sha256: string; distTag: "latest" | "next" }
 export interface ReleaseIdentity { name: string; version: string; tag: string; commit: string }
-const required = ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "bin/atex.js", "src/cli.ts", "src/index.ts", "templates/LICENSES.md", "templates/article/template.toml"];
-const packageRoots = ["src/", "bin/", "templates/"];
+const required = ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "bin/atex.js", "src/cli.ts", "src/index.ts", "templates/LICENSES.md", "templates/article/template.toml", "skills/tex/SKILL.md"];
+const packageRoots = ["src/", "bin/", "templates/", "skills/"];
 function fail(message: string): never { throw new ReleaseError(`release: ${message}; correct the candidate and stage a new artifact before publishing`); }
 function json(file: string, bound = METADATA_BYTES): unknown {
   try { return JSON.parse(readTextBounded(file, bound, { noFollow: true })); } catch { fail(`${file} is unreadable, oversized or invalid JSON`); }
@@ -67,7 +67,7 @@ export function assertPackageFiles(files: string[], expected?: string[]): void {
   if (expected && JSON.stringify([...files].sort()) !== JSON.stringify([...expected].sort())) fail("packed files differ from the reviewed tracked package file list");
 }
 function trackedFiles(root: string): string[] {
-  return command("git", ["ls-files", "--", "src", "bin", "templates", "package.json", "README.md", "CHANGELOG.md", "LICENSE"], root).trim().split("\n").filter(Boolean);
+  return command("git", ["ls-files", "--", "src", "bin", "templates", "skills", "package.json", "README.md", "CHANGELOG.md", "LICENSE"], root).trim().split("\n").filter(Boolean);
 }
 function archiveFiles(archive: string, root: string): string[] {
   let names: string[], modes: string[];
