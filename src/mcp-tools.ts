@@ -23,7 +23,7 @@ export interface ToolResult {
   /** The command's error text (what failed and the next step); empty on success. */
   message: string;
   /** Every cut made to fit: a path into result for a list (items) or a string (characters), `message` for the error
-   *  text (characters), or an empty path when the whole result was dropped for its size (bytes). */
+   *  text (UTF-8 bytes), or an empty path when the whole result was dropped for its size (UTF-8 bytes). */
   truncated: { path: string; kept: number; total: number }[];
 }
 
@@ -31,8 +31,8 @@ export type Cli = (argv: string[], io: Io) => Promise<number>;
 
 const LIST_MAX = 200;
 const TEXT_MAX = 32 * 1024;
+/** UTF-8 bytes: the error text kept, a command's output kept for parsing, and a whole tool result (the server refuses 1 MiB). */
 const MESSAGE_MAX = 4 * 1024;
-/** Characters of a command's output kept for parsing, and bytes of a whole tool result (the server refuses 1 MiB). */
 const CAPTURE_MAX = 8 * 1024 * 1024;
 const RESULT_MAX = 768 * 1024;
 
@@ -160,22 +160,34 @@ function bound(value: unknown, path: string, cuts: ToolResult["truncated"]): unk
   return value;
 }
 
+/** Keeps the first `max` UTF-8 bytes written, cut at a character boundary, and counts all of them. */
+function capture(max: number) {
+  const kept = { text: "", bytes: 0, total: 0, write: (chunk: string) => {
+    const bytes = Buffer.from(chunk);
+    const full = kept.total > kept.bytes;
+    kept.total += bytes.length;
+    if (full) return;
+    let cut = Math.min(bytes.length, max - kept.bytes);
+    // A byte of the form 10xxxxxx continues a character, so the cut moves back to where one starts.
+    while (cut < bytes.length && cut > 0 && (bytes[cut]! & 0xc0) === 0x80) cut--;
+    kept.text += bytes.subarray(0, cut).toString();
+    kept.bytes += cut;
+  } };
+  return kept;
+}
+
 export async function callTool(tool: McpTool, args: Args, cli: Cli, io: Io, cwd: string): Promise<ToolResult> {
   const argv = tool.argv(args);
   if (typeof argv === "string") return { exit: 2, result: null, message: `${tool.name}: ${argv}`, truncated: [] };
   // Output is counted as it arrives and kept only up to its budget, so a runaway command cannot grow the server.
-  const capture = (max: number) => {
-    const kept = { text: "", total: 0, write: (chunk: string) => { kept.total += chunk.length; if (kept.text.length < max) kept.text += chunk.slice(0, max - kept.text.length); } };
-    return kept;
-  };
   const out = capture(CAPTURE_MAX);
   const err = capture(MESSAGE_MAX);
   const exit = await cli([...argv, "--json"], { ...io, out: out.write, err: err.write, cwd: resolve(cwd, typeof args.dir === "string" ? args.dir : ".") });
   const truncated: ToolResult["truncated"] = [];
   const message = err.text.trim();
-  if (err.total > MESSAGE_MAX) truncated.push({ path: "message", kept: MESSAGE_MAX, total: err.total });
+  if (err.total > err.bytes) truncated.push({ path: "message", kept: err.bytes, total: err.total });
   const dropped = (total: number): ToolResult => ({ exit, result: null, message, truncated: [...truncated.filter(cut => cut.path === "message"), { path: "", kept: 0, total }] });
-  if (out.total > CAPTURE_MAX) return dropped(out.total);
+  if (out.total > out.bytes) return dropped(out.total);
   let result: unknown = null;
   // --json prints one JSON document; anything else is passed on as text instead of being dropped.
   if (out.text.trim()) { try { result = JSON.parse(out.text); } catch { result = out.text; } }

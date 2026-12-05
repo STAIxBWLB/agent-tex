@@ -1,6 +1,6 @@
 // P8 (issue #9) T2: atex setup against a throwaway home. Nothing here reads the developer's own agent configs.
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { main, type Io } from "../src/cli.ts";
 import { SETUP_TARGETS, type SetupReport } from "../src/setup.ts";
@@ -96,7 +96,7 @@ test("all covers the user-level agents and is all or nothing: one refused config
   expect(tree(h.root)).toEqual(fixed);
 });
 
-test("all is all or nothing at apply time too: a lock held on one config restores the agents already written", async () => {
+test("a refusal that only shows while writing stops all there and is reported as partial; a second run and --undo finish the job", async () => {
   const h = home({ ".claude.json": CONFIGS.claude.body, ".codex/config.toml": CONFIGS.codex.body, ".qwen/settings.json": CONFIGS.qwen.body });
   // The preview takes no lock, so this refusal shows only while writing, after claude, codex, kimi and pi.
   const lock = join(h.root, ".qwen", "settings.json.agent-hosts.lock");
@@ -104,13 +104,22 @@ test("all is all or nothing at apply time too: a lock held on one config restore
   const before = tree(h.root);
   const stopped = await h.run("all", "--apply");
   expect(stopped.code).toBe(3);
-  expect(stopped.report).toMatchObject({ applied: false, notes: [expect.any(String), expect.stringContaining("stopped at qwen")] });
-  expect(stopped.report?.actions.map(a => [a.agent, a.change])).toEqual([["claude", "removed"], ["codex", "removed"], ["kimi", "removed"], ["pi", "removed"], ["qwen", "refused"]]);
-  expect(stopped.report?.actions[4]).toMatchObject({ code: "lock-held", file: lock });
+  expect(stopped.report).toMatchObject({ applied: true, notes: [expect.any(String), expect.stringContaining("stopped at qwen")] });
+  expect(stopped.report?.actions.map(a => [a.agent, a.change, a.code])).toEqual([["claude", "add", undefined], ["codex", "add", undefined], ["kimi", "add", undefined], ["pi", "add", undefined], ["qwen", "refused", "lock-held"], ["jcode", "unchanged", "not-attempted"]]);
+  expect(stopped.report?.actions[4]?.file).toBe(lock);
+  expect(tree(h.root)[".qwen/settings.json"]).toBe(CONFIGS.qwen.body);
+  expect(existsSync(join(h.root, ".jcode"))).toBe(false);
+  const human = await main(["setup", "all", "--apply", "--color=never"], { ...h.io, out: () => {}, err: () => {} });
+  expect(human).toBe(3);
+
+  // With the lock gone a second run writes only what is missing, and --undo returns every earlier file to its bytes.
+  rmSync(lock);
+  const again = await h.run("all", "--apply");
+  expect(again.code).toBe(0);
+  expect(again.report?.actions.map(a => a.change)).toEqual(["unchanged", "unchanged", "unchanged", "unchanged", "add", "add"]);
+  expect((await h.run("all", "--undo")).code).toBe(0);
   const after = tree(h.root);
-  for (const file of Object.keys(before)) expect(after[file]).toBe(before[file]!);
-  // Nothing an agent reads was left behind: only receipt and lock bookkeeping may differ.
-  expect(Object.keys(after).filter(file => !(file in before) && !file.startsWith("state/") && !file.endsWith(".lock"))).toEqual([]);
+  for (const file of Object.keys(before).filter(file => file !== relative(h.root, lock))) expect(after[file]).toBe(before[file]!);
 });
 
 test("the entry an agent edited after --apply is left alone by --undo, which names the file", async () => {

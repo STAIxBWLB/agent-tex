@@ -148,6 +148,9 @@ test("results have byte budgets: output or a result over its budget comes back a
   // Output past the capture budget is counted, not kept or parsed.
   const flood = async (_argv: string[], o: Io) => { for (let i = 0; i < 9; i++) o.out("x".repeat(1024 * 1024)); return 0; };
   expect(await callTool(tool("atex_log"), {}, flood, io, root)).toEqual({ exit: 0, result: null, message: "", truncated: [{ path: "", kept: 0, total: 9 * 1024 * 1024 }] });
+  // The budgets count UTF-8 bytes: 3 Mi three-byte characters are 9 MiB, and a cut never splits a character.
+  const hangul = async (_argv: string[], o: Io) => { o.out(JSON.stringify("가".repeat(3 * 1024 * 1024))); o.err("나".repeat(2000)); return 1; };
+  expect(await callTool(tool("atex_log"), {}, hangul, io, root)).toEqual({ exit: 1, result: null, message: "나".repeat(1365), truncated: [{ path: "message", kept: 4095, total: 6000 }, { path: "", kept: 0, total: 9 * 1024 * 1024 + 2 }] });
 });
 
 test("atex_new cannot replace files: it has no force, and a non-empty target is refused (issue #9)", async () => {

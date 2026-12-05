@@ -15,7 +15,8 @@ export interface SetupAction {
   agent: SetupTarget;
   file: string;
   change: "add" | "replace" | "remove" | "unchanged" | "restored" | "removed" | "refused";
-  /** A refusal code, or why an undo changed nothing (no-receipt, entry-already-absent, entry-already-restored). */
+  /** A refusal code, why an undo changed nothing (no-receipt, entry-already-absent, entry-already-restored), or
+   *  not-attempted for an agent after the one that stopped an apply. */
   code?: string;
   reason?: string;
 }
@@ -66,20 +67,21 @@ export function runSetup(target: SetupTarget | "all", mode: SetupMode, options: 
     v: 1, target, mode, applied: false, entry, receipts, actions: [],
     notes: target === "all" ? ["all covers the user-level agents; run atex setup agy inside its workspace"] : [],
   };
-  // Apply is all or nothing. A refusal the preview finds writes nothing. One that only shows while writing (a held
-  // lock, a file changed since the preview) stops the run and restores the agents already written from their receipts.
+  // Apply checks every agent before it writes: a refusal the preview finds writes nothing. One that only shows while
+  // writing (a held lock, a file changed since the preview) stops the run there. Nothing is rolled back, because undo
+  // returns an agent to its state before atex was first set up, not to its state before this run; the report says
+  // what was written, refused and not attempted, and a second run continues from there.
   const preview = mode === "apply" ? agents.map(agent => act(agent, "preview")) : [];
-  let blocked = preview.some(action => action.change === "refused");
+  const blocked = preview.some(action => action.change === "refused");
+  let stopped: SetupTarget | undefined;
   if (blocked) report.actions = preview;
   else for (const agent of agents) {
-    const action = act(agent, mode);
-    if (mode === "apply" && action.change === "refused") {
-      blocked = true;
-      report.actions = report.actions.map(done => done.change === "unchanged" ? done : act(done.agent, "undo"));
-      report.notes.push(`stopped at ${agent}: the agents before it are as they were, the ones after it were not written`);
-    }
+    const action: SetupAction = stopped ? { agent, file: paths.paths[agent]?.[0] ?? "", change: "unchanged", code: "not-attempted" } : act(agent, mode);
     report.actions.push(action);
-    if (blocked) break;
+    if (mode === "apply" && action.change === "refused") stopped = agent;
+  }
+  if (stopped && report.actions.length > 1) {
+    report.notes.push(`stopped at ${stopped}: the agents listed before it are written and the ones after it were not attempted; fix the cause and run atex setup ${target} --apply again, or atex setup ${target} --undo`);
   }
   report.applied = mode !== "preview" && !blocked && report.actions.some(action => action.change !== "unchanged" && action.change !== "refused");
   return report;
