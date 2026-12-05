@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.4.2] - 2026-12-05
+
 - `atex manifest --json` prints `skills` as package-relative folders, `["skills/tex"]`, instead of `[{name, version}]`, so agent-suite can install atex (#49). The skill version is the manifest's `version`. The release smoke checks that each listed folder ships its `SKILL.md`.
 
 ## [0.4.1] - 2026-12-05
