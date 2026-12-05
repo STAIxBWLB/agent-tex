@@ -211,7 +211,7 @@ pids = 512
 
 `atex setup claude` previews the MCP server entry for an agent and writes nothing. `--apply` adds the entry to the agent's own config file and stores a receipt under `$XDG_STATE_HOME/atex/setup/`; `--undo` restores what the receipt recorded and leaves an entry that was edited since. Agents: `claude`, `codex`, `kimi`, `pi`, `qwen`, `jcode`, and `agy` (run it inside the workspace, since that agent reads a project file). `all` covers the user-level ones and checks every config first: when one is refused it writes none. A refusal that only shows while writing (a held lock) stops the run there without undoing the agents already written; the report lists what was written, refused and not attempted, and running it again, or `--undo`, continues from there.
 
-`atex manifest --json` prints the version, the commands, the tools, the format versions (`atexConfig`, `atexProtocol`, `atexReceipt`) and the pinned image without a project or a container runtime. [docs/ahub.md](docs/ahub.md) shows a check script that makes `atex check` the exit gate of an agent-hub task.
+`atex manifest --json` prints the version, the commands, the tools, the format versions (`atexConfig`, `atexProtocol`, `atexReceipt`), the pinned image and the skill folders it ships (`"skills": ["skills/tex"]`, package-relative paths as the agent-suite tool manifest takes them) without a project or a container runtime. [docs/ahub.md](docs/ahub.md) shows a check script that makes `atex check` the exit gate of an agent-hub task.
 
 ## Float placement
 

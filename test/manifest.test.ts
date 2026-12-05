@@ -1,5 +1,7 @@
 // P8 (issue #9) T3: atex manifest.
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import { main, type Io } from "../src/cli.ts";
 import { IMAGE } from "../src/image.ts";
 import { manifest } from "../src/manifest.ts";
@@ -32,4 +34,12 @@ test("the manifest's command list is the help table: every name has a help page,
   expect(await main(["manifest", "--color=never"], human.io)).toBe(0);
   expect(human.out.join("")).toContain(`version:   ${pkg.version}`);
   expect(await main(["manifest", "extra"], human.io)).toBe(2);
+});
+
+test("#49: manifest skills are package paths, the agent-suite shape, and each ships its SKILL.md in the packed tarball", () => {
+  expect(manifest().skills).toEqual(["skills/tex"]);
+  const packed = spawnSync(process.execPath, ["pm", "pack", "--dry-run"], { cwd: join(import.meta.dir, ".."), encoding: "utf8", timeout: 60_000 });
+  expect(packed.status).toBe(0);
+  const files = new Set(packed.stdout.split("\n").map(line => /^packed \S+ (\S+)$/.exec(line.trim())?.[1]).filter(Boolean));
+  for (const path of manifest().skills) expect(files.has(`${path}/SKILL.md`)).toBe(true);
 });

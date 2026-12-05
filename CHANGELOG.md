@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `atex manifest --json` prints `skills` as package-relative folders, `["skills/tex"]`, instead of `[{name, version}]`, so agent-suite can install atex (#49). The skill version is the manifest's `version`. The release smoke checks that each listed folder ships its `SKILL.md`.
+
 ## [0.4.1] - 2026-12-05
 
 - Dependencies: `@staix/cli-output` 0.1.6 (Indic conjunct and Lam-Alef widths) and `@staix/agent-hosts` 0.7.0 (adds the `kiro` host; atex does not offer it as a setup target yet).

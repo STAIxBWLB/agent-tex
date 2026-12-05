@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readTextBounded } from "./release-fs.ts";
@@ -80,7 +80,13 @@ export async function smokeStagedPackage(dir: string, root = process.cwd()): Pro
     const executable = join(prefix, "bin", "atex"); contained(privatePrefix, executable);
     requireValue((await ok("--version", executable, ["--version"], cwd, env)).trim() === metadata.version, "installed CLI version mismatch");
     requireValue((await ok("--help", executable, ["--help"], cwd, env)).includes("atex env check"), "installed CLI help lacks env check");
-    requireValue(json(await ok("manifest", executable, ["manifest", "--json"], cwd, env), "manifest").version === metadata.version, "installed manifest version mismatch");
+    const installedManifest = json(await ok("manifest", executable, ["manifest", "--json"], cwd, env), "manifest");
+    requireValue(installedManifest.version === metadata.version, "installed manifest version mismatch");
+    // #49: each manifest skill is a package-relative folder that ships with its SKILL.md (agent-suite links it).
+    const skills = installedManifest.skills;
+    requireValue(Array.isArray(skills) && skills.length > 0 && skills.every(path => typeof path === "string" && /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(path) && !path.split("/").some(part => part === "." || part === "..")
+      && existsSync(join(packageRoot, path, "SKILL.md")) && !!contained(privatePrefix, join(packageRoot, path, "SKILL.md"))),
+      "installed manifest skills must be package paths whose SKILL.md ships in the package");
     // The skill ships in the package (#12): the installed CLI exports it with its version.
     requireValue(json(await ok("skill export", executable, ["skill", "export", "--out", join(cwd, "skill"), "--json"], cwd, env), "skill export").version === metadata.version, "installed skill export version mismatch");
     requireValue(readTextBounded(join(cwd, "skill", "SKILL.md"), PACKAGE_BYTES).startsWith("---\nname: tex\n"), "installed skill is missing SKILL.md");
