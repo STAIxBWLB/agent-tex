@@ -7,11 +7,12 @@ export const CHECK_CODES = [
   "layout-override", "locked-file-modified",
   // atex ares build (issue #10): a Markdown sentence that is not in the PDF text.
   "dropped-sentence",
+  "float-unreferenced", "float-far-from-reference", "float-after-body", "float-only-page", "expected-float-missing",
 ] as const;
 export type CheckCode = (typeof CHECK_CODES)[number];
 
 export const DEFAULT_BLOCKING: readonly CheckCode[] = [
-  "undefined-reference", "undefined-citation", "duplicate-label", "page-limit", "unknown-cite-key", "missing-input", "frame-count",
+  "undefined-reference", "undefined-citation", "duplicate-label", "page-limit", "unknown-cite-key", "missing-input", "frame-count", "expected-float-missing",
 ];
 
 export interface CheckConfig {

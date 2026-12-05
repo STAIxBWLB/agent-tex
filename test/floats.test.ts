@@ -1,0 +1,118 @@
+import { expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DEFAULT_CHECK } from "../src/check/codes.ts";
+import { analyze } from "../src/check/run.ts";
+import { main, type Io } from "../src/cli.ts";
+import type { Runner } from "../src/executor/docker.ts";
+import { sha256, tar } from "../src/protocol.ts";
+import { DOC, env, project } from "./helpers.ts";
+import { parseAux } from "../src/floats/aux.ts";
+import { floatMap } from "../src/floats/map.ts";
+
+const AUX = String.raw`\relax
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces Overview}}{2}{figure.1}\contentsline {figure}{\numberline {2}{\ignorespaces Old style}}{4}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Results}}{3}{table.1}}
+\newlabel{fig:overview}{{1}{2}{Overview}{figure.1}{}}
+\newlabel{fig:old}{{2}{4}{Old style}{}{}}
+\newlabel{tab:results}{{1}{3}{Results}{table.1}{}}
+`;
+
+test("parseAux reads figure and table list entries and labels", () => {
+  const parsed = parseAux(AUX);
+  expect(parsed.floats).toEqual([
+    { kind: "figure", number: "1", caption: "Overview", page: 2, anchor: "figure.1" },
+    { kind: "figure", number: "2", caption: "Old style", page: 4, anchor: null },
+    { kind: "table", number: "1", caption: "Results", page: 3, anchor: "table.1" },
+  ]);
+  expect(parsed.labels.map(x => [x.name, x.number, x.page, x.anchor])).toEqual([
+    ["fig:overview", "1", 2, "figure.1"], ["fig:old", "2", 4, null], ["tab:results", "1", 3, "table.1"],
+  ]);
+});
+
+test("floatMap joins source refs and uses PDF link destinations for placement", () => {
+  const source = String.raw`See \ref{fig:overview} and \cref{tab:results}.
+% \ref{fig:old}
+\label{fig:overview}
+\label{fig:old}
+\label{tab:results}`;
+  const map = floatMap({ aux: AUX, bbox: null, links: JSON.stringify({ links: [{ page: 1, dest: "figure.1" }], dests: { "figure.1": 2, "figure.2": 4, "table.1": 3 } }), sources: [["paper.tex", source]] });
+  expect(map.placement).toBe("links");
+  expect(map.rows.map(r => [r.kind, r.number, r.label, r.page, r.pdfPage, r.firstRefPage])).toEqual([
+    ["figure", "1", "fig:overview", 2, 2, 1], ["figure", "2", "fig:old", 4, 4, null], ["table", "1", "tab:results", 3, 3, null],
+  ]);
+  expect(map.rows[0]?.refs).toEqual([{ file: "paper.tex", line: 1 }]);
+  expect(map.rows[0]?.source).toEqual({ file: "paper.tex", line: 3 });
+});
+
+test("floatMap falls back to per-page text search and reports unsupported without PDF evidence", () => {
+  const bbox = `<page width="100" height="100"><word xMin="1" yMin="1" xMax="30" yMax="10">Figure</word><word xMin="31" yMin="1" xMax="36" yMax="10">1</word></page><page width="100" height="100"><word xMin="1" yMin="1" xMax="30" yMax="10">Figure</word><word xMin="31" yMin="1" xMax="36" yMax="10">1</word><word xMin="37" yMin="1" xMax="40" yMax="10">.</word><word xMin="41" yMin="1" xMax="70" yMax="10">Overview</word></page>`;
+  const sources = [["paper.tex", String.raw`\ref{fig:overview}`] as [string, string]];
+  expect(floatMap({ aux: AUX, bbox, links: null, sources }).rows[0]?.firstRefPage).toBe(1);
+  expect(floatMap({ aux: AUX, bbox: null, links: null, sources }).placement).toBe("unsupported");
+});
+
+test("float checks report placement findings with labels and keep unreferenced findings when unsupported", () => {
+  const bbox = Array.from({ length: 5 }, () => '<page width="100" height="100"></page>').join("");
+  const aux = AUX + "\\newlabel{body:end}{{}{3}{End}{section.1}{}}\n";
+  const src = ["\\label{fig:overview}", "\\label{fig:old}", "\\label{tab:results}", "See \\ref{fig:overview}."].join("\n");
+  const cfg = { root: "/unused", main: "paper.tex", variants: [], check: { ...DEFAULT_CHECK, bodyEndLabel: "body:end" },
+    floats: { expected: ["fig:missing"], maxDistance: 0, minTextChars: 400 } };
+  const files = new Map([
+    ["aux/paper.aux", aux], ["check/paper.bbox.html", bbox],
+    ["links/paper.json", JSON.stringify({ links: [{ page: 1, dest: "figure.1" }], dests: { "figure.1": 2, "table.1": 3 } })],
+  ].map(([name, value]) => [name!, new TextEncoder().encode(value!)]));
+  const input = { cfg, ok: true, log: "", files, read: () => src, texFiles: () => ["paper.tex"] };
+  const report = analyze(input);
+  for (const [code, label] of [
+    ["float-unreferenced", "fig:old"], ["float-far-from-reference", "fig:overview"], ["float-after-body", "fig:old"],
+    ["float-only-page", "fig:overview"], ["expected-float-missing", "fig:missing"],
+  ]) expect(report.findings.some(f => f.code === code && f.message.includes(label!))).toBe(true);
+  files.delete("links/paper.json");
+  files.delete("check/paper.bbox.html");
+  const unsupported = analyze(input);
+  expect(unsupported.incomplete).toContain("float-placement");
+  expect(unsupported.findings.map(f => f.code)).toEqual(expect.arrayContaining(["float-unreferenced", "expected-float-missing"]));
+  expect(unsupported.findings.map(f => f.code)).not.toContain("float-far-from-reference");
+});
+
+test("expected float absence blocks atex check and leaves the project tree and existing PDF bytes intact", async () => {
+  const pdf = "%PDF-1.5 float fixture\n";
+  const paper = DOC.replace("Hi", "Hi \\label{fig:overview}");
+  const config = '[floats]\nexpected = ["fig:missing"]\n';
+  const root = project({ "paper.tex": paper, "paper.pdf": pdf, "atex.toml": config });
+  const encode = new TextEncoder();
+  const run: Runner = async (_argv, consume) => {
+    await consume(async () => {});
+    const raw = {
+      "aux/paper.aux": AUX,
+      "check/paper.pdfinfo.txt": "Pages: 5\n",
+      "check/paper.pdffonts.txt": "--- --- --- --- --- --- --- ---\n",
+      "check/paper.bbox.html": '<page width="100" height="100"></page>',
+      "check/paper.chktex.txt": "",
+    };
+    const result = { v: 1, status: "ok", steps: [{ name: "latexmk", exitCode: 0, seconds: 1, upToDate: false }],
+      outputs: [{ variant: "default", path: "out/paper.pdf", sha256: await sha256(encode.encode(pdf)), pages: 5 }],
+      tools: Object.keys(raw).filter(name => name.startsWith("check/")).map(path => ({ path, exitCode: 0 })), omitted: [] };
+    return { code: 0, stdout: tar(Object.entries({ ...raw, "out/paper.pdf": pdf, "result.json": JSON.stringify(result) })
+      .map(([name, value]) => [name, encode.encode(value)])) };
+  };
+  let out = "";
+  const io: Io = { cwd: root, env: env(root), cli: "docker", run, out: value => { out += value; }, err: () => {},
+    exec: async () => ({ code: 0, stdout: "", stderr: "" }) };
+  expect(await main(["check", "--json"], io)).toBe(1);
+  expect(JSON.parse(out).findings).toContainEqual(expect.objectContaining({ code: "expected-float-missing", severity: "blocking" }));
+  expect(readdirSync(root).sort()).toEqual(["atex.toml", "paper.pdf", "paper.tex"]);
+  for (const [file, original] of Object.entries({ "atex.toml": config, "paper.pdf": pdf, "paper.tex": paper })) {
+    expect(readFileSync(join(root, file), "utf8")).toBe(original);
+  }
+});
+
+test("legacy aux handles the two-field label, the three-field list entry and nested caption groups", () => {
+  const aux = String.raw`\@writefile{lof}{\contentsline {figure}{\numberline {3}{Nested {caption}}}{5}}
+\newlabel{fig:wide}{{3}{5}}
+\newlabel{fig:wide@cref}{{[figure][3][]3}{[1][5][]5}}`;
+  const map = floatMap({ aux, bbox: null, links: null, sources: [] });
+  expect(map.rows).toMatchObject([{ kind: "figure", label: "fig:wide", caption: "Nested caption", page: 5, pdfPage: 5 }]);
+  expect(parseAux(aux).labels).toHaveLength(1);
+});

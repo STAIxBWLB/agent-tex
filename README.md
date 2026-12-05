@@ -22,7 +22,8 @@ atex template list | show ID [--guidelines] | add DIR_OR_URL | remove ID
 atex guidelines [DIR]     # the guidelines of the template recorded in atex.toml
 atex build [MAIN] [--out PATH] [--fresh] [--json]
 atex check [MAIN] [--executor NAME] [--json]  # build, then the checks below; exit 1 on a blocking finding
-atex render [MAIN] [--pages N-M | --frames N,M] [--dpi N] [--sheet] [--out DIR] [--executor NAME] [--json]
+atex floats [DIR] [--main FILE] [--executor NAME] [--json]
+atex render [MAIN] [--pages N-M | --frames N,M | --labels A,B] [--dpi N] [--sheet [--floats]] [--out DIR] [--executor NAME] [--json]
 atex compare A.pdf B.pdf [--threshold X] [--executor NAME] [--json]  # not yet on the Apple container executor
 atex pack [DIR] --out FILE.tar.gz [--target arxiv] [--main FILE] [--executor NAME] [--json]  # arXiv bundle, verified; not yet on the Apple container executor
 atex watch [DIR] [--main FILE] [--executor NAME] [--json]  # rebuild on save until Ctrl-C
@@ -207,6 +208,21 @@ pids = 512
 `atex setup claude` previews the MCP server entry for an agent and writes nothing. `--apply` adds the entry to the agent's own config file and stores a receipt under `$XDG_STATE_HOME/atex/setup/`; `--undo` restores what the receipt recorded and leaves an entry that was edited since. Agents: `claude`, `codex`, `kimi`, `pi`, `qwen`, `jcode`, and `agy` (run it inside the workspace, since that agent reads a project file). `all` covers the user-level ones and checks every config first: when one is refused it writes none. A refusal that only shows while writing (a held lock) stops the run there without undoing the agents already written; the report lists what was written, refused and not attempted, and running it again, or `--undo`, continues from there.
 
 `atex manifest --json` prints the version, the commands, the tools, the format versions (`atexConfig`, `atexProtocol`, `atexReceipt`) and the pinned image without a project or a container runtime. [docs/ahub.md](docs/ahub.md) shows a check script that makes `atex check` the exit gate of an agent-hub task.
+
+## Float placement
+
+`atex floats --json` maps figures and tables to their printed and PDF pages, source labels, source references and first reference page. It uses PDF links when available and otherwise searches the extracted page text. The report gives the method as `links`, `text` or `unsupported`. When placement is unsupported, `atex check` identifies it in `incomplete` and can still report unreferenced floats and missing expected labels.
+
+```toml
+[floats]
+expected = ["fig:overview", "tab:main"]
+maxDistance = 1
+minTextChars = 400
+```
+
+The `expected-float-missing` finding blocks by default when a declared label is missing. `float-unreferenced`, `float-far-from-reference`, `float-after-body` and `float-only-page` warn about references, distance, placement after `[check] bodyEndLabel` and pages with little extracted text. Float checks apply to papers.
+
+Run `atex render --labels fig:overview,tab:main` for the pages with those floats. Select labels spanning at most 20 PDF pages per call. Run `atex render --sheet --floats` for a labelled contact sheet of up to 200 float tiles. The labelled sheet and PDF link extraction require an image newer than 2026.6. On older images the map uses text search.
 
 ## Submission bundles and watch
 

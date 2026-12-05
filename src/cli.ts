@@ -13,6 +13,7 @@ import { compareCommand } from "./compare.ts";
 import { guidelinesCommand, newCommand, templateCommand } from "./new.ts";
 import { logCommand } from "./log/command.ts";
 import { manifest } from "./manifest.ts";
+import { floatsCommand } from "./floats/command.ts";
 import { packCommand } from "./pack.ts";
 import { watchCommand } from "./watch.ts";
 import { serveMcp } from "./mcp.ts";
@@ -64,6 +65,7 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
   if (args[0] === "check") return checkCommand(args.slice(1), json, cmdIo, usageOf("atex check"));
   if (args[0] === "render") return renderCommand(args.slice(1), json, cmdIo, usageOf("atex render"));
   if (args[0] === "compare") return compareCommand(args.slice(1), json, cmdIo, usageOf("atex compare"));
+  if (args[0] === "floats") return floatsCommand(args.slice(1), json, cmdIo, usageOf("atex floats"));
   if (args[0] === "pack") return packCommand(args.slice(1), json, cmdIo, usageOf("atex pack"));
   if (args[0] === "watch") {
     const stop = new AbortController();

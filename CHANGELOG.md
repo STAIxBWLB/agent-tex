@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Float placement (#15): `atex floats` maps figures and tables, `atex check` checks their placement and expected labels, and `atex render` selects float pages or creates a labelled contact sheet.
 - `atex pack` (#11): an arXiv bundle (`.tar.gz`) of the project files the build read plus the generated `.bbl`, written only after the bundle builds alone to the same pages and text. Warnings for the TeX Live year, the biblatex `.bbl` format, shell escape, hidden paths and file names. MCP tool `atex_pack`. Needs the image after 2026.5: it adds the `bbl` and `bibtex` job fields.
 - `atex watch` (#11): rebuild once per burst of changes until interrupted.
 - `atex mcp` (#9): an MCP stdio server on `@staix/mcp-stdio` 1.4.0 with ten tools (`atex_build`, `atex_check`, `atex_render`, `atex_log`, `atex_compare`, `atex_new`, `atex_adopt`, `atex_clean`, `atex_env_check`, `atex_manifest`). Each tool runs its CLI command with `--json` and returns the exit code, the result and the error text; long lists and strings are cut and the cut is reported. `atex_render` also returns the rendered pages as image content, within the 1 MiB result.

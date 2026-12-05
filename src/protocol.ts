@@ -5,7 +5,8 @@
 import { readFrameMap } from "./beamer/framemap.ts";
 import type { Variant } from "./config.ts";
 
-export interface RenderJob { first: number; last: number; dpi: number; sheet: boolean; frames?: number[] }
+export interface FloatTile { page: number; label: string }
+export interface RenderJob { first: number; last: number; dpi: number; sheet: boolean; frames?: number[]; floatSheet?: FloatTile[] }
 
 export interface Job {
   v: 1;
@@ -197,6 +198,7 @@ export function allowedOutputs(job: Job | CompareJob | PandocJob): Map<string, n
       for (const t of ["pdfinfo", "pdffonts", "chktex"]) allowed.set(`check/${n}.${t}.txt`, OUTPUT_CAPS.txt);
       allowed.set(`check/${n}.bbox.html`, OUTPUT_CAPS.html);
       allowed.set(`aux/${n}.aux`, OUTPUT_CAPS.aux);
+      allowed.set(`links/${n}.json`, OUTPUT_CAPS.json);
       if (job.beamer) allowed.set(`check/${n}.text.txt`, OUTPUT_CAPS.txt);
     }
   }
