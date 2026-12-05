@@ -25,7 +25,7 @@ export interface BuildOptions {
 }
 
 export interface AfterBuild { cfg: Config; last: string; ok: boolean; result: Result; files: Map<string, Uint8Array>; log: string }
-export interface BuildIo { out: (text: string) => void; err: (text: string) => void; image?: ImagePin; run?: Runner; exec?: Exec; cli?: string; stdout?: OutputStream; stderr?: OutputStream; json?: boolean; tool?: string }
+export interface BuildIo { out: (text: string) => void; err: (text: string) => void; image?: ImagePin; run?: Runner; exec?: Exec; cli?: string; stdout?: OutputStream; stderr?: OutputStream; json?: boolean; tool?: string; /** Issue #9 AC2: receives each PNG atex render wrote, path and bytes, while the project lock is held. */ images?: (path: string, data: Uint8Array) => void; }
 
 export interface Receipt {
   v: 1; tool: "atex"; id: string; sourceTreeSha256: string; image: string; engine: string; dateEpoch: number; networkIsolated?: boolean;

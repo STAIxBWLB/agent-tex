@@ -21,7 +21,7 @@ import { version } from "../package.json";
 
 // `image` exists so CI can drive the real CLI path against a small pinned image; the CLI itself always uses IMAGE.
 // `run` and `cli` let tests drive build without a container runtime.
-export interface Io { out: (text: string) => void; err: (text: string) => void; exec: Exec; image?: ImagePin; run?: Runner; cli?: string; stdout?: OutputStream; stderr?: OutputStream; cwd?: string; env?: Record<string, string | undefined> }
+export interface Io { out: (text: string) => void; err: (text: string) => void; exec: Exec; image?: ImagePin; run?: Runner; cli?: string; stdout?: OutputStream; stderr?: OutputStream; cwd?: string; env?: Record<string, string | undefined>; /** Issue #9 AC2: receives each PNG atex render wrote, path and bytes, while the project lock is held. */ images?: (path: string, data: Uint8Array) => void; }
 
 const defaultIo: Io = {
   out: text => process.stdout.write(text), err: text => process.stderr.write(text), exec,
