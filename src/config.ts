@@ -1,5 +1,5 @@
 // Project config (atex.toml), user config and the detection rules of issue #3.
-import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { DEFAULT_CHECK, isCheckCode, venueBlocking, type CheckConfig, type VenueConfig } from "./check/codes.ts";
