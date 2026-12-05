@@ -6,6 +6,7 @@ Usage: python3 image/test-atex-run.py
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import sys
 import tarfile
@@ -175,8 +176,25 @@ def qpdf_links_ok():
             "trailer": {"value": {"/Root": "1 0 R"}},
         }],
     }
-    got = atex_run.qpdf_links(data)
-    ok = got == {"links": [{"page": 1, "dest": "target"}], "dests": {"target": 2}}
+    expected = {"links": [{"page": 1, "dest": "target"}], "dests": {"target": 2}}
+    with tempfile.TemporaryDirectory() as work:
+        use(work)
+        result = {"omitted": []}
+        archive_out = io.BytesIO()
+
+        def fake_tool(cmd, path, **_kwargs):
+            # Like tool(), opening stdout requires its parent directory to exist before qpdf starts.
+            with open(path, "w", encoding="utf-8") as output:
+                if cmd[0] == "qpdf":
+                    json.dump(data, output)
+            return 0
+
+        with patch.object(atex_run, "tool", fake_tool), tarfile.open(fileobj=archive_out, mode="w") as archive:
+            atex_run.run_checks(archive, [("paper", "default", "paper.pdf")], work, "paper.tex", {}, result)
+        archive_out.seek(0)
+        with tarfile.open(fileobj=archive_out) as archive:
+            got = json.load(archive.extractfile("links/paper.json"))
+    ok = got == expected and {"path": "links/paper.json", "exitCode": 0} in result["tools"]
     print(f"{'ok  ' if ok else 'FAIL'} qpdf named destinations and GoTo annotations" + ("" if ok else f": {got!r}"))
     return ok
 
