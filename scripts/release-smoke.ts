@@ -7,8 +7,8 @@ import { isolatedEnv, inspectStaged, type ReleaseManifest } from "./release.ts";
 
 const OUTPUT_BYTES = 2 * 1024 * 1024, PACKAGE_BYTES = 65_536;
 type ObjectValue = Record<string, unknown>;
-/** The one runtime dependency the package may carry (AGENTS.md, scripts/check-boundary.ts). */
-const PINNED = { name: "@staix/cli-output", version: "0.1.5" } as const;
+/** The runtime dependencies the package may carry, each at its exact pin (AGENTS.md, scripts/check-boundary.ts). */
+const PINNED: Readonly<Record<string, string>> = { "@staix/agent-hosts": "0.6.1", "@staix/cli-output": "0.1.5", "@staix/mcp-stdio": "1.3.0" };
 function object(value: unknown): value is ObjectValue { return value !== null && typeof value === "object" && !Array.isArray(value); }
 function requireValue(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`clean install smoke: ${message}; inspect the staged package and rebuild it`);
@@ -52,30 +52,35 @@ async function ok(step: string, command: string, args: string[], cwd: string, en
 /** Install only a verified tarball into a private prefix, offline, and exercise read-only commands. */
 export async function smokeStagedPackage(dir: string, root = process.cwd()): Promise<ReleaseManifest> {
   const { manifest: metadata, packed } = inspectStaged(dir, root);
-  const deps = object(packed) && object(packed.dependencies) ? Object.entries(packed.dependencies) : [];
-  requireValue(deps.length === 1 && deps[0]?.[0] === PINNED.name && deps[0]?.[1] === PINNED.version, `atex ships exactly one runtime dependency, ${PINNED.name} pinned to ${PINNED.version}; set dependencies to {"${PINNED.name}": "${PINNED.version}"} in package.json and restage`);
+  const deps = object(packed) && object(packed.dependencies) ? packed.dependencies : {};
+  requireValue(Object.keys(deps).length === Object.keys(PINNED).length && Object.entries(PINNED).every(([name, version]) => deps[name] === version),
+    `atex ships exactly these runtime dependencies: ${JSON.stringify(PINNED)}; set dependencies to that in package.json and restage`);
   const work = realpathSync(mkdtempSync(join(realpathSync(tmpdir()), "atex-release-smoke-")));
   try {
     chmodSync(work, 0o700);
     const prefix = join(work, "prefix"), cwd = join(work, "cwd");
     mkdirSync(prefix, { mode: 0o700 }); mkdirSync(cwd, { mode: 0o700 });
     const baseEnv = isolatedEnv(work), env = { ...baseEnv, PATH: `${join(prefix, "bin")}${delimiter}${dirname(process.execPath)}${delimiter}${baseEnv.PATH ?? ""}` };
-    // The install stays offline with an empty cache: the pinned dependency comes from the lockfile-verified
+    // The install stays offline with an empty cache: each pinned dependency comes from the lockfile-verified
     // copy in node_modules (bun install --frozen-lockfile checked its integrity), packed here and installed beside atex.
-    const depRoot = join(root, "node_modules", ...PINNED.name.split("/"));
-    let depPkg: ObjectValue | undefined;
-    try { depPkg = json(readTextBounded(join(depRoot, "package.json"), PACKAGE_BYTES), "dependency package"); } catch { depPkg = undefined; }
-    requireValue(depPkg?.name === PINNED.name && depPkg.version === PINNED.version, `dependency ${PINNED.name}@${PINNED.version} is unavailable offline; run bun install --frozen-lockfile in the project root first`);
     const depDir = join(work, "deps"); mkdirSync(depDir, { mode: 0o700 });
-    await ok("pack dependency", "npm", ["pack", "--ignore-scripts", "--pack-destination", depDir, depRoot], cwd, env);
-    const depTarball = join(depDir, `${PINNED.name.slice(1).replace("/", "-")}-${PINNED.version}.tgz`);
-    await ok("install", "npm", ["install", "-g", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", prefix, depTarball, resolve(dir, "package.tgz")], cwd, env);
+    const depTarballs: string[] = [];
+    for (const [name, version] of Object.entries(PINNED)) {
+      const depRoot = join(root, "node_modules", ...name.split("/"));
+      let depPkg: ObjectValue | undefined;
+      try { depPkg = json(readTextBounded(join(depRoot, "package.json"), PACKAGE_BYTES), "dependency package"); } catch { depPkg = undefined; }
+      requireValue(depPkg?.name === name && depPkg.version === version, `dependency ${name}@${version} is unavailable offline; run bun install --frozen-lockfile in the project root first`);
+      await ok("pack dependency", "npm", ["pack", "--ignore-scripts", "--pack-destination", depDir, depRoot], cwd, env);
+      depTarballs.push(join(depDir, `${name.slice(1).replace("/", "-")}-${version}.tgz`));
+    }
+    await ok("install", "npm", ["install", "-g", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", prefix, ...depTarballs, resolve(dir, "package.tgz")], cwd, env);
     const privatePrefix = realpathSync(prefix), packageRoot = contained(privatePrefix, join(prefix, "lib", "node_modules", ...metadata.name.split("/")));
     const installed = json(readTextBounded(contained(privatePrefix, join(packageRoot, "package.json")), PACKAGE_BYTES), "package");
     requireValue(installed.name === metadata.name && installed.version === metadata.version, "installed package identity mismatch");
     const executable = join(prefix, "bin", "atex"); contained(privatePrefix, executable);
     requireValue((await ok("--version", executable, ["--version"], cwd, env)).trim() === metadata.version, "installed CLI version mismatch");
     requireValue((await ok("--help", executable, ["--help"], cwd, env)).includes("atex env check"), "installed CLI help lacks env check");
+    requireValue(json(await ok("manifest", executable, ["manifest", "--json"], cwd, env), "manifest").version === metadata.version, "installed manifest version mismatch");
     await ok("new paper", executable, ["new", "paper", "starter", "--template", "article", "--json"], cwd, env);
     requireValue(readTextBounded(join(cwd, "starter", "paper.tex"), PACKAGE_BYTES).includes("\\documentclass{article}"), "installed starter is missing its LaTeX source");
     // env check reads only: whatever this host has, the answer is a v1 report with exit 0 (ready) or 3.

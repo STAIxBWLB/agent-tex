@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `atex mcp` (#9): an MCP stdio server on `@staix/mcp-stdio` 1.3.0 with ten tools (`atex_build`, `atex_check`, `atex_render`, `atex_log`, `atex_compare`, `atex_new`, `atex_adopt`, `atex_clean`, `atex_env_check`, `atex_manifest`). Each tool runs its CLI command with `--json` and returns the exit code, the result and the error text; long lists and strings are cut and the cut is reported. `atex_render` returns PNG paths; image content waits for the package.
+- `atex setup claude|codex|kimi|pi|qwen|jcode|agy|all` (#9): preview, `--apply` and `--undo` of the MCP server entry through `@staix/agent-hosts` 0.6.1, with receipts under the state directory.
+- `atex manifest` (#9): version, commands, MCP tools, format versions and the pinned image, with no project and no container runtime.
+- `atex adopt` (#9): the preview carries a fingerprint of the proposal, and `--apply --confirm FINGERPRINT` refuses a proposal that changed. `--apply` alone works as before.
+- `docs/ahub.md` (#9): a check script that makes `atex check` the exit gate of an agent-hub writing task.
+- Bun 1.4.4 or later is required (was 1.4.2), as the two new packages need it.
+
 ## [0.3.0] - 2026-12-01
 
 - `atex new` and `atex template` (#6): eight paper and Beamer starters, and local or HTTPS-supplied template kits.

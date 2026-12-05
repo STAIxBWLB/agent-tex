@@ -6,6 +6,7 @@ import type { CleanReport } from "./clean.ts";
 import type { CompareReport } from "./compare.ts";
 import type { LogReport } from "./log/parse.ts";
 import type { RenderReport } from "./render.ts";
+import type { SetupReport } from "./setup.ts";
 
 export interface OutputStream {
   isTTY?: boolean;
@@ -143,6 +144,7 @@ export function renderAdopt(value: AdoptReport, stream: OutputStream = {}): stri
   for (const l of scan.links) if (!l.inside) report.bullet("warn", `${l.path} links outside the folder (${l.target}); the build refuses it`);
   if (value.unused?.length) { report.section("Not read by the last build"); for (const f of value.unused) report.bullet("absent", f); }
   if (value.proposal && value.status !== "kept") report.section("atex.toml").note(value.proposal.toml.trimEnd(), "value");
+  if (value.fingerprint && value.status === "preview") report.kv([["fingerprint", value.fingerprint]]);
   for (const n of value.next) report.next(n);
   return render(report, stream);
 }
@@ -158,6 +160,21 @@ export function renderClean(value: CleanReport, confirm: string | null, stream: 
     report.bullet(value.failed.length ? "fail" : "ok", `deleted ${value.deleted.length} files`);
     for (const f of value.failed) report.bullet("fail", `${f.path}: ${f.error}`, true);
   }
+  return render(report, stream);
+}
+
+export function renderSetup(value: SetupReport, stream: OutputStream = {}): string {
+  const report = reportFor(stream).header("atex", `setup ${value.target}${value.mode === "preview" ? "" : ` --${value.mode}`}`);
+  const pending = value.mode === "preview";
+  for (const a of value.actions) {
+    const settled = a.change === "unchanged" || a.change === "refused";
+    report.bullet(a.change === "refused" ? "fail" : pending && !settled ? "pending" : "ok",
+      `${a.agent}: ${pending && !settled ? `would ${a.change}` : a.change}${a.code && !a.reason ? ` (${a.code})` : ""}${a.file ? ` ${a.file}` : ""}`);
+    if (a.reason) report.bullet("fail", `${a.code}: ${a.reason}`, true);
+  }
+  report.kv([["entry", `atex = ${value.entry.command} ${value.entry.args.join(" ")}`], ["receipts", value.receipts]]);
+  for (const note of value.notes) report.note(note);
+  if (pending && value.actions.some(a => a.change !== "unchanged") && !value.actions.some(a => a.change === "refused")) report.next(`atex setup ${value.target} --apply`);
   return render(report, stream);
 }
 
@@ -210,9 +227,9 @@ const COMMANDS = {
     example: "atex compare old.pdf paper.pdf --threshold 0.98",
   },
   adopt: {
-    usage: "atex adopt [DIR] [--apply] [--json]",
+    usage: "atex adopt [DIR] [--apply [--confirm FINGERPRINT]] [--json]",
     summary: "Survey an existing LaTeX folder and propose atex.toml (--apply writes only atex.toml)",
-    flags: [["--apply", "Write the proposed atex.toml; an existing one is kept"], ["--json", "Emit the scan, the proposal and next steps"]],
+    flags: [["--apply", "Write the proposed atex.toml; an existing one is kept"], ["--confirm FINGERPRINT", "With --apply: write only if the proposal still has this fingerprint"], ["--json", "Emit the scan, the proposal and next steps"]],
     example: "atex adopt ~/papers/old-paper",
   },
   clean: {
@@ -251,6 +268,24 @@ const COMMANDS = {
     flags: [["--executor NAME", "Select an executor"], ["--json", "Emit a machine-readable report"]],
     example: "atex cache prune --executor compute",
   },
+  mcp: {
+    usage: "atex mcp",
+    summary: "Serve the atex tools over MCP stdio until the input ends",
+    flags: [],
+    example: "atex mcp",
+  },
+  setup: {
+    usage: "atex setup claude|codex|kimi|pi|qwen|jcode|agy|all [--apply | --undo] [--json]",
+    summary: "Register the atex MCP server with an agent (preview unless --apply)",
+    flags: [["--apply", "Write the entry and a receipt"], ["--undo", "Restore what the receipt recorded"], ["--json", "Emit each file and its change"]],
+    example: "atex setup claude --apply",
+  },
+  manifest: {
+    usage: "atex manifest [--json]",
+    summary: "Print the version, commands, MCP tools, format versions and pinned image",
+    flags: [["--json", "Emit the manifest as JSON"]],
+    example: "atex manifest --json",
+  },
   "env check": {
     usage: "atex env check [--json]",
     summary: "Check the container runtime and pinned image",
@@ -264,6 +299,10 @@ const COMMANDS = {
     example: "atex env pull",
   },
 } as const;
+
+export function commandList(): { name: string; usage: string }[] {
+  return Object.entries(COMMANDS).map(([name, spec]) => ({ name, usage: spec.usage }));
+}
 
 export function renderHelp(command: string, stream: OutputStream): string | undefined {
   const report = reportFor(stream, 80);

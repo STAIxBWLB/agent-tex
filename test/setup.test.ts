@@ -1,0 +1,156 @@
+// P8 (issue #9) T2: atex setup against a throwaway home. Nothing here reads the developer's own agent configs.
+import { expect, test } from "bun:test";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { main, type Io } from "../src/cli.ts";
+import { SETUP_TARGETS, type SetupReport } from "../src/setup.ts";
+import { project } from "./helpers.ts";
+
+// One existing config per agent, in that agent's format and with spacing a rewrite would not reproduce.
+const CONFIGS: Record<typeof SETUP_TARGETS[number], { file: string; body: string }> = {
+  claude: { file: ".claude.json", body: '{\n\t"theme": "dark",\n\t"mcpServers": {"other": {"command": "x"}}\n}\n' },
+  codex: { file: ".codex/config.toml", body: 'model = "x"  # keep this comment\n\n[mcp_servers.other]\ncommand = "y"\n' },
+  kimi: { file: ".kimi-code/mcp.json", body: '{ "mcpServers": {} }' },
+  pi: { file: ".pi/agent/mcp.json", body: '{"mcpServers":{"other":{"command":"x","args":[]}}}\n' },
+  qwen: { file: ".qwen/settings.json", body: '{\n  "ui": { "theme": "x" }\n}\n' },
+  jcode: { file: ".jcode/mcp.json", body: '{ "servers": { "other": { "command": "x" } } }\n' },
+  agy: { file: "ws/.agents/mcp_config.json", body: '{"mcpServers": {}}\n' },
+};
+
+function home(files: Record<string, string> = {}) {
+  const root = project({ "ws/keep": "", ...files });
+  const out: string[] = [];
+  const err: string[] = [];
+  const io: Io = { out: t => { out.push(t); }, err: t => { err.push(t); }, exec: async () => ({ code: 127, stdout: "", stderr: "" }), cwd: join(root, "ws"), env: { HOME: root, XDG_STATE_HOME: join(root, "state") } };
+  const run = async (...args: string[]) => {
+    out.length = 0; err.length = 0;
+    const code = await main(["setup", ...args, "--json"], io);
+    return { code, report: out.length ? JSON.parse(out.join("")) as SetupReport : null, err: err.join("") };
+  };
+  return { root, io, run };
+}
+
+/** Every file under the home with its bytes; lock and receipt directories that are empty do not count. */
+function tree(root: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  const walk = (dir: string) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, e.name);
+      if (e.isDirectory()) walk(path); else files[relative(root, path)] = readFileSync(path, "latin1");
+    }
+  };
+  walk(root);
+  return files;
+}
+
+for (const agent of SETUP_TARGETS) {
+  const { file, body } = CONFIGS[agent];
+  test(`AC4 ${agent}: preview changes nothing; --apply then --undo restores the config byte for byte`, async () => {
+    const h = home({ [file]: body });
+    const before = tree(h.root);
+    const preview = await h.run(agent);
+    expect(preview.code).toBe(0);
+    expect(preview.report).toMatchObject({ mode: "preview", applied: false, actions: [{ agent, file: join(h.root, file), change: "add" }] });
+    expect(tree(h.root)).toEqual(before);
+
+    const applied = await h.run(agent, "--apply");
+    expect(applied.report).toMatchObject({ mode: "apply", applied: true, actions: [{ agent, change: "add" }] });
+    const written = readFileSync(join(h.root, file), "utf8");
+    expect(written).not.toBe(body);
+    expect(written).toContain(join("bin", "atex.js"));
+    if (body.includes("other")) expect(written).toContain("other");
+    expect(Object.keys(tree(h.root)).filter(f => f.startsWith(join("state", "atex", "setup")))).toHaveLength(1);
+    expect((await h.run(agent, "--apply")).report).toMatchObject({ applied: false, actions: [{ change: "unchanged" }] });
+
+    const undone = await h.run(agent, "--undo");
+    expect(undone.report).toMatchObject({ mode: "undo", applied: true, actions: [{ agent, change: "removed" }] });
+    expect(tree(h.root)).toEqual(before);
+    expect((await h.run(agent, "--undo")).report).toMatchObject({ applied: false, actions: [{ change: "unchanged", code: "no-receipt" }] });
+  });
+}
+
+test("AC4: a config that did not exist is created by --apply and gone again after --undo", async () => {
+  const h = home();
+  const before = tree(h.root);
+  expect((await h.run("claude", "--apply")).report?.applied).toBe(true);
+  expect(JSON.parse(readFileSync(join(h.root, ".claude.json"), "utf8")).mcpServers.atex.args.at(-1)).toBe("mcp");
+  await h.run("claude", "--undo");
+  expect(tree(h.root)).toEqual(before);
+});
+
+test("all covers the user-level agents and is all or nothing: one refused config leaves the others untouched", async () => {
+  const h = home({ ".claude.json": CONFIGS.claude.body, ".qwen/settings.json": "{ not json" });
+  const before = tree(h.root);
+  const refused = await h.run("all", "--apply");
+  expect(refused.code).toBe(2);
+  expect(refused.report?.applied).toBe(false);
+  expect(refused.report?.actions.map(a => a.agent)).toEqual(["claude", "codex", "kimi", "pi", "qwen", "jcode"]);
+  expect(refused.report?.actions.find(a => a.agent === "qwen")).toMatchObject({ change: "refused", code: "invalid-configuration" });
+  expect(tree(h.root)).toEqual(before);
+
+  writeFileSync(join(h.root, ".qwen", "settings.json"), CONFIGS.qwen.body);
+  const fixed = tree(h.root);
+  expect((await h.run("all", "--apply")).report).toMatchObject({ applied: true, notes: [expect.stringContaining("atex setup agy")] });
+  expect(existsSync(join(h.root, "ws", ".agents"))).toBe(false);
+  await h.run("all", "--undo");
+  expect(tree(h.root)).toEqual(fixed);
+});
+
+test("a refusal that only shows while writing stops all there and is reported as partial; a second run and --undo finish the job", async () => {
+  const h = home({ ".claude.json": CONFIGS.claude.body, ".codex/config.toml": CONFIGS.codex.body, ".qwen/settings.json": CONFIGS.qwen.body });
+  // The preview takes no lock, so this refusal shows only while writing, after claude, codex, kimi and pi.
+  const lock = join(h.root, ".qwen", "settings.json.agent-hosts.lock");
+  writeFileSync(lock, "");
+  const before = tree(h.root);
+  const stopped = await h.run("all", "--apply");
+  expect(stopped.code).toBe(3);
+  expect(stopped.report).toMatchObject({ applied: true, notes: [expect.any(String), expect.stringContaining("stopped at qwen")] });
+  expect(stopped.report?.actions.map(a => [a.agent, a.change, a.code])).toEqual([["claude", "add", undefined], ["codex", "add", undefined], ["kimi", "add", undefined], ["pi", "add", undefined], ["qwen", "refused", "lock-held"], ["jcode", "unchanged", "not-attempted"]]);
+  expect(stopped.report?.actions[4]?.file).toBe(lock);
+  expect(tree(h.root)[".qwen/settings.json"]).toBe(CONFIGS.qwen.body);
+  expect(existsSync(join(h.root, ".jcode"))).toBe(false);
+  const human = await main(["setup", "all", "--apply", "--color=never"], { ...h.io, out: () => {}, err: () => {} });
+  expect(human).toBe(3);
+
+  // With the lock gone a second run writes only what is missing, and --undo returns every earlier file to its bytes.
+  rmSync(lock);
+  const again = await h.run("all", "--apply");
+  expect(again.code).toBe(0);
+  expect(again.report?.actions.map(a => a.change)).toEqual(["unchanged", "unchanged", "unchanged", "unchanged", "add", "add"]);
+  expect((await h.run("all", "--undo")).code).toBe(0);
+  const after = tree(h.root);
+  for (const file of Object.keys(before).filter(file => file !== relative(h.root, lock))) expect(after[file]).toBe(before[file]!);
+});
+
+test("the entry an agent edited after --apply is left alone by --undo, which names the file", async () => {
+  const h = home({ ".claude.json": CONFIGS.claude.body });
+  await h.run("claude", "--apply");
+  const file = join(h.root, ".claude.json");
+  writeFileSync(file, readFileSync(file, "utf8").replace('"mcp"]', '"mcp","--edited"]'));
+  const edited = readFileSync(file, "utf8");
+  const undone = await h.run("claude", "--undo");
+  expect(undone.code).toBe(2);
+  expect(undone.report?.actions[0]).toMatchObject({ change: "refused", file });
+  expect(readFileSync(file, "utf8")).toBe(edited);
+});
+
+test("usage: an unknown agent, a missing agent and --apply with --undo exit 2 and write nothing", async () => {
+  const h = home();
+  const before = tree(h.root);
+  for (const args of [["emacs"], [], ["claude", "--apply", "--undo"], ["claude", "codex"]]) {
+    const got = await h.run(...args);
+    expect(got.code).toBe(2);
+    expect(got.report).toBeNull();
+    expect(got.err).toContain("atex setup:");
+  }
+  expect(tree(h.root)).toEqual(before);
+});
+
+test("human output names each file, the entry and the command that applies the preview", async () => {
+  const h = home();
+  const out: string[] = [];
+  expect(await main(["setup", "codex", "--color=never"], { ...h.io, out: t => { out.push(t); } })).toBe(0);
+  const text = out.join("");
+  expect(text).toContain(`codex: would add ${join(h.root, ".codex", "config.toml")}`);
+  expect(text).toContain("atex setup codex --apply");
+});

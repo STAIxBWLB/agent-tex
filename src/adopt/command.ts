@@ -1,4 +1,6 @@
-// atex adopt [DIR] [--apply] (issue #8): scan, report and propose; --apply writes atex.toml and nothing else.
+// atex adopt [DIR] [--apply [--confirm FINGERPRINT]] (issue #8): scan, report and propose; --apply writes atex.toml and
+// nothing else. --confirm (issue #9) applies only the proposal that was previewed.
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { projectId } from "../build.ts";
@@ -15,6 +17,8 @@ export interface AdoptReport {
   dir: string;
   scan: ScanReport;
   proposal: Proposal | null;
+  /** Names the proposal; --apply --confirm refuses another one. null without a proposal. */
+  fingerprint: string | null;
   /** Project files the last atex build of this folder never read; null before the first build. */
   unused: string[] | null;
   next: string[];
@@ -34,7 +38,7 @@ export function adoptReport(dir: string, scan: ScanReport, proposal: Proposal | 
     if (reference) next.push(`cd ${d} && atex compare ${shell(reference)} atex-build/${base}.pdf`);
   }
   if (scan.intermediates.length) next.push(`atex clean ${d}`);
-  return { v: 1, status, dir, scan, proposal, unused, next };
+  return { v: 1, status, dir, scan, proposal, fingerprint: proposal && createHash("sha256").update(proposal.toml).digest("hex").slice(0, 16), unused, next };
 }
 
 function lastFls(dir: string, env: Record<string, string | undefined>): string | null {
@@ -48,11 +52,15 @@ function lastFls(dir: string, env: Record<string, string | undefined>): string |
 export function adoptCommand(args: string[], json: boolean, io: AdoptIo, usage: (message: string) => number): number {
   let target: string | undefined;
   let apply = false;
-  for (const arg of args) {
+  let confirm: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
     if (arg === "--apply") apply = true;
+    else if (arg === "--confirm" && args[i + 1] !== undefined && !args[i + 1]!.startsWith("-")) confirm = args[++i];
     else if (!arg.startsWith("-") && target === undefined) target = arg;
     else return usage(`unknown or incomplete argument: ${arg}`);
   }
+  if (confirm !== undefined && !apply) return usage("--confirm goes with --apply");
   const fail = (code: number, what: string, next: string) => {
     io.err(json ? `atex adopt: ${what}\n  next: ${next}\n` : renderError(what, next, io.stderr, "atex adopt"));
     return code;
@@ -65,8 +73,13 @@ export function adoptCommand(args: string[], json: boolean, io: AdoptIo, usage: 
   const fls = lastFls(dir, io.env ?? process.env);
   const unused = fls === null ? null : unusedFiles(scan, fls, listFiles(dir));
   let status: AdoptReport["status"] = "preview";
+  const preview = adoptReport(target ?? ".", scan, proposal, status, unused);
   if (apply) {
     if (!proposal) return fail(1, "no main file: no .tex file with \\documentclass and \\begin{document}", "add the main file, or write atex.toml by hand");
+    // Recomputed now, so a source edited since the preview changes the fingerprint and nothing is written.
+    if (confirm !== undefined && confirm !== preview.fingerprint) {
+      return fail(2, `fingerprint ${confirm} does not match the proposal for ${target ?? "."} now (${preview.fingerprint})`, `atex adopt ${target ?? "."}, check the proposal, then confirm the fingerprint it prints`);
+    }
     const file = join(dir, "atex.toml");
     if (existsSync(file)) status = "kept";
     else {
@@ -75,7 +88,7 @@ export function adoptCommand(args: string[], json: boolean, io: AdoptIo, usage: 
       status = "applied";
     }
   }
-  const report = adoptReport(target ?? ".", scan, proposal, status, unused);
+  const report = status === "preview" ? preview : adoptReport(target ?? ".", scan, proposal, status, unused);
   io.out(json ? `${JSON.stringify(report)}\n` : renderAdopt(report, io.stdout ?? {}));
   return 0;
 }
