@@ -5,7 +5,7 @@
 ## [0.4.0] - 2026-12-05
 
 - agent-console plugin (#13): `atex setup console`, `atex console add|remove|list`, Projects, Build, Pages and PDF panels with confirmed rebuild and render, and page-region notes read with `atex notes list|show|resolve` and MCP `atex_notes`. `atex check` keeps its report and word boxes in the build state.
-- Environment image `2026.7`, pinned in `src/image.ts`: `atex-run` with the `bbl` and `bibtex` job fields that `atex pack` needs (#11) and the float evidence of #15 (`links/<name>.json` from qpdf in the check job, `render.floatSheet`). Older images refuse `atex pack` and the float sheet and give no link data.
+- Environment image `2026.7`, pinned in `src/image.ts`: `atex-run` with the `bbl` and `bibtex` job fields that `atex pack` needs (#11) and the float evidence of #15 (`links/<name>.json` from qpdf in the check job, `render.floatSheet`). Images before 2026.6 refuse `atex pack`; images before 2026.7 refuse the float sheet and give no link data.
 - Float placement (#15): `atex floats` maps figures and tables, `atex check` checks their placement and expected labels, and `atex render` selects float pages or creates a labelled contact sheet.
 - The `tex` skill (#12): `skills/tex/` drives the CLI alone; `atex skill export --out DIR | --install AGENT` and `atex skill status`; `atex setup` also links the skill; `atex manifest` lists it; `scripts/check-skill.ts` keeps it in line with the CLI.
 - `atex pack` (#11): an arXiv bundle (`.tar.gz`) of the project files the build read plus the generated `.bbl`, written only after the bundle builds alone to the same pages and text. Warnings for the TeX Live year, the biblatex `.bbl` format, shell escape, hidden paths and file names. MCP tool `atex_pack`.
