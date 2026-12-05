@@ -1,6 +1,6 @@
-// P8 (issue #9) T2: atex setup against a throwaway home. Nothing here reads the developer's own agent configs.
+// P8 (issue #9) T2 and P11 (issue #12) T3: atex setup against a throwaway home. Nothing here reads the developer's own agent configs.
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { main, type Io } from "../src/cli.ts";
 import { SETUP_TARGETS, type SetupReport } from "../src/setup.ts";
@@ -30,13 +30,17 @@ function home(files: Record<string, string> = {}) {
   return { root, io, run };
 }
 
+/** Each agent's two rows: the MCP entry, then the tex skill link. */
+const both = (agent: string, row: Record<string, unknown>, skill: Record<string, unknown> = row) => [{ agent, ...row }, { agent, item: "skill", ...skill }];
+
 /** Every file under the home with its bytes; lock and receipt directories that are empty do not count. */
 function tree(root: string): Record<string, string> {
   const files: Record<string, string> = {};
   const walk = (dir: string) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, e.name);
-      if (e.isDirectory()) walk(path); else files[relative(root, path)] = readFileSync(path, "latin1");
+      if (e.isSymbolicLink()) files[relative(root, path)] = `link ${readlinkSync(path)}`;
+      else if (e.isDirectory()) walk(path); else files[relative(root, path)] = readFileSync(path, "latin1");
     }
   };
   walk(root);
@@ -50,22 +54,23 @@ for (const agent of SETUP_TARGETS) {
     const before = tree(h.root);
     const preview = await h.run(agent);
     expect(preview.code).toBe(0);
-    expect(preview.report).toMatchObject({ mode: "preview", applied: false, actions: [{ agent, file: join(h.root, file), change: "add" }] });
+    expect(preview.report).toMatchObject({ mode: "preview", applied: false, actions: both(agent, { change: "add" }) });
+    expect(preview.report?.actions[0]?.file).toBe(join(h.root, file));
     expect(tree(h.root)).toEqual(before);
 
     const applied = await h.run(agent, "--apply");
-    expect(applied.report).toMatchObject({ mode: "apply", applied: true, actions: [{ agent, change: "add" }] });
+    expect(applied.report).toMatchObject({ mode: "apply", applied: true, actions: both(agent, { change: "add" }) });
     const written = readFileSync(join(h.root, file), "utf8");
     expect(written).not.toBe(body);
     expect(written).toContain(join("bin", "atex.js"));
     if (body.includes("other")) expect(written).toContain("other");
     expect(Object.keys(tree(h.root)).filter(f => f.startsWith(join("state", "atex", "setup")))).toHaveLength(1);
-    expect((await h.run(agent, "--apply")).report).toMatchObject({ applied: false, actions: [{ change: "unchanged" }] });
+    expect((await h.run(agent, "--apply")).report).toMatchObject({ applied: false, actions: both(agent, { change: "unchanged" }) });
 
     const undone = await h.run(agent, "--undo");
-    expect(undone.report).toMatchObject({ mode: "undo", applied: true, actions: [{ agent, change: "removed" }] });
+    expect(undone.report).toMatchObject({ mode: "undo", applied: true, actions: both(agent, { change: "removed" }) });
     expect(tree(h.root)).toEqual(before);
-    expect((await h.run(agent, "--undo")).report).toMatchObject({ applied: false, actions: [{ change: "unchanged", code: "no-receipt" }] });
+    expect((await h.run(agent, "--undo")).report).toMatchObject({ applied: false, actions: both(agent, { change: "unchanged", code: "no-receipt" }) });
   });
 }
 
@@ -84,8 +89,8 @@ test("all covers the user-level agents and is all or nothing: one refused config
   const refused = await h.run("all", "--apply");
   expect(refused.code).toBe(2);
   expect(refused.report?.applied).toBe(false);
-  expect(refused.report?.actions.map(a => a.agent)).toEqual(["claude", "codex", "kimi", "pi", "qwen", "jcode"]);
-  expect(refused.report?.actions.find(a => a.agent === "qwen")).toMatchObject({ change: "refused", code: "invalid-configuration" });
+  expect(refused.report?.actions.map(a => a.agent)).toEqual((["claude", "codex", "kimi", "pi", "qwen", "jcode"] as const).flatMap(a => [a, a]));
+  expect(refused.report?.actions.find(a => a.agent === "qwen" && !a.item)).toMatchObject({ change: "refused", code: "invalid-configuration" });
   expect(tree(h.root)).toEqual(before);
 
   writeFileSync(join(h.root, ".qwen", "settings.json"), CONFIGS.qwen.body);
@@ -105,8 +110,11 @@ test("a refusal that only shows while writing stops all there and is reported as
   const stopped = await h.run("all", "--apply");
   expect(stopped.code).toBe(3);
   expect(stopped.report).toMatchObject({ applied: true, notes: [expect.any(String), expect.stringContaining("stopped at qwen")] });
-  expect(stopped.report?.actions.map(a => [a.agent, a.change, a.code])).toEqual([["claude", "add", undefined], ["codex", "add", undefined], ["kimi", "add", undefined], ["pi", "add", undefined], ["qwen", "refused", "lock-held"], ["jcode", "unchanged", "not-attempted"]]);
-  expect(stopped.report?.actions[4]?.file).toBe(lock);
+  expect(stopped.report?.actions.map(a => [a.agent, a.change, a.code])).toEqual([
+    ...["claude", "codex", "kimi", "pi"].flatMap(a => [[a, "add", undefined], [a, "add", undefined]]),
+    ["qwen", "refused", "lock-held"], ["qwen", "unchanged", "not-attempted"], ["jcode", "unchanged", "not-attempted"], ["jcode", "unchanged", "not-attempted"],
+  ]);
+  expect(stopped.report?.actions[8]?.file).toBe(lock);
   expect(tree(h.root)[".qwen/settings.json"]).toBe(CONFIGS.qwen.body);
   expect(existsSync(join(h.root, ".jcode"))).toBe(false);
   const human = await main(["setup", "all", "--apply", "--color=never"], { ...h.io, out: () => {}, err: () => {} });
@@ -116,7 +124,7 @@ test("a refusal that only shows while writing stops all there and is reported as
   rmSync(lock);
   const again = await h.run("all", "--apply");
   expect(again.code).toBe(0);
-  expect(again.report?.actions.map(a => a.change)).toEqual(["unchanged", "unchanged", "unchanged", "unchanged", "add", "add"]);
+  expect(again.report?.actions.map(a => a.change)).toEqual([...Array(8).fill("unchanged"), "add", "add", "add", "add"]);
   expect((await h.run("all", "--undo")).code).toBe(0);
   const after = tree(h.root);
   for (const file of Object.keys(before).filter(file => file !== relative(h.root, lock))) expect(after[file]).toBe(before[file]!);

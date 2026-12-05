@@ -3,6 +3,7 @@
 ## Unreleased
 
 - agent-console plugin (#13): `atex setup console`, `atex console add|remove|list`, Projects, Build, Pages and PDF panels with confirmed rebuild and render, and page-region notes read with `atex notes list|show|resolve` and MCP `atex_notes`. `atex check` keeps its report and word boxes in the build state.
+- The `tex` skill (#12): `skills/tex/` drives the CLI alone; `atex skill export --out DIR | --install AGENT` and `atex skill status`; `atex setup` also links the skill; `atex manifest` lists it; `scripts/check-skill.ts` keeps it in line with the CLI.
 - Pin `@staix/mcp-stdio` 1.4.1 for image-result validation and compatibility when the handler and server load separate copies.
 - Environment image `2026.6`, pinned in `src/image.ts`: `atex-run` with the `bbl` and `bibtex` job fields that `atex pack` needs (#11). Older images refuse them.
 - `atex pack` (#11): an arXiv bundle (`.tar.gz`) of the project files the build read plus the generated `.bbl`, written only after the bundle builds alone to the same pages and text. Warnings for the TeX Live year, the biblatex `.bbl` format, shell escape, hidden paths and file names. MCP tool `atex_pack`. It adds the `bbl` and `bibtex` job fields, which image 2026.6 supports.
