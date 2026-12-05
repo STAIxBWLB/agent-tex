@@ -114,16 +114,17 @@ export function consoleCommand(args: string[], json: boolean, io: CmdIo, usage: 
   }
   try {
     const projects = sub === "list" ? listProjects(env) : updateProjects(env, previous => {
-      if (declared) {
+      const project = declared;
+      if (project) {
         const matches = previous.map(entry => {
           const stored = entryRoot(entry);
-          if (stored === declared.root) return true;
-          try { return realpathSync(stored) === declared.root; } catch { return false; }
+          if (stored === project.root) return true;
+          try { return realpathSync(stored) === project.root; } catch { return false; }
         });
         const first = matches.indexOf(true);
-        if (first >= 0) return previous.flatMap((entry, i) => i === first ? [declared!] : matches[i] ? [] : [entry]);
+        if (first >= 0) return previous.flatMap((entry, i) => i === first ? [project] : matches[i] ? [] : [entry]);
         if (previous.length >= PROJECTS_MAX) throw new ConfigError(`the console lists at most ${PROJECTS_MAX} projects`, "remove one with atex console remove DIR");
-        return [...previous, declared];
+        return [...previous, project];
       }
       let canonical = root;
       try { canonical = inspectProject(root, env).root; }
