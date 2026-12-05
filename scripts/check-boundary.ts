@@ -5,7 +5,9 @@ import { builtinModules } from "node:module";
 // Usage: bun scripts/check-boundary.ts [project-root]; defaults to the current directory.
 // Runtime code may import only relative files, Node builtins, bun: modules and exact-pinned first-party @staix/* packages
 // listed in package.json dependencies. Each has one importing file: @staix/cli-output (the CLI output standard) in
-// src/output.ts, @staix/mcp-stdio in src/mcp.ts and @staix/agent-hosts in src/setup.ts.
+// src/output.ts, @staix/mcp-stdio in src/mcp.ts and @staix/agent-hosts in src/setup.ts. One type-only exception: the
+// console plugin (src/console/plugin.ts) imports types from @staix/agent-console/contract, a devDependency, which the
+// compiled module never loads.
 const root = process.argv[2] ?? ".";
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const deps: Record<string, string> = pkg.dependencies ?? {};
@@ -28,6 +30,8 @@ function inspect(dir: string) {
       let spec: ts.Expression | undefined;
       if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) spec = node.moduleSpecifier;
       if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) spec = node.arguments[0];
+      const typeOnly = ts.isImportDeclaration(node) && !!node.importClause?.isTypeOnly;
+      if (spec && typeOnly && ts.isStringLiteral(spec) && spec.text === "@staix/agent-console/contract" && file === join(root, "src", "console", "plugin.ts")) spec = undefined;
       if (spec) {
         if (!ts.isStringLiteral(spec)) errors.push(`${file}: nonliteral import`);
         else if (allowed.has(spec.text)) { const only = ONLY_IN[spec.text]; if (only && file !== only) errors.push(`${file}: import ${spec.text} only from ${only}`); }

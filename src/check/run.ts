@@ -4,10 +4,11 @@ import { floatArtifact, floatEvidence, floatSources } from "../floats/evidence.t
 import { DEFAULT_FLOATS, floatFindings, type FloatChecks } from "./floats.ts";
 import { slideFindings } from "./slides.ts";
 // atex check (issue #5): a build with the check step, then host-side findings from the log, the raw PDF tool outputs and the sources.
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys, stripComments } from "../bib.ts";
-import { build, type AfterBuild, type BuildIo } from "../build.ts";
+import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
 import { readBounded, type Config } from "../config.ts";
 import { scan } from "../snapshot.ts";
 import { parseLog, type Diagnostic } from "../log/parse.ts";
@@ -302,6 +303,18 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
     after: (ctx: AfterBuild) => {
       const report = analyze({ cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: projectReader(ctx.cfg.root), requireEvidence: true,
         texFiles: () => projectTexFiles(ctx.cfg), readBytes: projectBytes(ctx.cfg.root) });
+      // Kept for the console (issue #13): the report, and the word boxes of the first output for the text under a note.
+      const bbox = ctx.files.get(`check/${jobnames({ v: 1, main: ctx.cfg.main, engine: "pdflatex", variants: ctx.cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false })[0]}.bbox.html`);
+      // Publish the boxes before their metadata. Readers verify the digest against the metadata they opened.
+      const bboxSha256 = bbox ? createHash("sha256").update(bbox).digest("hex") : null;
+      const publish = (name: string, data: string | Uint8Array) => { const temp = join(ctx.last, `.${name}.${process.pid}.tmp`); writeFileSync(temp, data); renameSync(temp, join(ctx.last, name)); };
+      try {
+        rmSync(join(ctx.last, "check.json"), { force: true });
+        if (bbox) publish("bbox.html", bbox); else rmSync(join(ctx.last, "bbox.html"), { force: true });
+        publish("check.json", `${JSON.stringify({ ...report, pdfSha256: ctx.ok ? ctx.result.outputs[0]?.sha256 ?? null : null, bboxSha256, buildId: ctx.buildId, sourceTreeSha256: ctx.tree })}\n`);
+      } catch (error) {
+        return fail({ ...io, tool: "atex check", json }, 3, `checked, but could not keep check.json and bbox.html in ${ctx.last} for the console (${(error as NodeJS.ErrnoException).code})`, `check that ${ctx.cfg.stateDir} is writable, or set XDG_STATE_HOME`);
+      }
       io.out(json ? `${JSON.stringify(report)}\n` : renderCheck(report, join(ctx.last, "log"), io.stdout ?? {}));
       return report.status === "ok" ? 0 : 1;
     },

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- agent-console plugin (#13): `atex setup console`, `atex console add|remove|list`, Projects, Build, Pages and PDF panels with confirmed rebuild and render, and page-region notes read with `atex notes list|show|resolve` and MCP `atex_notes`. `atex check` keeps its report and word boxes in the build state.
 - Environment image `2026.7`, pinned in `src/image.ts`: `atex-run` with the float evidence of #15 (`links/<name>.json` from qpdf in the check job, `render.floatSheet`). Older images give no link data and refuse the float sheet.
 - Float placement (#15): `atex floats` maps figures and tables, `atex check` checks their placement and expected labels, and `atex render` selects float pages or creates a labelled contact sheet.
 - The `tex` skill (#12): `skills/tex/` drives the CLI alone; `atex skill export --out DIR | --install AGENT` and `atex skill status`; `atex setup` also links the skill; `atex manifest` lists it; `scripts/check-skill.ts` keeps it in line with the CLI.

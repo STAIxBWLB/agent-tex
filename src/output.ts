@@ -311,10 +311,22 @@ const COMMANDS = {
     example: "atex mcp",
   },
   setup: {
-    usage: "atex setup claude|codex|kimi|pi|qwen|jcode|agy|all [--apply | --undo] [--json]",
-    summary: "Register the atex MCP server with an agent (preview unless --apply)",
+    usage: "atex setup claude|codex|kimi|pi|qwen|jcode|agy|all|console [--apply | --undo] [--json]",
+    summary: "Register the atex MCP server and skill with an agent, or the plugin with agent-console (preview unless --apply)",
     flags: [["--apply", "Write the entry and a receipt"], ["--undo", "Restore what the receipt recorded"], ["--json", "Emit each file and its change"]],
     example: "atex setup claude --apply",
+  },
+  console: {
+    usage: "atex console add [DIR] | remove [DIR] | list [--json]",
+    summary: "Keep the list of projects the agent-console plugin shows",
+    flags: [["--json", "Emit the project list"]],
+    example: "atex console add",
+  },
+  notes: {
+    usage: "atex notes list | show ID | resolve ID [--json]",
+    summary: "Read and resolve the page notes made in agent-console for this project",
+    flags: [["--json", "Emit the notes with page, rect, the text under it, the PDF hash and stale"]],
+    example: "atex notes list --json",
   },
   "skill export": {
     usage: "atex skill export --out DIR | --install AGENT [--json]",

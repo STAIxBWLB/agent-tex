@@ -1,5 +1,5 @@
 // Project config (atex.toml), user config and the detection rules of issue #3.
-import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { DEFAULT_CHECK, isCheckCode, venueBlocking, type CheckConfig, type VenueConfig } from "./check/codes.ts";
@@ -118,6 +118,16 @@ export function parseVenue(value: unknown, where: string, inTemplate = false): V
     anonymous: value.anonymous === true, identity: (value.identity as string[] | undefined) ?? [], allowHosts: ((value.allowHosts as string[] | undefined) ?? []).map(h => h.toLowerCase()),
     ...(value.pageSize ? { pageSize: value.pageSize as "letter" | "a4" } : {}), layoutLock: value.layoutLock === true, lockedFiles, lockedSha256,
   };
+}
+
+/** Resolve existing directory ancestors even when the configured leaf does not exist yet. */
+export function canonicalDirectory(dir: string): string {
+  try { return realpathSync(dir); }
+  catch (error) {
+    const parent = dirname(dir);
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === dir) throw error;
+    return join(canonicalDirectory(parent), basename(dir));
+  }
 }
 
 export function findRoot(cwd: string): string {

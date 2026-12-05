@@ -5,6 +5,7 @@ import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } 
 import { basename, join, resolve } from "node:path";
 import { build, fail, projectId, type AfterBuild, type BuildIo } from "./build.ts";
 import { renderRender } from "./output.ts";
+import { canonicalDirectory } from "./config.ts";
 import { builtFloatMap, paperPreflight } from "./floats/command.ts";
 import type { FloatTile, RenderJob } from "./protocol.ts";
 
@@ -43,33 +44,57 @@ export class RestoreError extends Error {
   }
 }
 
-/** `rename` exists so a test can fail a restore; callers use the default. */
-export function writeRender(files: Map<string, Uint8Array>, dir: string, clean: boolean, rename: (from: string, to: string) => void = renameSync): RenderReport {
+/** Stage the optional console manifest with the images and publish it last. */
+export function writeRender(files: Map<string, Uint8Array>, dir: string, clean: boolean, rename: (from: string, to: string) => void = renameSync, pdfSha256?: string | null): RenderReport {
   mkdirSync(dir, { recursive: true });
   const stage = join(dir, `.atex-render-${randomUUID()}`);
-  mkdirSync(join(stage, "old"), { recursive: true, mode: 0o700 });
+  const backup = join(stage, "old");
+  mkdirSync(backup, { recursive: true, mode: 0o700 });
   const entries = [...files].filter(([name]) => name.startsWith("render/")).map(([name, bytes]) => ({ base: basename(name), bytes }));
+  const pages: RenderReport["pages"] = [];
+  let sheet: string | null = null;
+  for (const { base } of entries) {
+    const match = /-(\d+)\.png$/.exec(base);
+    if (match) pages.push({ page: Number(match[1]), path: join(dir, base) });
+    else if (base.endsWith("-sheet.png")) sheet = join(dir, base);
+  }
+  pages.sort((a, b) => a.page - b.page);
+
+  const identity = "render.json";
   const placed: string[] = [];
   const saved: string[] = [];
+  const save = (base: string) => {
+    const dest = join(dir, base);
+    try {
+      if (lstatSync(dest).isDirectory()) throw Object.assign(new Error(`${dest} is a directory`), { code: "EISDIR" });
+      rename(dest, join(backup, base));
+      saved.push(base);
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  };
+  const place = (base: string) => {
+    rename(join(stage, base), join(dir, base));
+    placed.push(base);
+  };
   try {
-    for (const e of entries) writeFileSync(join(stage, e.base), e.bytes, { flag: "wx" });
-    for (const e of entries) {
-      const dest = join(dir, e.base);
-      let existing;
-      try { existing = lstatSync(dest); } catch { existing = null; }
-      if (existing?.isDirectory()) throw Object.assign(new Error(`${dest} is a directory`), { code: "EISDIR" });
-      try { rename(dest, join(stage, "old", e.base)); saved.push(e.base); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-      rename(join(stage, e.base), dest);
-      placed.push(e.base);
+    for (const { base, bytes } of entries) writeFileSync(join(stage, base), bytes, { flag: "wx" });
+    if (pdfSha256 !== undefined) {
+      const manifest = { v: 1, pdfSha256, pages: pages.map(({ page, path }) => ({ page, file: basename(path) })) };
+      writeFileSync(join(stage, identity), `${JSON.stringify(manifest)}\n`, { flag: "wx" });
+      save(identity); // Hide the old association while its page paths are changing.
     }
+    for (const { base } of entries) { save(base); place(base); }
+    if (pdfSha256 !== undefined) place(identity);
   } catch (error) {
-    for (const base of placed) rmSync(join(dir, base), { force: true });
-    const unrestored = saved.filter(base => {
-      try { rename(join(stage, "old", base), join(dir, base)); return false; } catch { return true; }
-    });
-    // The staging area holds the only copy of an image that could not be put back: keep it and name it.
-    if (unrestored.length) throw new RestoreError(unrestored, join(stage, "old"), dir);
+    const unrestored: string[] = [];
+    for (const base of placed.reverse()) {
+      try { rmSync(join(dir, base), { force: true }); } catch { unrestored.push(base); }
+    }
+    for (const base of saved.reverse()) {
+      if (base === identity && unrestored.length) { unrestored.push(base); continue; }
+      try { rename(join(backup, base), join(dir, base)); } catch { unrestored.push(base); }
+    }
+    // Restore the manifest only after every earlier page is back. Leave any surviving backups for recovery.
+    if (unrestored.length) throw new RestoreError([...new Set(unrestored)], backup, dir);
     rmSync(stage, { recursive: true, force: true });
     throw error;
   }
@@ -81,15 +106,6 @@ export function writeRender(files: Map<string, Uint8Array>, dir: string, clean: 
       try { if (!lstatSync(join(dir, e)).isDirectory()) rmSync(join(dir, e), { force: true }); } catch { /* a stale image that cannot be removed stays */ }
     }
   }
-  const pages: { page: number; path: string }[] = [];
-  let sheet: string | null = null;
-  for (const base of placed) {
-    const path = join(dir, base);
-    const m = /-(\d+)\.png$/.exec(base);
-    if (m) pages.push({ page: Number(m[1]), path });
-    else if (base.endsWith("-sheet.png")) sheet = path;
-  }
-  pages.sort((a, b) => a.page - b.page);
   return { v: 1, status: "ok", dir, pages, sheet };
 }
 
@@ -211,17 +227,23 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
         return fail(tio, omitted ? 1 : 3, omitted ? `${omitted.path} is ${omitted.bytes} bytes, over its ${omitted.cap}-byte cap; nothing was written` : `the container returned an incomplete render (missing ${missing.join(", ")}); nothing was written`,
           omitted ? omitted.next : "rerun atex render; if it repeats, run atex env check and report it with the image version");
       }
-      const dir = out ? resolve(cwd, out) : join(ctx.cfg.stateDir, "projects", projectId(ctx.cfg.root), "render");
+      const defaultDir = resolve(ctx.cfg.stateDir, "projects", projectId(ctx.cfg.root), "render");
+      let dir = out ? resolve(cwd, out) : defaultDir;
       let report: RenderReport;
       const selected = selection.pages;
       const outputs = selected ? new Map([...ctx.files].filter(([name]) => {
         if (!name.startsWith("render/")) return false;
         return floatSheet ? name.endsWith("-sheet.png") : selected.has(Number(/-(\d+)\.png$/.exec(name)?.[1]));
       })) : ctx.files;
-      try { report = writeRender(outputs, dir, !out); }
+      try {
+        dir = canonicalDirectory(dir);
+        const isDefault = dir === canonicalDirectory(defaultDir);
+        const pdfSha256 = isDefault ? ctx.result.outputs[0]?.sha256 ?? null : undefined;
+        report = writeRender(outputs, dir, isDefault, renameSync, pdfSha256);
+      }
       catch (error) {
         if (error instanceof RestoreError) return fail(tio, 3, `could not write the page images, and ${error.message}`, `move the files in ${error.kept} back into ${error.dir}`);
-        return fail(tio, 3, `could not write the page images (${(error as NodeJS.ErrnoException).code ?? String(error)})`, "check that the output directory is writable, or choose another --out");
+        return fail(tio, 3, `could not write the page images or their render metadata (${(error as NodeJS.ErrnoException).code ?? String(error)})`, "check that the output directory is writable, or choose another --out");
       }
       if (map.length && !notesOnly) {
         report.pages = report.pages.map(page => ({ ...page, frame: frameForPage(map, page.page) }));

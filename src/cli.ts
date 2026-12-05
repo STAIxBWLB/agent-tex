@@ -18,6 +18,7 @@ import { packCommand } from "./pack.ts";
 import { watchCommand } from "./watch.ts";
 import { serveMcp } from "./mcp.ts";
 import { setupCommand } from "./setup.ts";
+import { consoleCommand, notesCommand } from "./console/command.ts";
 import { skillCommand } from "./skill.ts";
 import { renderCommand } from "./render.ts";
 import { colorError, renderEnv, renderFields, renderError, renderHelp, type OutputStream } from "./output.ts";
@@ -79,6 +80,8 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
   if (args[0] === "adopt") return adoptCommand(args.slice(1), json, cmdIo, usageOf("atex adopt"));
   if (args[0] === "clean") return cleanCommand(args.slice(1), json, cmdIo, usageOf("atex clean"));
   if (args[0] === "ares") return aresCommand(args.slice(1), json, cmdIo, usageOf("atex ares build"));
+  if (args[0] === "console") return consoleCommand(args.slice(1), json, cmdIo, usageOf("atex console"));
+  if (args[0] === "notes") return notesCommand(args.slice(1), json, cmdIo, usageOf("atex notes"));
   if (args[0] === "setup") return setupCommand(args.slice(1), json, cmdIo, usageOf("atex setup"));
   if (args[0] === "skill") return skillCommand(args.slice(1), json, cmdIo, usageOf("atex skill"));
   if (args[0] === "mcp" || args[0] === "manifest") {
