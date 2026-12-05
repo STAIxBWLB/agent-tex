@@ -303,7 +303,11 @@ describe.skipIf(!IMAGE)("the tex skill core loop with the CLI alone (issue #12 A
       });
       return { code, json: out ? JSON.parse(out) : null };
     };
-    expect((await step("env", "check")).code).toBe(0);
+    // Step 1 of the skill. CI tests an image built from the branch, which pins no digest, so env check answers 3 with
+    // image-missing; what the walk needs from it is a running runtime, which it reports either way.
+    const env1 = await step("env", "check");
+    expect(env1.json.runtime).not.toBeNull();
+    expect([0, 3]).toContain(env1.code);
     const first = await step("check");
     expect(first.code).toBe(1);
     const finding = first.json.findings.find((f: { code: string }) => f.code === "undefined-reference");
