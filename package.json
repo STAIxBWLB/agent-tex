@@ -39,8 +39,8 @@
     "release:smoke": "bun scripts/release-smoke.ts"
   },
   "dependencies": {
-    "@staix/agent-hosts": "0.6.1",
-    "@staix/cli-output": "0.1.5",
+    "@staix/agent-hosts": "0.7.0",
+    "@staix/cli-output": "0.1.6",
     "@staix/mcp-stdio": "1.4.1"
   }
 }

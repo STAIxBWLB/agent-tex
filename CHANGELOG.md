@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Dependencies: `@staix/cli-output` 0.1.6 (Indic conjunct and Lam-Alef widths) and `@staix/agent-hosts` 0.7.0 (adds the `kiro` host; atex does not offer it as a setup target yet).
+
 ## [0.4.0] - 2026-12-05
 
 - agent-console plugin (#13): `atex setup console`, `atex console add|remove|list`, Projects, Build, Pages and PDF panels with confirmed rebuild and render, and page-region notes read with `atex notes list|show|resolve` and MCP `atex_notes`. `atex check` keeps its report and word boxes in the build state.

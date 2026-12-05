@@ -10,8 +10,8 @@ const pkgRoot = dirname(dirname(fileURLToPath(import.meta.resolve("@staix/cli-ou
 const fixtures = join(pkgRoot, "fixtures", "v1");
 const load = (name: string): any => JSON.parse(readFileSync(join(fixtures, name), "utf8"));
 
-test("installed package is the pinned 0.1.5", () => {
-  expect(JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8")).version).toBe("0.1.5");
+test("installed package is the pinned 0.1.6", () => {
+  expect(JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8")).version).toBe("0.1.6");
 });
 const colors = load("color.json"), markers = load("markers.json"), errors = load("error-line.json");
 const widths = load("width.json");
@@ -38,10 +38,13 @@ for (const c of spanWraps) test(`span wrap ${c.id}`, () => {
 });
 const reports = readdirSync(join(fixtures, "report")).filter(f => f.endsWith(".json")).sort();
 test("report fixtures are present", () => expect(reports.length).toBeGreaterThan(0));
-test("0.1.5 conformance cases are included", () => {
+test("0.1.5 and 0.1.6 conformance cases are included", () => {
   expect(widths.length).toBeGreaterThan(0);
   expect(texts.some((entry: { id: string }) => entry.id === "esc-before-astral")).toBe(true);
   expect(reports).toContain("empty-style.json");
+  expect(widths.some((entry: { id: string }) => entry.id === "lam-alef")).toBe(true);
+  expect(widths.some((entry: { id: string }) => entry.id === "indic-conjunct")).toBe(true);
+  expect(wraps.some((entry: { id: string }) => entry.id === "indic-conjunct-over-width")).toBe(true);
 });
 for (const file of reports) {
   const fixture = load(join("report", file));
@@ -61,7 +64,7 @@ for (const file of reports) {
         case "next": report.next(operation.command); break;
         case "table": report.table(operation.head, operation.rows, operation.flexible, operation.options); break;
         case "summary": report.summary(operation.counts); break;
-        default: throw new Error(`fixture report/${file}: unknown operation ${operation.op}; the installed @staix/cli-output fixtures are newer than this runner: add the operation here or keep the pin at 0.1.5`);
+        default: throw new Error(`fixture report/${file}: unknown operation ${operation.op}; the installed @staix/cli-output fixtures are newer than this runner: add the operation here or keep the pin at 0.1.6`);
       }
     }
     expect(report.render(false)).toEqual(fixture.plain); expect(report.render(true)).toEqual(fixture.colored);
