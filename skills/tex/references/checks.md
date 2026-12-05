@@ -27,5 +27,10 @@
 | `layout-override` | Remove the spacing or margin change; the venue forbids it. |
 | `locked-file-modified` | Restore the locked style file from the template; never edit it. |
 | `dropped-sentence` | `atex ares build` only: the sentence is missing from the PDF; fix the Markdown or the template. |
+| `float-unreferenced` | Give the float a label and refer to it from the text. |
+| `float-far-from-reference` | Move the float nearer its first reference or review `maxDistance` in `[floats]`. |
+| `float-after-body` | Place the float before the end-of-body label. |
+| `float-only-page` | Review the page layout and `minTextChars` in `[floats]`. |
+| `expected-float-missing` | Add the missing float with its declared label or update `expected` in `[floats]`. |
 
 A finding whose message starts with `could not check` means a tool output was missing: rerun `atex check`, then report it with `atex env check` if it repeats.

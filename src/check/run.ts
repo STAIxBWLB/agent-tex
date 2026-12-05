@@ -1,4 +1,7 @@
 import { frameForPage, parseFrameMap, type FrameRange } from "../beamer/framemap.ts";
+import { floatMap } from "../floats/map.ts";
+import { floatArtifact, floatEvidence, floatSources } from "../floats/evidence.ts";
+import { DEFAULT_FLOATS, floatFindings, type FloatChecks } from "./floats.ts";
 import { slideFindings } from "./slides.ts";
 // atex check (issue #5): a build with the check step, then host-side findings from the log, the raw PDF tool outputs and the sources.
 import { createHash } from "node:crypto";
@@ -44,7 +47,7 @@ const GENERATED = /\.(aux|bbl|toc|lof|lot|ind|idx|gls|glo|nav|snm|out|bcf|run\.x
 const dec = new TextDecoder();
 
 export interface CheckInput {
-  cfg: Pick<Config, "root" | "main" | "variants" | "check" | "slides">;
+  cfg: Pick<Config, "root" | "main" | "variants" | "check" | "slides"> & { floats?: FloatChecks };
   ok: boolean;
   /** Exit codes of the container tools, from result.json. */
   tools?: { path: string; exitCode: number }[];
@@ -206,6 +209,24 @@ export function analyze(input: CheckInput): CheckReport {
       const pageText = input.requireEvidence && input.tools?.find(tool => tool.path === entry)?.exitCode !== 0 ? null : text(entry);
       for (const finding of slideFindings(frames, pageText, cfg.slides)) {
         add({ ...finding, variant, file: null, line: null, ...(notesOnly ? {} : { frame: finding.page === null ? null : frameForPage(frames, finding.page) }) });
+      }
+    }
+    if (!cfg.slides && input.ok) {
+      const auxPath = `aux/${n}.aux`;
+      const { aux, bbox, links } = input.requireEvidence ? floatEvidence(files, n, input.tools) : {
+        aux: floatArtifact(files, auxPath),
+        bbox: floatArtifact(files, `check/${n}.bbox.html`),
+        links: floatArtifact(files, `links/${n}.json`),
+      };
+      const floatConfig = cfg.floats ?? DEFAULT_FLOATS;
+      if (aux === null && floatConfig.expected.length) {
+        evidence(n, variant, auxPath, () => true, ["expected-float-missing"], false);
+      }
+      if (aux !== null) {
+        const sources = input.texFiles && input.read ? floatSources(input.texFiles, input.read) : [];
+        const floats = floatMap({ aux, bbox, links, sources });
+        if (floats.placement === "unsupported" && !incomplete.includes("float-placement")) incomplete.push("float-placement");
+        for (const finding of floatFindings(floats, floatConfig, aux, bbox, conf.bodyEndLabel)) add({ ...finding, variant });
       }
     }
     for (const c of parseChktex(text(`check/${n}.chktex.txt`) ?? "")) {

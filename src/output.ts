@@ -1,3 +1,4 @@
+import type { FloatMap } from "./floats/map.ts";
 import { Report, asciiMarkers, errorSpans, paint, resolveColor, streamEnv, streamWidth } from "@staix/cli-output";
 import type { EnvReport } from "./env.ts";
 import type { AdoptReport } from "./adopt/command.ts";
@@ -98,9 +99,18 @@ export function renderCheck(value: CheckReport, log: string, stream: OutputStrea
   return render(report.kv([["pages", pages], ["log", log]], 2, { omitEmpty: true }), stream);
 }
 
+export function renderFloats(value: FloatMap, stream: OutputStream = {}): string {
+  const report = reportFor(stream).header("atex", "floats").kv([["placement", value.placement]]);
+  for (const row of value.rows) {
+    report.bullet("ok", `${row.kind} ${row.number}${row.label ? ` (${row.label})` : ""}: printed page ${row.page ?? "?"}, PDF page ${row.pdfPage ?? "?"}${row.caption ? ` · ${row.caption}` : ""}`);
+  }
+  return render(report, stream);
+}
+
 export function renderRender(value: RenderReport, stream: OutputStream = {}): string {
   const report = reportFor(stream).header("atex", "render");
   for (const p of value.pages) report.bullet("ok", p.frame ? `${p.path} (frame ${p.frame}, page ${p.page})` : p.path);
+  for (const f of value.floats ?? []) report.bullet("ok", `${f.label} (page ${f.page}): ${f.path}`);
   if (value.sheet) report.bullet("ok", `${value.sheet} (contact sheet)`);
   return render(report, stream);
 }
@@ -222,10 +232,16 @@ const COMMANDS = {
     flags: [["--executor NAME", "Select a build executor"], ["--json", "Emit every finding with its code"]],
     example: "atex check --json",
   },
+  floats: {
+    usage: "atex floats [DIR] [--main FILE] [--executor NAME] [--json]",
+    summary: "Build and map figures, tables and their references to pages",
+    flags: [["--main FILE", "Main .tex file"], ["--executor NAME", "Select a build executor"], ["--json", "Emit the float map and placement method"]],
+    example: "atex floats --json",
+  },
   render: {
-    usage: "atex render [MAIN] [--pages N-M | --frames N,M] [--dpi N] [--sheet] [--out DIR] [--executor NAME] [--json]",
+    usage: "atex render [MAIN] [--pages N-M | --frames N,M | --labels A,B] [--dpi N] [--sheet [--floats]] [--out DIR] [--executor NAME] [--json]",
     summary: "Build, then render pages to PNG (state directory by default)",
-    flags: [["--frames N,M", "Render selected Beamer frames and overlays"], ["--pages N-M", "Pages to render, at most 20 (default 1-3)"], ["--dpi N", "Resolution, 30 to 300 (default 110)"], ["--sheet", "Add a contact sheet"], ["--out DIR", "Write the PNGs to DIR"], ["--executor NAME", "Select a build executor"], ["--json", "Emit the PNG paths"]],
+    flags: [["--labels A,B", "Render the pages containing these floats"], ["--floats", "Label the contact sheet with float names (requires --sheet)"], ["--frames N,M", "Render selected Beamer frames and overlays"], ["--pages N-M", "Pages to render, at most 20 (default 1-3)"], ["--dpi N", "Resolution, 30 to 300 (default 110)"], ["--sheet", "Add a contact sheet"], ["--out DIR", "Write the PNGs to DIR"], ["--executor NAME", "Select a build executor"], ["--json", "Emit the PNG paths"]],
     example: "atex render --pages 1-3 --sheet",
   },
   pack: {

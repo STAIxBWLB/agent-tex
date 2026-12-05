@@ -5,7 +5,8 @@ import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } 
 import { basename, join, resolve } from "node:path";
 import { build, fail, projectId, type AfterBuild, type BuildIo } from "./build.ts";
 import { renderRender } from "./output.ts";
-import type { RenderJob } from "./protocol.ts";
+import { builtFloatMap, paperPreflight } from "./floats/command.ts";
+import type { FloatTile, RenderJob } from "./protocol.ts";
 
 export const RENDER_PAGES_MAX = 20;
 
@@ -19,7 +20,7 @@ export function parsePages(spec: string): { first: number; last: number } | null
   return { first, last };
 }
 
-export interface RenderReport { v: 1; status: "ok"; dir: string; pages: { page: number; path: string; frame?: number | null }[]; sheet: string | null; frameMap?: FrameRange[]; sheetFrames?: number[] }
+export interface RenderReport { v: 1; status: "ok"; dir: string; pages: { page: number; path: string; frame?: number | null }[]; sheet: string | null; frameMap?: FrameRange[]; sheetFrames?: number[]; floats?: { label: string; page: number; path: string }[] }
 
 /** The render entries a complete reply must hold: every page of the range that the PDF has, and the sheet when asked. */
 export function missingRender(files: Map<string, Uint8Array>, jobname: string, job: RenderJob, pageCount: number): string[] {
@@ -99,13 +100,22 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
   let dpi = 110;
   let sheet = false;
   let frames: number[] | undefined;
+  let labels: string[] | undefined;
+  let floatSheet = false;
   let pagesExplicit = false;
   let executor: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     const value = args[i + 1];
     if (arg === "--sheet") sheet = true;
-    else if (arg === "--pages" && value !== undefined) {
+    else if (arg === "--floats" && !floatSheet) floatSheet = true;
+    else if (arg === "--labels" && value !== undefined && !labels) {
+      labels = value.split(",");
+      if (labels.length > 200 || new Set(labels).size !== labels.length || labels.some(label => !/^[^{}\\%#,\s]{1,128}$/.test(label) || label.startsWith("-"))) {
+        return usage("--labels takes distinct label names separated by commas (up to 200)");
+      }
+      i++;
+    } else if (arg === "--pages" && value !== undefined) {
       const parsed = parsePages(value);
       if (!parsed) return usage(`--pages takes N or N-M with at most ${RENDER_PAGES_MAX} pages: ${value}`);
       range = parsed; pagesExplicit = true; i++;
@@ -124,17 +134,57 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
     else return usage(`unknown or incomplete argument: ${arg}`);
   }
   if (frames && pagesExplicit) return usage("choose either --frames or --pages");
+  if (labels && (frames || pagesExplicit || sheet || floatSheet)) return usage("choose --labels, --frames, --pages or --sheet --floats");
+  if (floatSheet && (!sheet || frames || pagesExplicit)) return usage("--floats requires --sheet and cannot be used with --pages or --frames");
   const cwd = io.cwd ?? process.cwd();
-  const render: RenderJob = { ...range, dpi, sheet, ...(frames ? { frames } : {}) };
+  let render: RenderJob = { ...range, dpi, sheet, ...(frames ? { frames } : {}) };
   const tio = { ...io, tool: "atex render", json };
+  const selection: { pages?: Set<number>; floats?: FloatTile[]; tree?: string; name?: string } = {};
+  if (labels || floatSheet) {
+    const refused = paperPreflight({ cwd, main, env: io.env }, tio);
+    if (refused) return refused;
+    const code = await build({
+      cwd, main, executor, json, env: io.env, job: { check: true },
+      after: ctx => {
+        if (!ctx.ok) return fail(tio, 1, "the build failed before float placement could be read", "run atex log and fix the first error");
+        if (ctx.cfg.slides) return fail(tio, 2, "float rendering is unavailable for Beamer", "use atex render --frames");
+        const map = builtFloatMap(ctx);
+        if (!map) return fail(tio, 3, "the build returned no auxiliary file for the float map", "rerun atex floats; if it repeats, run atex env check");
+        if (floatSheet && map.rows.length > 200) return fail(tio, 1, "there are more than 200 floats for the contact sheet", "render selected floats with --labels");
+        const chosen = labels ? labels.map(label => map.rows.find(row => row.label === label)) : map.rows;
+        const count = ctx.result.outputs[0]?.pages;
+        if (!chosen.length || chosen.some(row => row?.pdfPage == null || row.pdfPage < 1 || (count != null && row.pdfPage > count))) {
+          return fail(tio, 1, "one or more requested floats have no known PDF page", "run atex floats, then choose labels with known PDF pages");
+        }
+        const tiles = chosen.map(row => ({ page: row!.pdfPage!, label: row!.label ?? `${row!.kind} ${row!.number}` }));
+        const sorted = tiles.map(tile => tile.page).sort((a, b) => a - b);
+        const first = sorted[0]!;
+        const last = sorted.at(-1)!;
+        if (labels && last - first >= RENDER_PAGES_MAX) return fail(tio, 1, "the requested float range spans more than 20 pages", "split the labels into narrower page groups");
+        selection.pages = new Set(sorted);
+        selection.floats = tiles;
+        selection.tree = ctx.tree;
+        selection.name = ctx.result.outputs[0]?.path;
+        render = { first, last: floatSheet ? first : last, dpi, sheet, ...(floatSheet ? { floatSheet: tiles } : {}) };
+        return 0;
+      },
+    }, tio);
+    if (code) return code;
+  }
   return build({
     cwd, main, executor, json, env: io.env, job: { render },
     after: (ctx: AfterBuild) => {
       if (!ctx.ok) return fail(tio, 1, "the build failed; no pages were rendered", `atex log, then fix the first error (the full log is ${join(ctx.last, "log")})`);
+      if (selection.tree && (selection.tree !== ctx.tree || selection.name !== ctx.result.outputs[0]?.path)) {
+        return fail(tio, 1, "the project changed between float mapping and rendering; no images were placed", "rerun atex render when the project is no longer being edited");
+      }
       const jobname = ctx.result.outputs[0]?.path.slice(4, -4) ?? "";
       const count = ctx.result.outputs[0]?.pages ?? null;
       // Without a page count the reply cannot be checked for completeness.
       if (count === null) return fail(tio, 3, "the container did not report the page count, so the render cannot be verified; nothing was written", "rerun atex render; if it repeats, run atex env check and report it with the image version");
+      if (selection.floats?.some(tile => tile.page > count)) {
+        return fail(tio, 1, "the rendered PDF no longer contains every mapped float page; no images were placed", "rerun atex floats and check the map");
+      }
       const map = readFrameMap(ctx.files, jobname, count);
       const notesOnly = ctx.cfg.variants[0]?.beamerNotes === "only";
       if (frames && !map.length) {
@@ -163,10 +213,15 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
       }
       const dir = out ? resolve(cwd, out) : join(ctx.cfg.stateDir, "projects", projectId(ctx.cfg.root), "render");
       let report: RenderReport;
+      const selected = selection.pages;
+      const outputs = selected ? new Map([...ctx.files].filter(([name]) => {
+        if (!name.startsWith("render/")) return false;
+        return floatSheet ? name.endsWith("-sheet.png") : selected.has(Number(/-(\d+)\.png$/.exec(name)?.[1]));
+      })) : ctx.files;
       // The default folder carries render.json (issue #13): which PDF these PNGs show, for the console's notes. It is
       // removed before the PNGs change and written after, so it never names a PDF the folder does not show.
       const identity = join(dir, "render.json");
-      try { if (!out) rmSync(identity, { force: true }); report = writeRender(ctx.files, dir, !out); }
+      try { if (!out) rmSync(identity, { force: true }); report = writeRender(outputs, dir, !out); }
       catch (error) {
         if (error instanceof RestoreError) return fail(tio, 3, `could not write the page images, and ${error.message}`, `move the files in ${error.kept} back into ${error.dir}`);
         return fail(tio, 3, `could not write the page images (${(error as NodeJS.ErrnoException).code ?? String(error)})`, "check that the output directory is writable, or choose another --out");
@@ -184,6 +239,9 @@ export async function renderCommand(args: string[], json: boolean, io: BuildIo &
         report.pages = report.pages.map(page => ({ ...page, frame: frameForPage(map, page.page) }));
         report.frameMap = map;
         if (report.sheet && map.length) report.sheetFrames = map.map(frame => frame.frame);
+      }
+      if (labels && selection.floats) {
+        report.floats = selection.floats.map(tile => ({ ...tile, path: report.pages.find(page => page.page === tile.page)!.path }));
       }
       // The validated container bytes that were just written, so a caller never rereads a path another render may replace.
       for (const path of [...report.pages.map(p => p.path), ...(report.sheet ? [report.sheet] : [])]) io.images?.(path, ctx.files.get(`render/${basename(path)}`)!);
