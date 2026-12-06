@@ -20,7 +20,7 @@ export function skillCommand(args: string[], json: boolean, io: SkillIo, usage: 
     const rows = skillStatus(SETUP_TARGETS, options);
     const version = treeVersion(bundledSkill());
     io.out(json ? `${JSON.stringify({ v: 1, name: SKILL_NAME, version, skills: rows })}\n`
-      : renderFields("skill status", [["bundled", `${SKILL_NAME} ${version ?? "?"}`], ...rows.map(r => [r.agent, `${r.state}${r.version ? ` (${r.version})` : ""} ${r.path}`] as const)], io.stdout));
+      : renderFields("skill status", [["bundled", `${SKILL_NAME} ${version ?? "?"}`], ...rows.map(r => [r.agent, `${r.state}${r.version ? ` (${r.version})` : ""} ${r.path}${r.reason ? ` (${r.reason})` : ""}`] as const)], io.stdout));
     return 0;
   }
   if (sub !== "export" || value === undefined || value.startsWith("-") || rest.length) return usage("use atex skill export --out DIR, atex skill export --install AGENT or atex skill status");

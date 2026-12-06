@@ -115,6 +115,9 @@ test("#52: a suite link is `suite` (or outdated with the asuite repair), and set
     expect(skillAction("claude", mode, options)).toMatchObject({ change: "unchanged", code: "suite-managed" });
     expect(skillAction("claude", mode, options).reason).toContain("asuite sync --tools atex --apply");
   }
+  const text: string[] = [];
+  await main(["skill", "status"], { ...h.io, out: t => { text.push(t); } });
+  expect(text.join("")).toContain("asuite sync --tools atex --apply");
   const exported = await h.run("export", "--install", "claude");
   expect(exported.json).toMatchObject({ change: "unchanged", code: "suite-managed" });
   expect(exported.json.reason).toContain("asuite sync --tools atex --apply");
