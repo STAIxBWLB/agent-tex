@@ -6,9 +6,9 @@ import {
   applyEntry, applySkillEntry, classifySkillTarget, EntryRefusal, planEntry, planSkillEntry, realPath, resolveHostPaths,
   resolveSkillRoots, undoEntry, undoSkillEntry,
 } from "@staix/agent-hosts";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setupConsole } from "./console/command.ts";
 import { readBounded } from "./config.ts";
@@ -45,7 +45,7 @@ export interface SetupReport {
 export interface SetupIo { out: (text: string) => void; err: (text: string) => void; cwd?: string; env?: Record<string, string | undefined>; stdout?: OutputStream; stderr?: OutputStream }
 
 export const SKILL_NAME = "tex";
-export type SkillState = "current" | "outdated" | "absent" | "foreign";
+export type SkillState = "current" | "outdated" | "absent" | "foreign" | "suite";
 export interface SkillRow { agent: SetupTarget; path: string; state: SkillState; version: string | null; code?: string; reason?: string }
 type Options = { env: Record<string, string | undefined>; cwd: string };
 
@@ -60,6 +60,20 @@ export function treeVersion(tree: string): string | null {
     // Bounded and regular files only: the tree may be another install's, and its package.json anything.
     const pkg = JSON.parse(readBounded(join(tree, "..", "..", "package.json"), 64 << 10, "package.json")) as { name?: unknown; version?: unknown };
     return pkg.name === "@staix/agent-tex" && typeof pkg.version === "string" ? pkg.version : null;
+  } catch { return null; }
+}
+
+const SUITE_REPAIR = "asuite sync --tools atex --apply";
+
+/** The tree a skill link resolves to when agent-suite owns it: a symlink under the suite home into an atex package. */
+function suiteTree(path: string, { env }: Options): string | null {
+  try {
+    if (!lstatSync(path).isSymbolicLink()) return null;
+    const home = env.HOME || homedir();
+    const suite = env.AGENT_SUITE_HOME || (env.AGENTHUB_HOME ? join(env.AGENTHUB_HOME, "suite") : join(home, ".agenthub", "suite"));
+    const tree = realpathSync(path);
+    const rel = relative(realPath(suite), tree);
+    return rel && !rel.startsWith("..") && !isAbsolute(rel) && treeVersion(tree) !== null ? tree : null;
   } catch { return null; }
 }
 
@@ -87,6 +101,10 @@ export function skillAction(agent: SetupTarget, step: SetupMode, options: Option
       const done = undoSkillEntry(target);
       return { agent, item: "skill", file, change: done.change === "removed" ? "removed" : "unchanged", ...(done.code ? { code: done.code } : {}) };
     }
+    // A suite link has no atex receipt; agent-suite owns it, so setup neither replaces nor refuses it.
+    if (classifySkillTarget({ targetPath: file, host: agent, receiptDir: target.receiptDir }).kind !== "owned-symlink" && suiteTree(file, options)) {
+      return { agent, item: "skill", file, change: "unchanged", code: "suite-managed", reason: `agent-suite manages this skill; run ${SUITE_REPAIR} to change it` };
+    }
     const plan = planSkillEntry({ ...target, sourcePath: source });
     if (plan.change === "refused") throw new EntryRefusal(plan.code, plan.reason, { file: plan.file });
     const change = step === "preview" ? plan.change : applySkillEntry(plan).change;
@@ -107,9 +125,15 @@ export function skillStatus(agents: readonly SetupTarget[], options: Options): S
       path = join(target.root, SKILL_NAME);
       const kind = classifySkillTarget({ targetPath: path, host: agent, receiptDir: target.receiptDir }).kind;
       if (kind === "absent") return { agent, path, state: "absent", version: null };
-      if (kind !== "owned-symlink") return { agent, path, state: "foreign", version: null };
+      if (kind !== "owned-symlink") {
+        const tree = suiteTree(path, options);
+        if (!tree) return { agent, path, state: "foreign", version: null };
+        const version = treeVersion(tree);
+        return version === bundled ? { agent, path, state: "suite", version } : { agent, path, state: "outdated", version, code: "suite-managed", reason: `agent-suite manages this skill; run ${SUITE_REPAIR}` };
+      }
       const version = existsSync(path) ? treeVersion(realpathSync(path)) : null;
-      return { agent, path, state: version !== null && version === bundled ? "current" : "outdated", version };
+      return version !== null && version === bundled ? { agent, path, state: "current", version }
+        : { agent, path, state: "outdated", version, reason: `run atex setup ${agent} --apply` };
     } catch (error) {
       if (!(error instanceof EntryRefusal)) throw error;
       return { agent, path: error.file ?? path, state: "absent", version: null, code: error.code, reason: error.reason };

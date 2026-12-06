@@ -188,7 +188,7 @@ export function renderSetup(value: SetupReport, stream: OutputStream = {}): stri
     const settled = a.change === "unchanged" || a.change === "refused";
     report.bullet(a.change === "refused" ? "fail" : pending && !settled ? "pending" : "ok",
       `${a.agent}${a.item ? ` ${a.item}` : ""}: ${pending && !settled ? `would ${a.change}` : a.change}${a.code && !a.reason ? ` (${a.code})` : ""}${a.file ? ` ${a.file}` : ""}`);
-    if (a.reason) report.bullet("fail", `${a.code}: ${a.reason}`, true);
+    if (a.reason) report.bullet(a.change === "refused" ? "fail" : "ok", `${a.code}: ${a.reason}`, true);
   }
   report.kv([["entry", `atex = ${value.entry.command} ${value.entry.args.join(" ")}`], ["receipts", value.receipts]]);
   for (const note of value.notes) report.note(note);
@@ -337,7 +337,7 @@ const COMMANDS = {
   "skill status": {
     usage: "atex skill status [--json]",
     summary: "Show whether each agent has the tex skill, and its version",
-    flags: [["--json", "Emit one row per agent: current, outdated, absent or foreign"]],
+    flags: [["--json", "Emit one row per agent: current, suite (linked by agent-suite), outdated, absent or foreign"]],
     example: "atex skill status",
   },
   manifest: {

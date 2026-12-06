@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `atex skill status` reports a skill link that agent-suite made into the active atex package as `suite` (with its version) instead of `foreign`; another version is `outdated` with the repair `asuite sync --tools atex --apply`. `atex setup` leaves such a link `unchanged` (#52).
+
 ## [0.4.2] - 2026-12-05
 
 - `atex manifest --json` prints `skills` as package-relative folders, `["skills/tex"]`, instead of `[{name, version}]`, so agent-suite can install atex (#49). The skill version is the manifest's `version`. The release smoke checks that each listed folder ships its `SKILL.md`.
