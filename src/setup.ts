@@ -70,7 +70,8 @@ function suiteTree(path: string, { env }: Options): string | null {
   try {
     if (!lstatSync(path).isSymbolicLink()) return null;
     const home = env.HOME || homedir();
-    const suite = env.AGENT_SUITE_HOME || (env.AGENTHUB_HOME ? join(env.AGENTHUB_HOME, "suite") : join(home, ".agenthub", "suite"));
+    const suiteHome = env.AGENT_SUITE_HOME?.trim(), hubHome = env.AGENTHUB_HOME?.trim();
+    const suite = suiteHome || (hubHome ? join(hubHome, "suite") : join(home, ".agenthub", "suite"));
     const tree = realpathSync(path);
     const rel = relative(realPath(suite), tree);
     return rel && !rel.startsWith("..") && !isAbsolute(rel) && treeVersion(tree) !== null ? tree : null;
