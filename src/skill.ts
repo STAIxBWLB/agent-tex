@@ -20,7 +20,7 @@ export function skillCommand(args: string[], json: boolean, io: SkillIo, usage: 
     const rows = skillStatus(SETUP_TARGETS, options);
     const version = treeVersion(bundledSkill());
     io.out(json ? `${JSON.stringify({ v: 1, name: SKILL_NAME, version, skills: rows })}\n`
-      : renderFields("skill status", [["bundled", `${SKILL_NAME} ${version ?? "?"}`], ...rows.map(r => [r.agent, `${r.state}${r.version ? ` (${r.version})` : ""} ${r.path}`] as const)], io.stdout));
+      : renderFields("skill status", [["bundled", `${SKILL_NAME} ${version ?? "?"}`], ...rows.map(r => [r.agent, `${r.state}${r.version ? ` (${r.version})` : ""} ${r.path}${r.reason ? ` (${r.reason})` : ""}`] as const)], io.stdout));
     return 0;
   }
   if (sub !== "export" || value === undefined || value.startsWith("-") || rest.length) return usage("use atex skill export --out DIR, atex skill export --install AGENT or atex skill status");
@@ -33,8 +33,8 @@ export function skillCommand(args: string[], json: boolean, io: SkillIo, usage: 
         : "atex links only into a free name or its own link; move the other skill away, or keep it and skip this agent";
       return fail(action.code === "io-error" || action.code === "lock-held" ? 3 : 2, `${action.file}: ${action.reason ?? action.code}`, next);
     }
-    io.out(json ? `${JSON.stringify({ v: 1, agent: value, path: action.file, change: action.change, version: treeVersion(bundledSkill()) })}\n`
-      : renderFields("skill export", [["agent", value], ["path", action.file], ["change", action.change]], io.stdout));
+    io.out(json ? `${JSON.stringify({ v: 1, agent: value, path: action.file, change: action.change, ...(action.code ? { code: action.code } : {}), ...(action.reason ? { reason: action.reason } : {}), version: treeVersion(bundledSkill()) })}\n`
+      : renderFields("skill export", [["agent", value], ["path", action.file], ["change", action.change], ...(action.reason ? [["reason", action.reason] as const] : [])], io.stdout));
     return 0;
   }
   if (flag !== "--out") return usage(`unknown argument: ${flag}`);

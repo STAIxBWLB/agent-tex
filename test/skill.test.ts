@@ -1,6 +1,6 @@
 // P11 (issue #12): the tex skill tree, its drift check, export, install and status, against a throwaway home.
 import { expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkSkill, SKILL_LINES } from "../scripts/check-skill.ts";
 import { main, type Io } from "../src/cli.ts";
@@ -86,4 +86,49 @@ test("AC3/AC4: --install is idempotent, replaces only its own link, refuses a fo
   expect((await h.run("export", "--install", "pi")).json).toMatchObject({ change: "replace" });
   expect((await h.run("status")).json.skills.find((r: { agent: string }) => r.agent === "pi")).toMatchObject({ state: "current" });
   expect(existsSync(join(h.root, ".claude", "skills", "tex"))).toBe(true);
+});
+
+test("#52: a suite link is `suite` (or outdated with the asuite repair), and setup leaves it unchanged", async () => {
+  const h = home();
+  const stage = (dir: string, v: string) => {
+    const pkg = join(h.root, ".agenthub", "suite", "pkgs", "atex", dir, "node_modules", "@staix", "agent-tex");
+    mkdirSync(join(pkg, "skills"), { recursive: true });
+    cpSync(TREE, join(pkg, "skills", "tex"), { recursive: true });
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@staix/agent-tex", version: v }));
+    return join(pkg, "skills", "tex");
+  };
+  const link = (agent: string, to: string) => { mkdirSync(join(h.root, `.${agent}`, "skills"), { recursive: true }); symlinkSync(to, join(h.root, `.${agent}`, "skills", "tex")); };
+  const old = stage("old", "0.0.1");
+  link("claude", stage("current", version));
+  link("codex", old);
+  // A link elsewhere into an atex package, with no receipt, stays foreign.
+  mkdirSync(join(h.root, "elsewhere"));
+  cpSync(stage("x", version), join(h.root, "elsewhere", "tex"), { recursive: true });
+  link("qwen", join(h.root, "elsewhere", "tex"));
+  const rows = Object.fromEntries((await h.run("status")).json.skills.map((r: { agent: string }) => [r.agent, r]));
+  expect(rows.claude).toMatchObject({ state: "suite", version });
+  expect(rows.codex).toMatchObject({ state: "outdated", version: "0.0.1" });
+  expect(rows.codex.reason).toContain("asuite sync --tools atex --apply");
+  expect(rows.qwen).toMatchObject({ state: "foreign" });
+  const options = { env: h.io.env!, cwd: h.io.cwd! };
+  for (const mode of ["preview", "apply"] as const) {
+    expect(skillAction("claude", mode, options)).toMatchObject({ change: "unchanged", code: "suite-managed" });
+    expect(skillAction("claude", mode, options).reason).toContain("asuite sync --tools atex --apply");
+  }
+  const text: string[] = [];
+  await main(["skill", "status"], { ...h.io, out: t => { text.push(t); } });
+  expect(text.join("")).toContain("asuite sync --tools atex --apply");
+  link("agy", stage("current", version));
+  mkdirSync(join(h.root, "ws", ".agents", "skills"), { recursive: true });
+  symlinkSync(stage("old", "0.0.1"), join(h.root, "ws", ".agents", "skills", "tex"));
+  const agy = skillAction("agy", "preview", options);
+  expect(agy).toMatchObject({ change: "unchanged", code: "suite-managed" });
+  expect(agy.reason).toContain(`asuite sync --tools atex --hosts agy --workspace '${realpathSync(join(h.root, "ws"))}' --apply`);
+  const exported = await h.run("export", "--install", "claude");
+  expect(exported.json).toMatchObject({ change: "unchanged", code: "suite-managed" });
+  expect(exported.json.reason).toContain("asuite sync --tools atex --apply");
+  expect(readFileSync(join(h.root, ".claude", "skills", "tex", "SKILL.md"), "utf8")).toBe(readFileSync(join(TREE, "SKILL.md"), "utf8"));
+  // Whitespace around the suite home variable does not hide the link.
+  h.io.env!.AGENT_SUITE_HOME = ` ${join(h.root, ".agenthub", "suite")} `;
+  expect((await h.run("status")).json.skills.find((r: { agent: string }) => r.agent === "claude")).toMatchObject({ state: "suite" });
 });

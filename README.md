@@ -37,7 +37,7 @@ atex console add [DIR] | remove [DIR] | list [--json]  # projects the agent-cons
 atex notes list | show ID | resolve ID [--json]  # page notes made in agent-console
 atex manifest [--json]    # version, commands, MCP tools, format versions, pinned image, skill
 atex skill export --out DIR | --install AGENT [--json]  # the tex skill for agents without MCP
-atex skill status [--json]  # current, outdated, absent or foreign per agent
+atex skill status [--json]  # current, suite, outdated, absent or foreign per agent
 atex env check [--json]   # container runtime, pinned image present or not
 atex env pull [--json]    # pull the pinned image
 atex --version
@@ -240,7 +240,7 @@ Warnings (exit 0) name what arXiv may reject: `texlive-year` (arXiv offers TeX L
 
 `skills/tex/` is a skill that drives the CLI alone: an agent with `atex` and a container runtime, and no MCP server, follows its core loop (`atex check`, fix by file and line, `atex render`, `atex compare` after a repair). `SKILL.md` stays under 100 lines and points to `references/` for papers, slides, adoption, every check code, exit codes and the family workflows. It never tells an agent to install TeX or a container runtime.
 
-`atex skill export --install claude` links the skill into that agent's skill root (`claude`, `codex`, `kimi`, `pi`, `qwen`, `jcode`, and `agy` from its workspace), pointing at the tree in the installed package so it follows upgrades, with a receipt under `$XDG_STATE_HOME/atex/skills/`. It replaces only its own link and refuses a folder, file or link of the same name that atex did not create (exit 2). `atex setup AGENT` previews, applies and undoes the link beside the MCP entry. `atex skill export --out DIR` copies the tree with a `skill.json` (name, version) into a new folder. `atex skill status` reports `current`, `outdated`, `absent` or `foreign` per agent. `bun scripts/check-skill.ts` (part of `bun run check`) fails when the skill names a command, flag or check code the CLI does not have.
+`atex skill export --install claude` links the skill into that agent's skill root (`claude`, `codex`, `kimi`, `pi`, `qwen`, `jcode`, and `agy` from its workspace), pointing at the tree in the installed package so it follows upgrades, with a receipt under `$XDG_STATE_HOME/atex/skills/`. It replaces only its own link and refuses a folder, file or link of the same name that atex did not create (exit 2). `atex setup AGENT` previews, applies and undoes the link beside the MCP entry. `atex skill export --out DIR` copies the tree with a `skill.json` (name, version) into a new folder. `atex skill status` reports `current`, `suite`, `outdated`, `absent` or `foreign` per agent. `suite` is a link agent-suite made into its active atex package (no atex receipt, resolved under `$AGENT_SUITE_HOME`, else `$AGENTHUB_HOME/suite`, else `~/.agenthub/suite`); a suite link of another version reports `outdated` with the repair `asuite sync --tools atex --apply`, and atex never replaces or removes it (`atex setup` reports it `unchanged`). `bun scripts/check-skill.ts` (part of `bun run check`) fails when the skill names a command, flag or check code the CLI does not have.
 
 ## agent-console
 
