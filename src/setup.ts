@@ -63,7 +63,9 @@ export function treeVersion(tree: string): string | null {
   } catch { return null; }
 }
 
-const SUITE_REPAIR = "asuite sync --tools atex --apply";
+/** agy reads a project config, so asuite needs the workspace atex inspects (setup and status use options.cwd). */
+const suiteRepair = (agent: SetupTarget, { cwd }: Options) =>
+  agent === "agy" ? `asuite sync --tools atex --hosts agy --workspace '${realPath(cwd).replaceAll("'", "'\\''")}' --apply` : "asuite sync --tools atex --apply";
 
 /** The tree a skill link resolves to when agent-suite owns it: a symlink under the suite home into an atex package. */
 function suiteTree(path: string, { env }: Options): string | null {
@@ -104,7 +106,7 @@ export function skillAction(agent: SetupTarget, step: SetupMode, options: Option
     }
     // A suite link has no atex receipt; agent-suite owns it, so setup neither replaces nor refuses it.
     if (classifySkillTarget({ targetPath: file, host: agent, receiptDir: target.receiptDir }).kind !== "owned-symlink" && suiteTree(file, options)) {
-      return { agent, item: "skill", file, change: "unchanged", code: "suite-managed", reason: `agent-suite manages this skill; run ${SUITE_REPAIR} to change it` };
+      return { agent, item: "skill", file, change: "unchanged", code: "suite-managed", reason: `agent-suite manages this skill; run ${suiteRepair(agent, options)} to change it` };
     }
     const plan = planSkillEntry({ ...target, sourcePath: source });
     if (plan.change === "refused") throw new EntryRefusal(plan.code, plan.reason, { file: plan.file });
@@ -130,7 +132,7 @@ export function skillStatus(agents: readonly SetupTarget[], options: Options): S
         const tree = suiteTree(path, options);
         if (!tree) return { agent, path, state: "foreign", version: null };
         const version = treeVersion(tree);
-        return version === bundled ? { agent, path, state: "suite", version } : { agent, path, state: "outdated", version, code: "suite-managed", reason: `agent-suite manages this skill; run ${SUITE_REPAIR}` };
+        return version === bundled ? { agent, path, state: "suite", version } : { agent, path, state: "outdated", version, code: "suite-managed", reason: `agent-suite manages this skill; run ${suiteRepair(agent, options)}` };
       }
       const version = existsSync(path) ? treeVersion(realpathSync(path)) : null;
       return version !== null && version === bundled ? { agent, path, state: "current", version }

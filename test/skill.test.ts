@@ -1,6 +1,6 @@
 // P11 (issue #12): the tex skill tree, its drift check, export, install and status, against a throwaway home.
 import { expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkSkill, SKILL_LINES } from "../scripts/check-skill.ts";
 import { main, type Io } from "../src/cli.ts";
@@ -118,6 +118,12 @@ test("#52: a suite link is `suite` (or outdated with the asuite repair), and set
   const text: string[] = [];
   await main(["skill", "status"], { ...h.io, out: t => { text.push(t); } });
   expect(text.join("")).toContain("asuite sync --tools atex --apply");
+  link("agy", stage("current", version));
+  mkdirSync(join(h.root, "ws", ".agents", "skills"), { recursive: true });
+  symlinkSync(stage("old", "0.0.1"), join(h.root, "ws", ".agents", "skills", "tex"));
+  const agy = skillAction("agy", "preview", options);
+  expect(agy).toMatchObject({ change: "unchanged", code: "suite-managed" });
+  expect(agy.reason).toContain(`asuite sync --tools atex --hosts agy --workspace '${realpathSync(join(h.root, "ws"))}' --apply`);
   const exported = await h.run("export", "--install", "claude");
   expect(exported.json).toMatchObject({ change: "unchanged", code: "suite-managed" });
   expect(exported.json.reason).toContain("asuite sync --tools atex --apply");
