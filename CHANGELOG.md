@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.4.3] - 2026-12-12
+
 - `atex skill status` reports a skill link that agent-suite made into the active atex package as `suite` (with its version) instead of `foreign`; another version is `outdated` with the repair `asuite sync --tools atex --apply`. `atex setup` leaves such a link `unchanged` (#52).
 
 ## [0.4.2] - 2026-12-05
