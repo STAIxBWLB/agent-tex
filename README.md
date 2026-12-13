@@ -8,8 +8,31 @@ Status: P2 (build core). The plan of record and delivery phases are in issue #1.
 
 Requires Bun 1.4.4 or later and a Docker-compatible runtime (docker, podman or nerdctl). TeX is never installed on the host.
 
+### Standalone install
+
 ```sh
 bun add -g @staix/agent-tex
+atex --help
+```
+
+### Install with asuite
+
+With [Agent Suite](https://github.com/STAIxBWLB/agent-suite#install) on macOS or Linux, preview the selection, then install and check which executable your shell finds.
+
+```sh
+asuite install atex --dry-run
+asuite install atex
+command -v atex
+atex --help
+```
+
+Keep `$HOME/.local/bin` on `PATH`. If another copy takes precedence, check its location before updating. Use `asuite update atex` for the Suite-managed copy.
+
+### Prepare the container
+
+After either installation, run
+
+```sh
 atex env pull    # pulls the pinned image (several GB)
 atex env check
 ```
