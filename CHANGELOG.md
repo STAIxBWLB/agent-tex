@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updated `@staix/agent-hosts` to 0.7.1 so `atex setup` and `atex skill status` still recognize managed skill links after a volume changes device numbers. Setup still refuses replaced links.
+
 ## [0.4.3] - 2026-12-12
 
 - `atex skill status` reports a skill link that agent-suite made into the active atex package as `suite` (with its version) instead of `foreign`; another version is `outdated` with the repair `asuite sync --tools atex --apply`. `atex setup` leaves such a link `unchanged` (#52).
