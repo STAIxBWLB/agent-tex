@@ -4,6 +4,7 @@
 import type { ActionResult, ConsoleHost, ConsolePlugin, ReviewThread } from "@staix/agent-console/contract";
 import { createHash } from "node:crypto";
 import { spawn as spawnProcess } from "node:child_process";
+import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseLog } from "../log/parse.ts";
 import { engines, version } from "../../package.json";
@@ -93,21 +94,27 @@ function digests(list: unknown): Map<string, string> | null {
 /**
  * Whether the receipt names the PDFs of the last build. A build writes result.json before it replaces the PDFs, so after
  * a failed replacement the project still holds the PDFs, and the receipt, of an earlier build.
+ * Several PDFs keep the names the container gave them; a single one may have any name (--out).
  */
-function published(view: ProjectView, now: Map<string, string>): boolean | null {
-  const tree = view.receipt?.sourceTreeSha256, list: unknown = view.receipt?.outputs;
-  if (tree == null || !Array.isArray(list)) return null;
-  if (tree !== view.result?.sourceTreeSha256) return false;
-  const have = list.map(output => output?.sha256);
-  if (have.length !== now.size || !have.every(isDigest)) return null;
-  return have.sort().join() === [...now.values()].sort().join();
+function published(view: ProjectView): boolean | null {
+  const tree = view.receipt?.sourceTreeSha256, built = view.result?.sourceTreeSha256, list: unknown = view.receipt?.outputs;
+  if (tree == null || built == null || !Array.isArray(list)) return null;
+  if (tree !== built) return false;
+  const outputs: { path?: unknown; sha256: string }[] = view.result!.outputs;
+  const name = (value: unknown) => outputs.length === 1 ? "" : typeof value === "string" ? basename(value) : null;
+  const have = new Map(list.map(output => [name(output?.name), output?.sha256 as unknown]));
+  if (list.length !== outputs.length || have.size !== list.length || ![...have.values()].every(isDigest)) return null;
+  if (!outputs.every(output => have.has(name(output.path)))) return null;
+  return outputs.every(output => have.get(name(output.path)) === output.sha256);
 }
 
 /** Whether a report from before issue #61, which names no digest but the first, covered only this build's single PDF. */
-function legacySingle(check: NonNullable<ProjectView["check"]>, output: { variant: string; path: string }): boolean {
+function legacySingle(check: NonNullable<ProjectView["check"]>, output: { variant: string; path: unknown }): boolean {
+  const incomplete: unknown = check.incomplete ?? [];
+  if (typeof output.path !== "string" || !Array.isArray(incomplete)) return false;
   const info = output.path.replace(/^out\/(.*)\.pdf$/, "check/$1.pdfinfo.txt");
   return Object.keys(check.pages ?? {}).every(variant => variant === output.variant)
-    && (check.incomplete ?? []).every(entry => !entry.endsWith(".pdfinfo.txt") || entry === info);
+    && incomplete.every(entry => typeof entry === "string" && (!entry.endsWith(".pdfinfo.txt") || entry === info));
 }
 
 /**
@@ -125,7 +132,7 @@ function checkCurrent(view: ProjectView): boolean | null {
   const then = Array.isArray(check.checked) && check.checked.every(pdf => typeof pdf?.complete === "boolean") ? digests(check.checked) : null;
   if (!now || !then) return null;
   for (const [variant, sha256] of now) if (then.has(variant) && then.get(variant) !== sha256) return false;
-  const same = published(view, now);
+  const same = published(view);
   if (same === false) return false;
   return same && sameTree && now.size === then.size && [...now.keys()].every(variant => then.has(variant)) ? true : null;
 }

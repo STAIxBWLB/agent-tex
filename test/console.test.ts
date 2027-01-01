@@ -39,7 +39,7 @@ function runner(state: { build: number; fail?: boolean }): Runner {
       return { code: 1, stdout: tar([["result.json", enc.encode(JSON.stringify(failed))], [`log/${name}.log`, enc.encode(LOG)]]) };
     }
     const pdf = enc.encode(`%PDF-1.5 build ${state.build}`);
-    const files: [string, Uint8Array][] = [[`out/${name}.pdf`, pdf], [`log/${name}.log`, enc.encode(LOG)]];
+    const files: [string, Uint8Array][] = [[`out/${name}.pdf`, pdf], [`log/${name}.log`, enc.encode(LOG)], [`deps/${name}.fls`, enc.encode("")]];
     const tools = job.check ? ["pdfinfo", "pdffonts", "chktex"].map(t => ({ path: `check/${name}.${t}.txt`, exitCode: 0 })).concat({ path: `check/${name}.bbox.html`, exitCode: 0 }) : undefined;
     if (job.check) files.push([`check/${name}.pdfinfo.txt`, enc.encode("Pages: 2\n")], [`check/${name}.pdffonts.txt`, enc.encode("name type\n---- ----\n")], [`check/${name}.chktex.txt`, enc.encode("")], [`check/${name}.bbox.html`, enc.encode(BBOX)], [`aux/${name}.aux`, enc.encode("")]);
     if (job.render) for (let page = job.render.first; page <= Math.min(job.render.last, 2); page++) files.push([`render/${name}-${page}.png`, png(60, 80)]);
@@ -517,7 +517,8 @@ async function twoOutputs() {
     const files: [string, Uint8Array][] = [], outputs = [], tools = [];
     for (const [i, name] of jobnames(job).entries()) {
       const pdf = enc.encode(`%PDF-1.5 ${i ? state.notes : "main"}`);
-      files.push([`out/${name}.pdf`, pdf], [`log/${name}.log`, enc.encode("")]);
+      files.push([`out/${name}.pdf`, pdf]);
+      for (const path of [`log/${name}.log`, `deps/${name}.fls`]) if (path !== state.missing) files.push([path, enc.encode("")]);
       outputs.push({ variant: job.variants[i]!.name, path: `out/${name}.pdf`, sha256: await sha256(pdf), pages: 2 });
       if (!job.check) continue;
       if (state.missing !== `aux/${name}.aux`) files.push([`aux/${name}.aux`, enc.encode("")]);
@@ -594,6 +595,13 @@ test("#61 AC2: missing, duplicate, malformed or legacy multi-output identity is 
     ["result.json", data => { data.outputs[1].variant = data.outputs[0].variant; }, null],
     ["receipt.json", data => { data.outputs.pop(); }, null],
     ["receipt.json", data => { data.outputs[1] = null; }, null],
+    ["receipt.json", data => { data.outputs[1].name = data.outputs[0].name; }, null],
+    ["receipt.json", data => { data.outputs[1].name = "other.pdf"; }, null],
+    ["receipt.json", data => { delete data.outputs[1].name; }, null],
+    // The same two digests under each other's names.
+    ["receipt.json", data => { [data.outputs[0].sha256, data.outputs[1].sha256] = [data.outputs[1].sha256, data.outputs[0].sha256]; }, false],
+    // A build by an atex that did not record its sources.
+    ["result.json", data => { delete data.sourceTreeSha256; }, null],
     // A build whose PDFs could not be replaced leaves the receipt of the build before it.
     ["receipt.json", data => { data.outputs[1].sha256 = "0".repeat(64); }, false],
     ["receipt.json", data => { data.sourceTreeSha256 = "0".repeat(64); }, false],
@@ -622,13 +630,16 @@ test("#61 AC3: a PDF whose evidence is missing is recorded and shown as not full
   expect(await s.notice()).toBe("Some checks could not run on: notes.");
   s.edit("check.json", data => { data.sourceTreeSha256 = "0".repeat(64); });
   expect(await s.notice()).toBe("The findings are from an earlier build; run Rebuild and check. Some checks could not run on: notes.");
-  // Without the .aux no float check ran, even when the project names no expected float.
-  s.state.missing = "aux/paper-notes.aux";
-  await s.cli("check");
-  expect(await s.notice()).toBe("Some checks could not run on: notes.");
+  // Without the .aux no float check ran, even when the project names no expected float. The log and the recorder file
+  // are left out of the output when they are over their size caps.
+  for (const missing of ["aux/paper-notes.aux", "log/paper-notes.log", "deps/paper-notes.fls"]) {
+    s.state.missing = missing;
+    await s.cli("check");
+    expect([missing, await s.notice()]).toEqual([missing, "Some checks could not run on: notes."]);
+  }
 });
 
-test("#61 AC1: a check is not current for PDFs that a failed replacement left in place", async () => {
+test.skipIf(process.getuid?.() === 0)("#61 AC1: a check is not current for PDFs that a failed replacement left in place", async () => {
   const s = await twoOutputs();
   expect(await s.cli("check")).toBe(0);
   s.state.notes = "notes 2";
@@ -650,8 +661,13 @@ test("#61 AC2: a report of two PDFs from before the checked list stays unknown w
   // The same when the report has no page count for the second PDF.
   s.edit("check.json", data => { delete data.pages.notes; data.incomplete = ["check/paper-notes.pdfinfo.txt"]; });
   expect(await s.current()).toBe(null);
+  // A damaged report is unknown too, and does not take the panel down.
+  s.edit("check.json", data => { data.incomplete = [null]; });
+  expect(await s.current()).toBe(null);
   s.edit("check.json", data => { data.incomplete = []; });
   expect(await s.current()).toBe(true);
+  s.edit("result.json", data => { delete data.outputs[0].path; });
+  expect(await s.current()).toBe(null);
 });
 
 test("#61 AC2: a single-output report from before the checked list keeps its meaning", async () => {

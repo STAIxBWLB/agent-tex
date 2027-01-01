@@ -320,9 +320,11 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       const names = jobnames({ v: 1, main: ctx.cfg.main, engine: "pdflatex", variants: ctx.cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false });
       const bbox = ctx.files.get(`check/${names[0]}.bbox.html`);
       // Each PDF this check read, so that a later change in any of them makes the report stale (issue #61).
+      // A log or recorder file over its size cap is left out of the container output, and the checks that read it with it.
+      const read = (n: string) => ctx.files.has(`log/${n}.log`) && ctx.files.has(`deps/${n}.fls`);
       const checked = !ctx.ok ? [] : names.flatMap((n, i): CheckedPdf[] => {
         const output = ctx.result.outputs.find(o => o.path === `out/${n}.pdf`);
-        return output ? [{ variant: ctx.cfg.variants[i]?.name ?? "default", sha256: output.sha256, complete: !partial.has(n) }] : [];
+        return output ? [{ variant: ctx.cfg.variants[i]?.name ?? "default", sha256: output.sha256, complete: !partial.has(n) && read(n) }] : [];
       });
       // Publish the boxes before their metadata. Readers verify the digest against the metadata they opened.
       const bboxSha256 = bbox ? createHash("sha256").update(bbox).digest("hex") : null;
