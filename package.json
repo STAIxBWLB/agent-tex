@@ -9,7 +9,7 @@
     "url": "git+https://github.com/STAIxBWLB/agent-tex.git"
   },
   "engines": {
-    "bun": ">=1.4.4"
+    "bun": ">=1.5.0"
   },
   "devDependencies": {
     "@staix/agent-console": "0.4.0",

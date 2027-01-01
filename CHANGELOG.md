@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bun 1.5.0 or later is required (was 1.4.4); CI builds, tests and releases with 1.5.0.
+
 ## [0.4.4] - 2026-12-25
 
 - Updated `@staix/agent-hosts` to 0.7.1 so `atex setup` and `atex skill status` still recognize managed skill links after a volume changes device numbers. Setup still refuses replaced links.
