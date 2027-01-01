@@ -3,12 +3,12 @@
 Measurement only. No change to `src/`, `bin/` or the package. The compiled executable was built in a temporary stage
 outside the package, moved out of its build tree, and deleted after the run. It was never committed or published.
 
-- Source: `8b17a21` (agent-tex 0.4.4, Bun pin 1.5.0). The measured tree is `d20f806`, which is that commit plus
-  `scripts/aot-measure.ts`.
+- Source: `8b17a21` (agent-tex 0.4.4, Bun pin 1.5.0). The measured tree is `80627ce`, which adds only
+  `scripts/aot-measure.ts` and this receipt to it.
 - Bun 1.5.0 for both variants. JIT is `bun bin/atex.js`, the shebang's command. AOT is
   `bun compile bin/atex.js --asset templates --asset skills/tex --asset package.json`.
-- Fixture: a synthetic project folder per variant, with its own empty HOME, AGENTHUB_HOME and XDG directories. PATH is
-  `/usr/bin:/bin`, so no container runtime is found.
+- Fixture: a synthetic project folder per variant, with its own empty HOME, AGENTHUB_HOME and XDG directories. PATH
+  holds one empty folder, so no container runtime can be found.
 - Reproduce: `bun scripts/aot-measure.ts --runs 15 --warmup 2 --out FILE.json`.
 
 ## T1: `bun check --aot bin/atex.js` (AC1)
@@ -56,44 +56,44 @@ MiB (2^20 bytes) and the executable size in MB (10^6 bytes).
 
 ### macOS arm64 (18 CPUs)
 
-Executable 64.4 MB, built in 0.9 s. Other work was running on this machine (load average about 12 to 13), which widens
-p95. An earlier run was discarded because other commands ran during it; its gate results were the same.
+Executable 64.4 MB, built in 0.8 s. Other work was running on this machine (load average about 10), which widens
+p95. Earlier runs, two of them with a previous version of the script, met the same gates.
 
 | op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MiB | AOT peak RSS MiB | p50 wall change | >=25% lower |
 |---|---|---|---|---|---|---|---|---|
-| `--version` | 60.8 / 74.1 | 11.2 / 17.5 | 68.5 | 9.1 | 45.1 | 20.1 | -82% | met |
-| `--help` | 61.7 / 75.6 | 12.8 / 15.1 | 69.7 | 10.5 | 49.3 | 21.7 | -79% | not gated |
-| `manifest` | 57.5 / 80.8 | 11.1 / 12.6 | 64.5 | 9.0 | 45.6 | 20.6 | -81% | met |
-| `new` | 63.8 / 70.3 | 20.5 / 25.4 | 70.0 | 12.6 | 45.9 | 22.3 | -68% | not gated |
+| `--version` | 60.8 / 66.7 | 11.5 / 13.1 | 68.1 | 9.3 | 44.8 | 20.1 | -81% | met |
+| `--help` | 62.9 / 69.8 | 13.0 / 14.6 | 71.2 | 10.8 | 50.8 | 21.7 | -79% | not gated |
+| `manifest` | 61.1 / 112.1 | 11.8 / 113.3 | 69.1 | 10.0 | 46.7 | 20.7 | -81% | met |
+| `new` | 64.1 / 72.3 | 15.5 / 18.1 | 71.5 | 12.9 | 46.8 | 22.3 | -76% | not gated |
 
 | MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |
 |---|---|---|
-| start to `tools/list` ms | 56.7 / 96.4 | 10.3 / 11.7 |
-| idle RSS MiB (300 ms after `tools/list`) | 47.4 / 48.8 | 21.9 / 21.9 |
-| one call (`atex_manifest`) ms | 0.9 / 1.0 | 0.3 / 0.5 |
-| peak RSS MiB over the session | 48.1 / 49.5 | 22.8 / 22.8 |
+| start to `tools/list` ms | 61.0 / 79.8 | 11.1 / 12.9 |
+| idle RSS MiB (300 ms after `tools/list`) | 47.9 / 49.2 | 21.9 / 21.9 |
+| one call (`atex_manifest`) ms | 1.0 / 1.1 | 0.4 / 0.6 |
+| peak RSS MiB over the session | 48.6 / 50.0 | 22.8 / 22.8 |
 
 MCP start to `tools/list` p50 change -82%: met.
 
 ### Linux x64 (224 CPUs, kernel 6.8, remote container)
 
-Executable 81.3 MB, built in 0.6 s. Peak RSS of `--version` is higher in the compiled build here.
+Executable 81.3 MB, built in 0.6 s. Peak RSS of the CLI calls is about the same in both variants here.
 
 | op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MiB | AOT peak RSS MiB | p50 wall change | >=25% lower |
 |---|---|---|---|---|---|---|---|---|
-| `--version` | 25.2 / 26.1 | 6.5 / 8.2 | 32.8 | 6.2 | 21.0 | 24.5 | -74% | met |
-| `--help` | 28.8 / 30.2 | 7.4 / 9.1 | 38.8 | 7.0 | 28.0 | 26.3 | -74% | not gated |
-| `manifest` | 25.9 / 27.5 | 6.6 / 8.5 | 33.6 | 6.3 | 26.3 | 24.5 | -75% | met |
-| `new` | 28.6 / 30.3 | 8.6 / 10.0 | 35.8 | 8.3 | 24.5 | 26.3 | -70% | not gated |
+| `--version` | 26.2 / 27.0 | 8.3 / 10.4 | 34.2 | 7.8 | 24.5 | 24.5 | -68% | met |
+| `--help` | 29.5 / 30.6 | 9.1 / 10.0 | 40.3 | 8.9 | 28.0 | 26.3 | -69% | not gated |
+| `manifest` | 26.7 / 27.5 | 8.4 / 8.6 | 34.6 | 8.1 | 24.5 | 24.5 | -69% | met |
+| `new` | 29.2 / 30.4 | 9.8 / 11.2 | 37.3 | 9.3 | 24.5 | 26.3 | -66% | not gated |
 
 | MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |
 |---|---|---|
-| start to `tools/list` ms | 30.3 / 31.0 | 7.6 / 9.5 |
-| idle RSS MiB (300 ms after `tools/list`) | 31.1 / 33.5 | 27.6 / 27.6 |
-| one call (`atex_manifest`) ms | 1.7 / 1.9 | 0.8 / 1.1 |
-| peak RSS MiB over the session | 31.8 / 34.0 | 27.9 / 28.0 |
+| start to `tools/list` ms | 30.4 / 32.3 | 8.2 / 8.9 |
+| idle RSS MiB (300 ms after `tools/list`) | 31.5 / 33.4 | 27.5 / 27.6 |
+| one call (`atex_manifest`) ms | 1.8 / 2.1 | 0.9 / 1.9 |
+| peak RSS MiB up to the last reply | 31.9 / 34.1 | 27.9 / 27.9 |
 
-MCP start to `tools/list` p50 change -75%: met.
+MCP start to `tools/list` p50 change -73%: met.
 
 ## Equivalence (AC4)
 
@@ -117,9 +117,9 @@ Proposed threshold: p50 wall at least 25% lower.
 
 | op | macOS arm64 | Linux x64 |
 |---|---|---|
-| `--version` | met (-82%) | met (-74%) |
-| `manifest` | met (-81%) | met (-75%) |
-| MCP start to `tools/list` | met (-82%) | met (-75%) |
+| `--version` | met (-81%) | met (-68%) |
+| `manifest` | met (-81%) | met (-69%) |
+| MCP start to `tools/list` | met (-82%) | met (-73%) |
 
 Equivalence, the other part of the gate, holds for every timed call on both platforms. It does not hold for the setup and
 skill-install calls listed above.
