@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { brotliCompressSync, deflateSync, gzipSync, zstdCompressSync } from "node:zlib";
 import { main, type Io } from "../src/cli.ts";
 import { addTemplate, findTemplate, loadTemplate } from "../src/templates.ts";
 import { project } from "./helpers.ts";
@@ -122,4 +123,31 @@ test("HTTPS kits fetch only validated manifest paths and bound the response", as
   await expect(addTemplate(url, io.env!, rejected)).rejects.toThrow("unsafe");
   const tooBig = async () => new Response(new Uint8Array(65537));
   await expect(addTemplate(url, io.env!, tooBig)).rejects.toThrow("byte limit");
+});
+
+test("HTTPS kits accept a complete compressed response and refuse a cut-off or oversized one", async () => {
+  const encoders = { gzip: gzipSync, deflate: deflateSync, br: brotliCompressSync, zstd: zstdCompressSync };
+  let respond = (body: string): Response => new Response(body);
+  // Served over a socket: fetch, not the Response object, is what decodes a body.
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: (req) => respond(files[new URL(req.url).pathname.slice("/kit/".length) as keyof typeof files]),
+  });
+  const add = (env: NodeJS.ProcessEnv) => addTemplate("https://example.test/kit/template.toml", env, (url, init) => fetch(new URL(url.pathname, server.url), init));
+  try {
+    for (const [name, encode] of Object.entries(encoders)) {
+      const headers = { "content-encoding": name };
+      const { io } = cli(project({}));
+      respond = body => body === starter ? new Response(encode(body).subarray(0, -4), { headers }) : new Response(body);
+      await expect(add(io.env!)).rejects.toThrow(`incomplete or damaged (${name})`);
+      expect(() => findTemplate("local-kit", io.env!)).toThrow("unknown template");
+      respond = () => new Response(encode(Buffer.alloc(65537)), { headers });
+      await expect(add(io.env!)).rejects.toThrow("byte limit");
+      respond = body => new Response(encode(body), { headers });
+      await add(io.env!);
+      expect(readFileSync(join(io.env!.XDG_CONFIG_HOME!, "atex/templates/local-kit/main.tex"), "utf8")).toBe(starter);
+    }
+    respond = body => new Response(body, { headers: { "content-encoding": "compress" } });
+    await expect(add(cli(project({})).io.env!)).rejects.toThrow("unsupported content encoding: compress");
+  } finally { await server.stop(true); }
 });
