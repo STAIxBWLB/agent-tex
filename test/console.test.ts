@@ -236,6 +236,7 @@ test("#60: a compiled build refuses setup console in every mode and leaves an ex
       expect(refused).toMatchObject({ code: 2, json: null });
       expect(refused.err).toContain("no plugin file on disk");
       expect(refused.err).toContain(`run ${["atex setup console", ...mode].join(" ")} from the npm package`);
+      expect(refused.err).not.toContain("asuite");
       expect(existsSync(file)).toBe(false);
     }
     spy.mockReturnValue(false);

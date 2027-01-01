@@ -191,6 +191,18 @@ test("#60: a compiled build registers its executable for every agent, refuses on
   } finally { spy.mockRestore(); }
 });
 
+test("#60: in a compiled build a skill folder atex does not own blocks the apply, as in the npm package", async () => {
+  const h = home({ ".claude.json": CONFIGS.claude.body, ".codex/skills/tex/SKILL.md": "mine\n" });
+  const before = tree(h.root);
+  const spy = spyOn(compiled, "compiledBuild").mockReturnValue(true);
+  try {
+    const applied = await h.run("all", "--apply");
+    expect(applied).toMatchObject({ code: 2, report: { applied: false } });
+    expect(applied.report?.actions.find(a => a.agent === "codex" && a.item === "skill")).toMatchObject({ change: "refused", code: "unmanaged-skill-target" });
+    expect(tree(h.root)).toEqual(before);
+  } finally { spy.mockRestore(); }
+});
+
 test("#60: in a compiled build another refusal still blocks the apply, and --undo removes a link the npm package made", async () => {
   const h = home({ ".claude.json": CONFIGS.claude.body, ".codex/config.toml": "not [ toml" });
   expect((await h.run("claude", "--apply")).code).toBe(0);
@@ -202,8 +214,14 @@ test("#60: in a compiled build another refusal still blocks the apply, and --und
     expect((await h.run("claude", "--undo")).report?.actions).toMatchObject(both("claude", { change: "removed" }));
     expect(existsSync(join(h.root, ".claude/skills/tex"))).toBe(false);
     // The preview still names the command that writes the MCP entry.
-    const out: string[] = [];
-    expect(await main(["setup", "claude", "--color=never"], { ...h.io, out: t => { out.push(t); } })).toBe(2);
-    expect(out.join("")).toMatch(/\n +→ +atex setup claude --apply\n/);
+    const text = async () => {
+      const out: string[] = [];
+      expect(await main(["setup", "claude", "--color=never"], { ...h.io, out: t => { out.push(t); }, stdout: { env: { LANG: "C.UTF-8" } } })).toBe(2);
+      return out.join("");
+    };
+    expect(await text()).toMatch(/\n +→ +atex setup claude --apply\n/);
+    // Once the entry is there, an apply would change nothing and is not suggested.
+    await h.run("claude", "--apply");
+    expect(await text()).not.toContain("→");
   } finally { spy.mockRestore(); }
 });

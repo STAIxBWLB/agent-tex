@@ -119,6 +119,7 @@ function fixture(variant: Variant): Fixture {
   writeFileSync(aux, "\\relax\n");
   // `atex clean` fingerprints the modification time.
   utimesSync(aux, 1_767_225_600, 1_767_225_600);
+  if (CHECK) mkdirSync(join(home, ".codex", "skills", "tex"), { recursive: true });
   return { root, repo, env };
 }
 
@@ -325,15 +326,17 @@ const equivalenceCalls: string[][] = [
   ["skill", "export", "--install", "claude"], ["skill", "status"], ["setup", "claude"], ["setup", "claude", "--apply"], ["setup", "claude", "--undo"],
   ["setup", "console"], ["setup", "console", "--apply"],
   ["setup", "console", "--undo"],
+  // Codex's skill folder is another tool's (see the fixture below): both must refuse it the same way.
+  ...(CHECK ? [["skill", "export", "--install", "codex"]] : []),
 ];
 // The calls a compiled build must answer differently: it has no skill folder or plugin file on disk. Each needs exactly this
 // exit status, this text and these files written (names only), so a crash, a stray write or an accidental success fails.
 const SKILL_REFUSED = ["the compiled atex has no skill folder on disk to link", "atex setup claude --apply from the npm package"];
 const CONSOLE_REFUSED = ["the compiled atex has no plugin file on disk", "from the npm package"];
-const COMPILED: Record<string, { status: number; text: string[]; written?: string[] }> = {
+const COMPILED: Record<string, { status: number; text: string[]; written?: string[]; onlyRow?: string }> = {
   "skill export --install claude": { status: 2, text: [...SKILL_REFUSED, "atex skill export --out DIR"] },
-  // The second status: the npm entry linked the skill in the call before it, the compiled build did not.
-  "skill status": { status: 0, text: ["absent <FX>/home/.claude/skills/tex"] },
+  // The second status: the npm entry linked the skill in the call before it, the compiled build did not. Nothing else differs.
+  "skill status (again)": { status: 0, text: ["absent <FX>/home/.claude/skills/tex"], onlyRow: "claude:" },
   "setup claude": { status: 2, text: ["would add <FX>/home/.claude.json", "compiled-build: ", ...SKILL_REFUSED, "<STAGE>/run/atex mcp"] },
   "setup claude --apply": { status: 2, text: ["add <FX>/home/.claude.json", "compiled-build: ", ...SKILL_REFUSED],
     written: ["<FX>/home/.claude.json", "<FX>/state/atex/setup/entry-<HASH>.json"] },
@@ -350,6 +353,10 @@ function unexpected(call: string, jit: Observation, aot: Observation): string[] 
   if (aot.status !== want.status) out.push(`exit ${aot.status}, not ${want.status}`);
   for (const text of want.text) if (!(aot.stdout + aot.stderr).includes(text)) out.push(`does not say ${JSON.stringify(text)}`);
   const names = aot.written.map(item => item.replace(/=removed$/, " (removed)").replace(/=[^=]*$/, "").replace(/-[a-f0-9]{64}\./, "-<HASH>."));
+  if (want.onlyRow) {
+    const rest = (obs: Observation) => `${obs.stdout.split("\n").filter(line => !line.trim().startsWith(want.onlyRow!)).join("\n")}\n${obs.stderr}`;
+    if (rest(jit) !== rest(aot)) out.push(`differs outside the ${want.onlyRow} row`);
+  }
   if (JSON.stringify(names) !== JSON.stringify(want.written ?? [])) out.push(`files written: ${names.join(", ") || "none"}`);
   return out;
 }
@@ -380,9 +387,10 @@ for (const args of equivalenceCalls) {
   if (JSON.stringify(jit.written) !== JSON.stringify(aot.written)) parts.push(`files written differ: ${[...new Set([...jit.written, ...aot.written])]
     .filter(item => !(jit.written.includes(item) && aot.written.includes(item))).slice(0, 3).join(", ")}`);
   if (CHECK) {
-    const call = args.join(" ");
-    // `skill status` runs twice; only the run after the refused install may differ.
-    if (parts.length === 0 || !(call in COMPILED)) verdict(call, call in COMPILED && call !== "skill status" ? ["same as the npm entry"] : parts, "same");
+    // `skill status` runs twice: the first must be the same, and only the one after the refused install may differ.
+    const call = args.join(" ") + (equivalence.some(item => item.call === args.join(" ")) ? " (again)" : "");
+    if (!(call in COMPILED)) verdict(call, parts, "same");
+    else if (parts.length === 0) verdict(call, ["same as the npm entry"], "");
     else verdict(call, [...unexpected(call, jit, aot), ...(call === "setup claude --apply" ? registered() : [])], "differs as required");
   }
   equivalence.push({ call: args.join(" "), same: parts.length === 0, ...(parts.length ? { detail: parts.join("; ") } : {}), jit, aot });

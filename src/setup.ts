@@ -111,12 +111,13 @@ export function skillAction(agent: SetupTarget, step: SetupMode, options: Option
     if (classifySkillTarget({ targetPath: file, host: agent, receiptDir: target.receiptDir }).kind !== "owned-symlink" && suiteTree(file, options)) {
       return { agent, item: "skill", file, change: "unchanged", code: "suite-managed", reason: `agent-suite manages this skill; run ${suiteRepair(agent, options)} to change it` };
     }
+    const plan = planSkillEntry({ ...target, sourcePath: source });
+    if (plan.change === "refused") throw new EntryRefusal(plan.code, plan.reason, { file: plan.file });
+    // After the plan, so a skill folder atex does not own is refused, and blocks an apply, as in the npm package.
     if (compiledBuild()) {
       return { agent, item: "skill", file, change: "refused", code: COMPILED_REFUSAL,
         reason: `the compiled atex has no skill folder on disk to link; run atex setup ${agent} --apply from the npm package, or ${suiteRepair(agent, options)}` };
     }
-    const plan = planSkillEntry({ ...target, sourcePath: source });
-    if (plan.change === "refused") throw new EntryRefusal(plan.code, plan.reason, { file: plan.file });
     const change = step === "preview" ? plan.change : applySkillEntry(plan).change;
     return { agent, item: "skill", file, change: change === "retarget" ? "replace" : change === "removed" ? "removed" : change };
   } catch (error) {

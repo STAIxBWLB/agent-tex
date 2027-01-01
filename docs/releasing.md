@@ -38,7 +38,7 @@ Steps 1 and 2 need npm 11.15 or later (`npm trust`).
 3. The `v*` tag runs `release.yml`: CI gate, tag and changelog validation, stage and clean-prefix smoke on Linux and macOS, then npm publish with provenance (only with `NPM_PUBLISH_ENABLED=true`, after the environment's reviewers approve), then the GitHub release with the verified tarball and manifest.
 4. The same run builds the compiled executables for `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`, compares each with the npm entry (`bun scripts/aot-measure.ts --check`), and attaches two archives and two `.sha256` files to the GitHub release after it exists. Check that the release lists all four files.
 
-If an executable job fails, the npm release and its notes stay as they are, and the release has no executables. For a failure that is not in the code, rerun the failed jobs of the same run (`gh run rerun RUN_ID --failed`); the upload replaces files of the same name. Otherwise fix the cause in the next version.
+If an executable job fails, the npm release and its notes stay as they are. After a failed build the release has no executables. After a failed upload it may have some of the four files. For a failure that is not in the code, rerun the failed jobs of the same run (`gh run rerun RUN_ID --failed`); the upload replaces files of the same name. Then check again that both archives and both `.sha256` files are there. Otherwise fix the cause in the next version.
 
 To try the executable build without a release, start the workflow by hand (`gh workflow run release.yml --ref BRANCH`). It builds and checks both archives, keeps them as artifacts of the run for 7 days, and publishes and uploads nothing.
 

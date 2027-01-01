@@ -63,7 +63,7 @@ export function setupConsole(mode: "preview" | "apply" | "undo", json: boolean, 
   const r = reporter(io, json, "atex setup console");
   if (compiledBuild()) {
     return r.fail(2, "the compiled atex has no plugin file on disk, and agent-console imports the plugin as a file",
-      `run atex setup console${mode === "preview" ? "" : ` --${mode}`} from the npm package, or let asuite register it`);
+      `run atex setup console${mode === "preview" ? "" : ` --${mode}`} from the npm package`);
   }
   let config: ReturnType<typeof registration>;
   try { config = registration(io.env ?? process.env); }

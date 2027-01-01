@@ -128,7 +128,8 @@ jobs:
           test "$(tar -tzf "$name.tar.gz")" = atex
           tar -xzf "$name.tar.gz" -C "$RUNNER_TEMP/unpacked"
           cd "$RUNNER_TEMP"
-          test "$(./unpacked/atex --version)" = "$version"
+          actual=$(./unpacked/atex --version)
+          test "$actual" = "$version"
           cat "executable/$name.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
