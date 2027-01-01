@@ -28,5 +28,5 @@ test("the bootstrap refuses a Bun below the declared floor and loads the CLI fro
   for (const old of [`${major}.${minor - 1}.99`, `${major - 1}.99.0`]) {
     expect(run(old)).toMatchObject({ code: 3, out: "", err: expect.stringContaining(`atex: Bun ${pkg.engines.bun} is required`) });
   }
-  for (const ok of [floor, `${major}.${minor + 1}.0`, `${major + 1}.0.0`]) expect(run(ok)).toEqual({ code: 0, out: pkg.version, err: "" });
+  for (const ok of [floor, `${floor}-canary.1`, `${major}.${minor + 1}.0`, `${major + 1}.0.0`]) expect(run(ok)).toEqual({ code: 0, out: pkg.version, err: "" });
 });

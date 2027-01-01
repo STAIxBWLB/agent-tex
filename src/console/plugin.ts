@@ -17,9 +17,9 @@ export type Starter = (args: string[], cwd: string) => void | Promise<void>;
 
 const CLI = fileURLToPath(new URL("../../bin/atex.js", import.meta.url));
 const startCli: Starter = (args, cwd) => new Promise<void>((resolve, reject) => {
-  // The CLI runs on the console's own Bun with its output ignored, so its version refusal (bin/atex.js) would go unseen.
+  // The CLI runs on the console's own Bun with its output ignored, so its version refusal (bin/atex.js) would go unseen. Like there, a prerelease counts as its release.
   const bun = process.versions.bun ?? "";
-  if (!Bun.semver.satisfies(bun, engines.bun)) throw new Error(`the console runs on Bun ${bun}, atex needs ${engines.bun}; update Bun and restart the console`);
+  if (!Bun.semver.satisfies(bun.replace(/-.*/, ""), engines.bun)) throw new Error(`the console runs on Bun ${bun}, atex needs ${engines.bun}; update Bun and restart the console`);
   const child = spawnProcess(process.execPath, [CLI, ...args, "--json"], { cwd, detached: true, stdio: "ignore" });
   child.once("error", reject);
   child.once("spawn", () => { child.unref(); resolve(); });
