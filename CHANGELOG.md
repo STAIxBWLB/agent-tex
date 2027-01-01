@@ -4,6 +4,7 @@
 
 - Bun 1.5.0 or later is required (was 1.4.4); CI builds, tests and releases with 1.5.0. A console still running on an older Bun now says so when you press Rebuild or Render.
 - `atex template add` from an HTTPS URL still refuses a compressed file that was cut off; Bun 1.5 on its own reads one as complete.
+- `atex template add` from an HTTPS URL now refuses (exit 3) a gzip response with extra non-zero bytes after its end; they were ignored before. Serve the file without them.
 
 ## [0.4.4] - 2026-12-25
 
