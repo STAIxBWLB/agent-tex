@@ -4,6 +4,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # A manual run only builds and checks the executables. It never publishes or uploads to a release.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,6 +20,7 @@ env:
 
 jobs:
   gate:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -78,11 +81,69 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Linked executables for the release page. They never gate npm: publish does not need this job. A manual run
+  # (workflow_dispatch) builds and checks the same archives, leaves them as run artifacts and publishes nothing.
+  build-executable:
+    name: Build the executable (${{ matrix.target }})
+    needs: validate
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.validate.result == 'success') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - name: Compare the executable with the npm entry
+        run: bun scripts/aot-measure.ts --check
+      - name: Build and verify the archive
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          case "$(uname -s)-$(uname -m):$TARGET" in
+            Darwin-arm64:aarch64-apple-darwin|Linux-x86_64:x86_64-unknown-linux-gnu) ;;
+            *) echo "this runner does not build $TARGET" >&2; exit 1 ;;
+          esac
+          version=$(bun -p 'require("./package.json").version')
+          name="atex-v$version-$TARGET"
+          mkdir "$RUNNER_TEMP/executable" "$RUNNER_TEMP/unpacked"
+          bun compile bin/atex.js --asset templates --asset skills/tex --asset package.json --outfile "$RUNNER_TEMP/atex"
+          cd "$RUNNER_TEMP/executable"
+          COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" -C "$RUNNER_TEMP" atex
+          shasum -a 256 "$name.tar.gz" > "$name.sha256"
+          shasum -a 256 -c "$name.sha256"
+          test "$(tar -tzf "$name.tar.gz")" = atex
+          tar -xzf "$name.tar.gz" -C "$RUNNER_TEMP/unpacked"
+          cd "$RUNNER_TEMP"
+          actual=$(./unpacked/atex --version)
+          test "$actual" = "$version"
+          cat "executable/$name.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: executable-${{ matrix.target }}
+          path: ${{ runner.temp }}/executable/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
   publish:
     name: Publish approved artifact with npm OIDC
     needs: validate
     # Absent this opt-in, publication is skipped. Readiness work does not set the variable.
-    if: github.repository == 'STAIxBWLB/agent-tex' && vars.NPM_PUBLISH_ENABLED == 'true'
+    if: github.event_name == 'push' && github.repository == 'STAIxBWLB/agent-tex' && vars.NPM_PUBLISH_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm-production
@@ -136,6 +197,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/release-github.ts "$RUNNER_TEMP/release-notes.md"
+
+  # Runs after the GitHub release exists, so a failed build leaves the npm release and its notes as they are.
+  upload-executables:
+    name: Attach the executables to the GitHub release
+    needs: [github-release, build-executable]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: executable-*
+          path: ${{ runner.temp }}/executables
+          merge-multiple: true
+      - name: Verify the checksums and upload both archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/executables"
+          files=()
+          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu; do
+            name="atex-$RELEASE_TAG-$target"
+            shasum -a 256 "$name.tar.gz" | diff - "$name.sha256"
+            files+=("$name.tar.gz" "$name.sha256")
+          done
+          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
 
   # Lets the family portal re-sync after a release. A separate job keeps the token away from the release-writing steps;
   # it is skipped without the secret and never fails the release.

@@ -2,6 +2,7 @@
 // --install links it into an agent's skill root through the same entries atex setup applies; status reports each agent.
 import { cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { COMPILED_REFUSAL } from "./compiled.ts";
 import { renderError, renderFields, type OutputStream } from "./output.ts";
 import { bundledSkill, SETUP_TARGETS, SKILL_NAME, skillAction, skillStatus, treeVersion, type SetupTarget } from "./setup.ts";
 
@@ -30,6 +31,7 @@ export function skillCommand(args: string[], json: boolean, io: SkillIo, usage: 
     if (action.change === "refused") {
       const next = action.code === "lock-held" ? "another program is changing that skill root; run it again when it is done"
         : action.code === "io-error" ? "check that the skill root exists and is writable, then run it again"
+        : action.code === COMPILED_REFUSAL ? "or copy the skill into a folder with atex skill export --out DIR"
         : "atex links only into a free name or its own link; move the other skill away, or keep it and skip this agent";
       return fail(action.code === "io-error" || action.code === "lock-held" ? 3 : 2, `${action.file}: ${action.reason ?? action.code}`, next);
     }

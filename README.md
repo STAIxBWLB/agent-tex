@@ -28,6 +28,23 @@ atex --help
 
 Keep `$HOME/.local/bin` on `PATH`. If another copy takes precedence, check its location before updating. Use `asuite update atex` for the Suite-managed copy.
 
+### Compiled executables
+
+Releases after 0.4.4 also carry `atex` as a single executable that needs no Bun installation, for macOS on Apple silicon and Linux on x86-64:
+
+- `atex-v<version>-aarch64-apple-darwin.tar.gz`
+- `atex-v<version>-x86_64-unknown-linux-gnu.tar.gz`
+
+Each archive holds one file, `atex`, and has a `.sha256` file beside it in the release; check it with `shasum -a 256 -c FILE.sha256` before unpacking. The macOS executable is not notarized. [Agent Suite](https://github.com/STAIxBWLB/agent-suite#install) is the intended installer for these files; the npm package does not contain them.
+
+The executable starts faster and behaves like the npm package, with these exceptions, because its skill and plugin files are not on disk:
+
+- `atex setup <agent>` previews, and with `--apply` registers, the executable itself as the MCP server, but refuses to link the skill. Both then exit 2, although `--apply` has written the MCP entry. A skill that Agent Suite manages is left unchanged and is not refused.
+- `atex skill export --install AGENT` is refused, except that a skill Agent Suite manages is left unchanged; `atex skill export --out DIR` works.
+- `atex setup console` is refused and writes nothing.
+
+Run the refused commands from the npm package, or let Agent Suite link the skill.
+
 ### Prepare the container
 
 After either installation, run
