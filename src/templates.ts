@@ -189,7 +189,8 @@ const DECODE = new Map<string, Decode>([["gzip", gunzipSync], ["x-gzip", gunzipS
 
 async function download(url: URL, cap: number, fetcher: TemplateFetch, signal: AbortSignal): Promise<Uint8Array> {
   // Bun 1.5's fetch decodes a cut-off compressed body to its prefix without an error; node:zlib refuses it.
-  const init: BunFetchRequestInit = { redirect: "error", signal, headers: { "accept-encoding": "identity" }, decompress: false };
+  // decompress: false also drops the codings Bun offers by default, and some servers hold only a compressed copy.
+  const init: BunFetchRequestInit = { redirect: "error", signal, headers: { "accept-encoding": "gzip, deflate, br, zstd" }, decompress: false };
   const res = await fetcher(url, init);
   if (!res.ok || !res.body) throw invalid(`template download returned HTTP ${res.status}`);
   const decode = DECODE.get(res.headers.get("content-encoding")?.trim().toLowerCase() ?? "");
@@ -209,6 +210,7 @@ async function download(url: URL, cap: number, fetcher: TemplateFetch, signal: A
     }
   } finally { await reader.cancel().catch(() => {}); }
   const body = Buffer.concat(chunks);
+  // As fetch always did: an empty body, an unknown coding and a list of codings are kept as they came.
   if (!decode || !body.length) return body;
   let file: Uint8Array;
   // Any other decode error is a damaged transfer: it stays an I/O error (exit 3), like a failed read.

@@ -131,6 +131,8 @@ test("HTTPS kits accept a complete compressed response and refuse a cut-off or o
   const fetcher = (respond: (body: string) => Response) => async (input: URL, init?: BunFetchRequestInit) => {
     // Bun's own decoding accepts a cut-off body, so the bytes must arrive undecoded.
     expect(init?.decompress).toBe(false);
+    // Offered as Bun does by default: a server may hold only a compressed copy.
+    expect(new Headers(init?.headers).get("accept-encoding")).toBe("gzip, deflate, br, zstd");
     return respond(files[input.pathname.slice("/kit/".length) as keyof typeof files]);
   };
   const stored = (env: NodeJS.ProcessEnv) => readFileSync(join(env.XDG_CONFIG_HOME!, "atex/templates/local-kit/main.tex"), "utf8");
