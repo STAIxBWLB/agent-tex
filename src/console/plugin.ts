@@ -98,7 +98,7 @@ function digests(list: unknown): Map<string, string> | null {
  */
 function published(view: ProjectView): boolean | null {
   const tree = view.receipt?.sourceTreeSha256, built = view.result?.sourceTreeSha256, list: unknown = view.receipt?.outputs;
-  if (tree == null || built == null || !Array.isArray(list)) return null;
+  if (!isDigest(tree) || !isDigest(built) || !Array.isArray(list)) return null;
   if (tree !== built) return false;
   const outputs: { path?: unknown; sha256: string }[] = view.result!.outputs;
   const name = (value: unknown) => typeof value !== "string" || !value ? null : outputs.length === 1 ? "" : basename(value);
@@ -128,12 +128,15 @@ function checkCurrent(view: ProjectView): boolean | null {
   if (!check) return false;
   if (!result) return null;
   if (result.status !== "ok") return result.buildId != null && check.buildId === result.buildId;
-  const sameTree = check.sourceTreeSha256 != null && result.sourceTreeSha256 != null ? check.sourceTreeSha256 === result.sourceTreeSha256 : null;
+  const sameTree = isDigest(check.sourceTreeSha256) && isDigest(result.sourceTreeSha256) ? check.sourceTreeSha256 === result.sourceTreeSha256 : null;
   const now = digests(result.outputs);
   if (check.checked === undefined && now?.size === 1 && legacySingle(check, result.outputs[0]!, view.receipt)) {
     // A receipt of several PDFs is from an earlier build, whatever its first one is.
     // A definite difference from the receipt means the last build's PDF was not put in place.
-    return published(view) !== false && sameTree === true && view.receipt?.outputs?.length === 1 && check.pdfSha256 != null && check.pdfSha256 === currentPdf(view) && now.get(result.outputs[0]!.variant) === check.pdfSha256;
+    const current = published(view);
+    if (current === false || sameTree === false || view.receipt?.outputs?.length !== 1 || check.pdfSha256 == null
+      || check.pdfSha256 !== currentPdf(view) || now.get(result.outputs[0]!.variant) !== check.pdfSha256) return false;
+    return current && sameTree;
   }
   if (check.status === "build-failed" || sameTree === false) return false;
   const then = Array.isArray(check.checked) && check.checked.every(pdf => typeof pdf?.complete === "boolean") ? digests(check.checked) : null;

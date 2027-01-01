@@ -146,6 +146,32 @@ function cli(root: string, run: Runner) {
   return { io, out, err };
 }
 
+test("#73: a cited bibliography over the read limit is reported as not read, never as missing; one that is not there still is", async () => {
+  const check = async (files: Record<string, string>) => {
+    const c = cli(project(files), checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
+    await main(["check", "--json"], c.io);
+    const report = JSON.parse(c.out.join("")) as { findings: { code: string; file: string | null; message: string }[]; incomplete: string[] };
+    return { incomplete: report.incomplete, err: c.err.join(""), bib: report.findings.filter(f => ["missing-input", "unknown-cite-key", "unused-bib-entry"].includes(f.code)).map(f => [f.code, f.file, f.message]) };
+  };
+  const tex = (bibs: string) => `\\documentclass{article}\\begin{document}\\cite{known}\\cite{nowhere}\\bibliography{${bibs}}\\end{document}\n`;
+  const big = `${PAPER["refs.bib"]}${"%".repeat(8 << 20)}`;
+  const over = await check({ "paper.tex": tex("refs,small"), "refs.bib": big, "small.bib": "@book{spare,\n}\n" });
+  // What was read keeps its own findings.
+  expect(over.bib).toEqual([
+    ["unused-bib-entry", "refs.bib", expect.stringContaining("bibliography refs.bib was not read")],
+    ["unused-bib-entry", "small.bib", "bibliography entry spare is never cited"],
+  ]);
+  expect(over.incomplete).toContain("refs.bib");
+  expect(over.err).toContain("the source checks skipped refs.bib");
+  const gone = await check({ "paper.tex": tex("refs") });
+  expect(gone.bib.map(f => f[0])).toEqual(["missing-input", "unknown-cite-key", "unknown-cite-key"]);
+  // A file next to the project is not in it, whatever its size.
+  const root = project({ "paper/paper.tex": tex("../refs"), "paper/atex.toml": "", "refs.bib": PAPER["refs.bib"] });
+  const outside = cli(join(root, "paper"), checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
+  await main(["check", "--json"], outside.io);
+  expect(JSON.parse(outside.out.join("")).findings.map((f: { code: string }) => f.code)).toEqual(expect.arrayContaining(["missing-input", "unknown-cite-key"]));
+});
+
 test("AC3 end to end with a stand-in container: exit 1 on blocking, 0 on warnings, JSON lists every code", async () => {
   const root = project({ ...PAPER, "atex.toml": "[check]\nmaxPages = 2\n" });
   const blocking = checkRunner({ "log/paper.log": LOG_REFS, "check/paper.pdfinfo.txt": "Pages: 3\n", "check/paper.pdffonts.txt": PDFFONTS });

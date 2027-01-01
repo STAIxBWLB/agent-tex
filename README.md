@@ -219,14 +219,14 @@ Never sent, whatever the rules say: `.git`, `.env*`, `*.pem`, `*.key`, `*.p12`, 
 
 `atex check --json` lists under `incomplete` what the checks could not use, and the console's Build panel shows the same list:
 
-- `check/...`, `aux/...`: a tool output was missing or its tool failed. Run `atex check` again; if it repeats, run `atex env check`. An `aux/...` file is also left out over 16 MiB; reduce the number of labels and references then.
+- `check/...`, `aux/...`: a tool output was missing or its tool failed. Run `atex check` again; if it repeats, run `atex env check`. A file over its size limit is also left out. For a `.txt` file the limit is 16 MiB: reduce the number of pages or fonts in the PDF. For `check/....bbox.html`, the text boxes, it is 64 MiB: reduce the amount of text in the PDF. For an `aux/...` file it is 16 MiB: reduce the number of labels and references.
 - `check/....chktex.txt`: when the message says that the tool exited 1, ChkTeX could not run; when it says that the file is unreadable, `.chktexrc` changes the output format (`-V`) or sends the output to a file (`-o`). Correct the project's `.chktexrc` in each case: remove `-V` and `-o` from its `CmdLine`, since atex sets the format itself.
 - `log/...`: the build's log was missing or over its size limit. Run `atex check` again; if it repeats, reduce what the document writes to its log. After a failed compile, fix that error first; a long error log is often its result.
 - `deps/...`: the recorder file, which lists the files the build read, was missing or over its size limit. Run `atex check` again; if it repeats, reduce the number of files the document reads.
 - `nav/...`: the deck wrote no usable Beamer navigation file, so pages have no frame numbers. Let Beamer write its `.nav` file.
 - `float-placement`: the PDF gives no page for some or all figures and tables, or for the references to them, so their distance was not checked. Load `hyperref` so that references are links, or write each reference in full ("Figure 1 and Figure 2", not "Figure 1 and 2"). A reference in a `.tex` file that the PDF does not use counts too. `atex floats --json` shows each one for the first PDF; to see another variant, put it first under `[[variants]]` and build again.
 - `layout-override`: the project's sources could not be listed. Run `atex check` again.
-- A file of the project: it was unreadable or over 8 MiB. Make it a readable file below that size, or split it.
+- A file of the project: it was unreadable or over 8 MiB. Make it a readable file below that size, or split it. While a cited bibliography is not read, citation keys are not compared with the bibliography; one finding says so.
 
 ### Executors and caches
 

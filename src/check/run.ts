@@ -63,6 +63,8 @@ export interface CheckInput {
   partial?: Set<string>;
   /** Read a project file by path relative to the root; null when absent or outside the root. */
   read?: (rel: string) => string | null;
+  /** Filled by `read` with the files that exist but could not be read or are too large. */
+  unread?: ReadonlySet<string>;
   /** Venue checks: the project's .tex files (relative paths) and raw bytes of a project file. */
   texFiles?: () => string[];
   readBytes?: (rel: string) => Uint8Array | string;
@@ -268,14 +270,21 @@ export function analyze(input: CheckInput): CheckReport {
       for (const b of bibFiles(tex)) bibs.add(rel(b));
       for (const k of bibitemKeys(tex)) keys.set(k, { file, line: lineOf(tex, `\\bibitem`, k) });
     }
+    // A bibliography that is there but was not read. One outside the project is missing: it is never sent to the container.
+    const skipped = (file: string) => !file.startsWith("../") && !!input.unread?.has(file);
     for (const file of bibs) {
       const bib = input.read(file);
+      if (bib === null && skipped(file)) {
+        add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} was not read, so citations were not compared with it; make it a readable file of at most ${SOURCE_MAX} bytes` });
+        continue;
+      }
       if (bib === null) { add({ code: "missing-input", file, line: null, message: `bibliography ${file} is not in the project` }); continue; }
       for (const k of bibKeys(bib)) if (!keys.has(k)) keys.set(k, { file, line: lineOf(bib, "@", k) });
     }
     if (keys.size || bibs.size) {
       const cited = new Set(cites.map(c => c.key));
-      for (const c of cites) if (c.key !== "*" && !keys.has(c.key)) add({ code: "unknown-cite-key", file: c.file, line: c.line, message: `\\cite key ${c.key} is not in the bibliography` });
+      // A key may be in the bibliography that was not read.
+      if (![...bibs].some(skipped)) for (const c of cites) if (c.key !== "*" && !keys.has(c.key)) add({ code: "unknown-cite-key", file: c.file, line: c.line, message: `\\cite key ${c.key} is not in the bibliography` });
       if (!cited.has("*")) for (const [k, at] of keys) if (!cited.has(k)) add({ code: "unused-bib-entry", file: at.file, line: at.line, message: `bibliography entry ${k} is never cited` });
     }
   }
@@ -336,7 +345,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
         if (typeof data === "string" && existsSync(join(ctx.cfg.root, rel))) unread.add(rel);
         return data;
       };
-      const report = analyze({ partial, cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: source, requireEvidence: true,
+      const report = analyze({ partial, unread, cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: source, requireEvidence: true,
         texFiles: () => projectTexFiles(ctx.cfg), readBytes: raw });
       // Kept for the console (issue #13): the report, and the word boxes of the first output for the text under a note.
       const names = jobnames({ v: 1, main: ctx.cfg.main, engine: "pdflatex", variants: ctx.cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false });
@@ -362,7 +371,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       const publish = (name: string, data: string | Uint8Array) => { const temp = join(ctx.last, `.${name}.${process.pid}.tmp`); writeFileSync(temp, data); renameSync(temp, join(ctx.last, name)); };
       // A report over the console's size limit would read as no check at all, so only what the Build panel shows is kept; counts has the totals.
       const { errors: _errors, frameMaps: _frameMaps, ...rest } = report;
-      const findings = report.findings.slice(0, CHECK_FINDINGS_MAX).map(f => f.message.length > CHECK_MESSAGE_MAX ? { ...f, message: `${f.message.slice(0, CHECK_MESSAGE_MAX)}...` } : f);
+      const findings = report.findings.slice(0, CHECK_FINDINGS_MAX).map(f => f.message.length > CHECK_MESSAGE_MAX ? { ...f, message: `${f.message.slice(0, CHECK_MESSAGE_MAX).replace(/[\uD800-\uDBFF]$/, "")}...` } : f);
       try {
         rmSync(join(ctx.last, "check.json"), { force: true });
         if (bbox) publish("bbox.html", bbox); else rmSync(join(ctx.last, "bbox.html"), { force: true });
