@@ -22,4 +22,10 @@ test("an oversized root or personal file is detected, counted in bytes", () => {
   expect(fits("", "r".repeat(ROOT_BUDGET + 1))).toBe(false);
   expect(fits("", "가".repeat(ROOT_BUDGET / 3 + 1))).toBe(false);
   expect(fits("p".repeat(CLIENT_LIMIT), agents)).toBe(false);
+  // At the limit the headers and the separator count: one byte more fails though the two bodies alone still fit.
+  const root = "r".repeat(ROOT_BUDGET);
+  const room = CLIENT_LIMIT - bytes(assembled("", root));
+  expect(fits("p".repeat(room), root)).toBe(true);
+  expect(fits("p".repeat(room + 1), root)).toBe(false);
+  expect(room + 1 + ROOT_BUDGET).toBeLessThan(CLIENT_LIMIT);
 });
