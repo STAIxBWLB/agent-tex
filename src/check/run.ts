@@ -153,7 +153,7 @@ export function analyze(input: CheckInput): CheckReport {
     // chktex exits 2 when it prints warnings; every other tool must exit 0.
     const toolFailed = !tool ? false : exit === undefined ? true : entry.endsWith(".chktex.txt") ? ![0, 1, 2].includes(exit) : exit !== 0;
     if (t !== null && valid(t) && !toolFailed) return;
-    incomplete.push(entry);
+    if (!incomplete.includes(entry)) incomplete.push(entry);
     // ChkTeX reads the sources all variants share, and runs once.
     for (const name of entry.endsWith(".chktex.txt") ? names : [n]) input.partial?.add(name);
     const why = t === null ? "missing from the container output" : toolFailed ? `from a tool that ${exit === 124 ? "timed out" : exit === 127 ? "is not in the image" : exit === undefined ? "reported no exit code" : `exited ${exit}`}` : "unreadable";

@@ -694,6 +694,24 @@ test("#61 AC3: a source over the read limit leaves every PDF partly checked, and
   expect(s.state.err).toContain("the source checks skipped style.sty");
 });
 
+test("#61 AC4: after a check whose compile failed, the notice names the skipped sources and the report stays the failed build's", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  await s.cli("check");
+  const p = await provider(s.env);
+  const build = async () => (await p.snapshot({ after: 0, panel: "build" }) as { byProject: Record<string, { checkCurrent: boolean | null; checkNotice?: string }> }).byProject[s.id]!;
+  s.state.fail = true;
+  expect((await s.cli("check")).code).toBe(1);
+  expect(await build()).toMatchObject({ checkCurrent: true });
+  expect((await build()).checkNotice).toBeUndefined();
+  const source = join(s.root, "paper.tex");
+  writeFileSync(source, `${readFileSync(source, "utf8")}${"%".repeat(8 << 20)}`);
+  expect((await s.cli("check")).code).toBe(1);
+  expect(await build()).toMatchObject({ checkCurrent: true, checkNotice: `Some checks could not run. ${why("paper.tex")}` });
+  expect((await s.cli("build")).code).toBe(1);
+  expect(await build()).toMatchObject({ checkCurrent: false, checkNotice: `The findings are from an earlier build; run Rebuild and check. Some checks could not run. ${why("paper.tex")}` });
+});
+
 test.skipIf(process.getuid?.() === 0)("#61 AC1: a check is not current for PDFs that a failed replacement left in place", async () => {
   const s = await twoOutputs();
   expect(await s.cli("check")).toBe(0);
@@ -756,6 +774,10 @@ test("#61 AC2: a single-output report from before the checked list keeps its mea
     delete data.outputs[0][key];
     writeFileSync(stored, JSON.stringify(data));
     expect([file, await current({ ...legacy, checked })]).toEqual([file, null]);
+    expect([file, await current(legacy)]).toEqual([file, null]);
+    data.outputs[0][key] = "";
+    writeFileSync(stored, JSON.stringify(data));
+    expect([file, await current(legacy)]).toEqual([file, null]);
     writeFileSync(stored, saved);
   }
 });

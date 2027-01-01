@@ -110,9 +110,10 @@ function published(view: ProjectView): boolean | null {
 }
 
 /** Whether a report from before issue #61, which names no digest but the first, covered only this build's single PDF. */
-function legacySingle(check: NonNullable<ProjectView["check"]>, output: { variant: string; path: unknown }): boolean {
-  const incomplete: unknown = check.incomplete ?? [];
-  if (typeof output.path !== "string" || !Array.isArray(incomplete)) return false;
+function legacySingle(check: NonNullable<ProjectView["check"]>, output: { variant: string; path: unknown }, receipt: ProjectView["receipt"]): boolean {
+  const incomplete: unknown = check.incomplete ?? [], list: unknown = receipt?.outputs;
+  if (typeof output.path !== "string" || !output.path || !Array.isArray(incomplete)) return false;
+  if (Array.isArray(list) && list.some(saved => typeof saved?.name !== "string" || !saved.name)) return false;
   const info = output.path.replace(/^out\/(.*)\.pdf$/, "check/$1.pdfinfo.txt");
   return Object.keys(check.pages ?? {}).every(variant => variant === output.variant)
     && incomplete.every(entry => typeof entry === "string" && (!entry.endsWith(".pdfinfo.txt") || entry === info));
@@ -128,7 +129,7 @@ function checkCurrent(view: ProjectView): boolean | null {
   if (result.status !== "ok") return result.buildId != null && check.buildId === result.buildId;
   const sameTree = check.sourceTreeSha256 != null && result.sourceTreeSha256 != null ? check.sourceTreeSha256 === result.sourceTreeSha256 : null;
   const now = digests(result.outputs);
-  if (check.checked === undefined && now?.size === 1 && legacySingle(check, result.outputs[0]!)) {
+  if (check.checked === undefined && now?.size === 1 && legacySingle(check, result.outputs[0]!, view.receipt)) {
     // A receipt of several PDFs is from an earlier build, whatever its first one is.
     return sameTree === true && view.receipt?.outputs?.length === 1 && check.pdfSha256 != null && check.pdfSha256 === currentPdf(view);
   }
@@ -148,12 +149,11 @@ function checkNotice(view: ProjectView): string | undefined {
   const partial = checked.filter(pdf => pdf.complete === false).map(pdf => pdf.variant);
   const list: unknown = view.check?.incomplete;
   const unusable = Array.isArray(list) ? list.filter(entry => typeof entry === "string") : [];
-  // A report from before issue #61 lists what was unusable, but not which PDFs it concerns.
-  const older = view.check?.checked === undefined && view.check?.status !== "build-failed" && unusable.length > 0;
   return [
     current === false ? "The findings are from an earlier build; run Rebuild and check." : "",
     current === null ? "It is not known whether the findings match every PDF of the last build; run Rebuild and check." : "",
-    partial.length || older ? `Some checks could not run${partial.length ? ` on: ${partial.join(", ")}` : ""}.${unusable.length ? ` Missing or unusable: ${unusable.join(", ")}.` : ""} The README lists what to do for each under "Checks that could not run".` : "",
+    // A failed build checked no PDF, and a report from before issue #61 does not say which PDFs the list concerns.
+    partial.length || unusable.length ? `Some checks could not run${partial.length ? ` on: ${partial.join(", ")}` : ""}.${unusable.length ? ` Missing or unusable: ${unusable.join(", ")}.` : ""} The README lists what to do for each under "Checks that could not run".` : "",
   ].filter(Boolean).join(" ") || undefined;
 }
 
