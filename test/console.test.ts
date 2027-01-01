@@ -29,7 +29,7 @@ const BBOX = '<page width="600" height="800"><word xMin="60" yMin="80" xMax="120
 const LOG = "(./paper.tex\nLaTeX Warning: Reference `sec:x' on page 1 undefined on input line 3.\n)";
 
 /** The container stand-in: a two-page PDF whose bytes change with `build`, check outputs, and render PNGs. */
-function runner(state: { build: number; fail?: boolean; omit?: string[] }): Runner {
+function runner(state: { build: number; fail?: boolean; omit?: string[]; log?: string }): Runner {
   return async (_argv, input) => {
     const parts: Uint8Array[] = [];
     await input(async c => { parts.push(c); });
@@ -41,7 +41,7 @@ function runner(state: { build: number; fail?: boolean; omit?: string[] }): Runn
       return { code: 1, stdout: tar([["result.json", enc.encode(JSON.stringify(failed))], ...log]) };
     }
     const pdf = enc.encode(`%PDF-1.5 build ${state.build}`);
-    const files: [string, Uint8Array][] = [[`out/${name}.pdf`, pdf], [`log/${name}.log`, enc.encode(LOG)], [`deps/${name}.fls`, enc.encode("")]];
+    const files: [string, Uint8Array][] = [[`out/${name}.pdf`, pdf], [`log/${name}.log`, enc.encode(state.log ?? LOG)], [`deps/${name}.fls`, enc.encode("")]];
     const tools = job.check ? ["pdfinfo", "pdffonts", "chktex"].map(t => ({ path: `check/${name}.${t}.txt`, exitCode: 0 })).concat({ path: `check/${name}.bbox.html`, exitCode: 0 }) : undefined;
     if (job.check) files.push([`check/${name}.pdfinfo.txt`, enc.encode("Pages: 2\n")], [`check/${name}.pdffonts.txt`, enc.encode("name type\n---- ----\n")], [`check/${name}.chktex.txt`, enc.encode("")], [`check/${name}.bbox.html`, enc.encode(BBOX)], [`aux/${name}.aux`, enc.encode("")]);
     if (job.render) for (let page = job.render.first; page <= Math.min(job.render.last, 2); page++) files.push([`render/${name}-${page}.png`, png(60, 80)]);
@@ -54,7 +54,7 @@ function setup(mainFile = "paper.tex") {
   const home = project({ [`work/${mainFile}`]: "\\documentclass{article}\n\\begin{document}\nSee \\ref{sec:x}.\n\\end{document}\n" });
   const root = join(home, "work");
   const env = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), AGENTHUB_HOME: join(home, "agenthub") };
-  const state: { build: number; fail: boolean; omit?: string[] } = { build: 1, fail: false };
+  const state: { build: number; fail: boolean; omit?: string[]; log?: string } = { build: 1, fail: false };
   const out: string[] = [];
   const err: string[] = [];
   const io: Io = { out: t => { out.push(t); }, err: t => { err.push(t); }, exec: async () => ({ code: 1, stdout: "", stderr: "" }), run: runner(state), cli: "docker", cwd: root, env };
@@ -719,6 +719,24 @@ test("#61 AC4: after a check whose compile failed, the notice names the skipped 
   expect(await build()).toMatchObject({ checkCurrent: false, checkNotice: `The findings are from an earlier build; run Rebuild and check. Some checks could not run. ${why("paper.tex")}` });
 });
 
+test("#61: a report with more findings than the Build panel shows still shows them, its notice and the total", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  const source = join(s.root, "paper.tex");
+  writeFileSync(source, `${readFileSync(source, "utf8")}${"%".repeat(8 << 20)}`);
+  const many = 50_000;
+  s.state.log = `(./paper.tex\nLaTeX Warning: Reference \`${"x".repeat(5000)}' on page 1 undefined on input line 3.\n${Array.from({ length: many }, (_, i) => `Overfull \\hbox (${i + 10}.0pt too wide) in paragraph at lines ${i + 1}--${i + 1}\n\n`).join("")})`;
+  const { json } = await s.cli("check");
+  expect(json.findings.length).toBeGreaterThan(many);
+  expect(JSON.stringify(json).length).toBeGreaterThan(8 << 20);
+  const p = await provider(s.env);
+  const build = (await p.snapshot({ after: 0, panel: "build" }) as { byProject: Record<string, { checkCurrent: boolean | null; checkNotice?: string; findings: { message: string }[] }> }).byProject[s.id]!;
+  expect(build.checkCurrent).toBe(true);
+  expect(build.findings.length).toBe(500);
+  expect(Math.max(...build.findings.map(f => f.message.length))).toBe(2003);
+  expect(build.checkNotice).toBe(`Some checks could not run on: default. ${why("paper.tex")} Only the first 500 of ${json.findings.length} findings are shown; atex check lists them all.`);
+});
+
 test.skipIf(process.getuid?.() === 0)("#61 AC1: a check is not current for PDFs that a failed replacement left in place", async () => {
   const s = await twoOutputs();
   expect(await s.cli("check")).toBe(0);
@@ -778,7 +796,15 @@ test("#61 AC2: a single-output report from before the checked list keeps its mea
   writeFileSync(receipt, JSON.stringify(other));
   expect(await current(legacy)).toBe(false);
   writeFileSync(receipt, kept);
-  const result = join(path, "..", "result.json"), last = readFileSync(result, "utf8");
+  // The same when that receipt is damaged and the last build's own digest is the only one left to differ.
+  delete other.sourceTreeSha256;
+  const result = join(path, "..", "result.json"), last = readFileSync(result, "utf8"), moved = JSON.parse(last);
+  moved.outputs[0].sha256 = "0".repeat(64);
+  other.outputs[0].sha256 = legacy.pdfSha256;
+  writeFileSync(receipt, JSON.stringify(other));
+  writeFileSync(result, JSON.stringify(moved));
+  expect(await current(legacy)).toBe(false);
+  writeFileSync(receipt, kept);
   rmSync(result);
   expect(await current({ ...legacy, checked })).toBe(null);
   writeFileSync(result, last);

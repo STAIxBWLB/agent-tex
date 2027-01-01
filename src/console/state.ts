@@ -16,6 +16,9 @@ export const ASSET_MAX = OUTPUT_CAPS.png;
 export const PROJECTS_MAX = 200;
 export const NOTES_MAX = 500;
 export const NOTE_TEXT_MAX = 4000;
+/** The Build panel's findings. atex check keeps no more than these, so that its report stays below JSON_MAX. */
+export const CHECK_FINDINGS_MAX = 500;
+export const CHECK_MESSAGE_MAX = 2000;
 
 export interface Note {
   id: string; project: string; variant: string | null; page: number; rect: [number, number, number, number] | null;
@@ -24,7 +27,8 @@ export interface Note {
 
 export interface ConsoleProject { root: string; stateDir: string; outputs: string[]; variant: string | null }
 type ProjectEntry = ConsoleProject | string;
-type ConsoleCheck = CheckReport & { pdfSha256?: string | null; checked?: CheckedPdf[]; bboxSha256?: string | null; buildId?: string; sourceTreeSha256?: string };
+/** What atex check keeps for the Build panel: the report without what only the command prints. */
+type ConsoleCheck = Omit<CheckReport, "errors" | "frameMaps"> & { pdfSha256?: string | null; checked?: CheckedPdf[]; bboxSha256?: string | null; buildId?: string; sourceTreeSha256?: string };
 
 export interface ProjectView {
   root: string; id: string; error?: string; project?: ConsoleProject; last: string; renderDir: string;

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { parseLog } from "../log/parse.ts";
 import { engines, version } from "../../package.json";
 import {
-  addNote, currentPdf, lastArtifact, listProjects, loadNotes, NotesError, pngSize, projectView, readFileBounded, readRendered, renderedPageSizes, resolveNote, type ProjectView,
+  addNote, CHECK_FINDINGS_MAX, currentPdf, lastArtifact, listProjects, loadNotes, NotesError, pngSize, projectView, readFileBounded, readRendered, renderedPageSizes, resolveNote, type ProjectView,
 } from "./state.ts";
 
 type Env = Record<string, string | undefined>;
@@ -133,7 +133,7 @@ function checkCurrent(view: ProjectView): boolean | null {
   if (check.checked === undefined && now?.size === 1 && legacySingle(check, result.outputs[0]!, view.receipt)) {
     // A receipt of several PDFs is from an earlier build, whatever its first one is.
     // A definite difference from the receipt means the last build's PDF was not put in place.
-    return published(view) !== false && sameTree === true && view.receipt?.outputs?.length === 1 && check.pdfSha256 != null && check.pdfSha256 === currentPdf(view);
+    return published(view) !== false && sameTree === true && view.receipt?.outputs?.length === 1 && check.pdfSha256 != null && check.pdfSha256 === currentPdf(view) && now.get(result.outputs[0]!.variant) === check.pdfSha256;
   }
   if (check.status === "build-failed" || sameTree === false) return false;
   const then = Array.isArray(check.checked) && check.checked.every(pdf => typeof pdf?.complete === "boolean") ? digests(check.checked) : null;
@@ -151,11 +151,13 @@ function checkNotice(view: ProjectView): string | undefined {
   const partial = checked.filter(pdf => pdf.complete === false).map(pdf => pdf.variant);
   const list: unknown = view.check?.incomplete;
   const unusable = Array.isArray(list) ? list.filter(entry => typeof entry === "string") : [];
+  const total = (view.check?.counts?.blocking ?? 0) + (view.check?.counts?.warning ?? 0);
   return [
     current === false ? "The findings are from an earlier build; run Rebuild and check." : "",
     current === null ? "It is not known whether the findings match every PDF of the last build; run Rebuild and check." : "",
     // A failed build checked no PDF, and a report from before issue #61 does not say which PDFs the list concerns.
     partial.length || unusable.length ? `Some checks could not run${partial.length ? ` on: ${partial.join(", ")}` : ""}.${unusable.length ? ` Missing or unusable: ${unusable.join(", ")}.` : ""} The README lists what to do for each under "Checks that could not run".` : "",
+    total > CHECK_FINDINGS_MAX ? `Only the first ${CHECK_FINDINGS_MAX} of ${total} findings are shown; atex check lists them all.` : "",
   ].filter(Boolean).join(" ") || undefined;
 }
 
@@ -182,7 +184,7 @@ function details(view: ProjectView, panel: string) {
     const log = lastArtifact(view, "log", 64 << 20);
     const diagnostics = log ? parseLog(new TextDecoder().decode(log)).diagnostics.filter(d => d.kind !== "info").slice(0, 500)
       .map(d => ({ kind: d.kind, code: d.code, where: where(d), message: d.message })) : [];
-    const findings = (view.check?.findings ?? []).slice(0, 500).map(f => ({ severity: f.severity, code: f.code, where: where(f), message: f.message }));
+    const findings = (view.check?.findings ?? []).slice(0, CHECK_FINDINGS_MAX).map(f => ({ severity: f.severity, code: f.code, where: where(f), message: f.message }));
     return { findings, diagnostics, checkCurrent: view.check ? checkCurrent(view) : undefined, checkNotice: view.check ? checkNotice(view) : undefined };
   }
   if (panel !== "pages") return {};

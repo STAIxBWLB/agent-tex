@@ -10,6 +10,7 @@ import { dirname, join, sep } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys, stripComments } from "../bib.ts";
 import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
 import { readBounded, type Config } from "../config.ts";
+import { CHECK_FINDINGS_MAX, CHECK_MESSAGE_MAX } from "../console/state.ts";
 import { scan } from "../snapshot.ts";
 import { parseLog, type Diagnostic } from "../log/parse.ts";
 import { renderCheck, renderWarning } from "../output.ts";
@@ -353,10 +354,13 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       // Publish the boxes before their metadata. Readers verify the digest against the metadata they opened.
       const bboxSha256 = bbox ? createHash("sha256").update(bbox).digest("hex") : null;
       const publish = (name: string, data: string | Uint8Array) => { const temp = join(ctx.last, `.${name}.${process.pid}.tmp`); writeFileSync(temp, data); renameSync(temp, join(ctx.last, name)); };
+      // A report over the console's size limit would read as no check at all, so only what the Build panel shows is kept; counts has the totals.
+      const { errors: _errors, frameMaps: _frameMaps, ...rest } = report;
+      const findings = report.findings.slice(0, CHECK_FINDINGS_MAX).map(f => f.message.length > CHECK_MESSAGE_MAX ? { ...f, message: `${f.message.slice(0, CHECK_MESSAGE_MAX)}...` } : f);
       try {
         rmSync(join(ctx.last, "check.json"), { force: true });
         if (bbox) publish("bbox.html", bbox); else rmSync(join(ctx.last, "bbox.html"), { force: true });
-        publish("check.json", `${JSON.stringify({ ...report, pdfSha256: checked[0]?.sha256 ?? null, checked, bboxSha256, buildId: ctx.buildId, sourceTreeSha256: ctx.tree })}\n`);
+        publish("check.json", `${JSON.stringify({ ...rest, findings, pdfSha256: checked[0]?.sha256 ?? null, checked, bboxSha256, buildId: ctx.buildId, sourceTreeSha256: ctx.tree })}\n`);
       } catch (error) {
         return fail({ ...io, tool: "atex check", json }, 3, `checked, but could not keep check.json and bbox.html in ${ctx.last} for the console (${(error as NodeJS.ErrnoException).code})`, `check that ${ctx.cfg.stateDir} is writable, or set XDG_STATE_HOME`);
       }

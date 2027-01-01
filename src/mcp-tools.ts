@@ -20,7 +20,7 @@ export interface ToolResult {
   exit: number;
   /** What the command prints with --json, or null when it printed nothing. */
   result: unknown;
-  /** The command's error text (what failed and the next step); empty on success. */
+  /** What the command wrote to stderr: what failed and the next step, or a warning beside exit 0. `exit` alone tells success. */
   message: string;
   /** Every cut made to fit: a path into result for a list (items) or a string (characters), `message` for the error
    *  text (UTF-8 bytes), or an empty path when the whole result was dropped for its size (UTF-8 bytes). */
