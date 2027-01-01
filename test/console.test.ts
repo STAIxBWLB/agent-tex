@@ -500,3 +500,133 @@ test("render through an output alias keeps the default render manifest current",
   expect(review.contentHash).toBe(shown(s));
   expect(review.pages.map(page => page.label)).toEqual(["p. 2"]);
 });
+
+/** Two-output projects (issue #61): a successful check of `paper-main.pdf` and `paper-notes.pdf`, then edits of its stored state. */
+async function twoOutputs() {
+  const home = project({
+    "work/paper.tex": "\\documentclass{article}\n\\begin{document}\nFixture.\n\\end{document}\n",
+    "work/atex.toml": '[[variants]]\nname = "main"\n[[variants]]\nname = "notes"\n',
+  });
+  const root = join(home, "work"), id = projectId(root);
+  const env = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), AGENTHUB_HOME: join(home, "agenthub") };
+  const state = { notes: "notes 1", missing: "" };
+  const run: Runner = async (_argv, input) => {
+    const parts: Uint8Array[] = [];
+    await input(async c => { parts.push(c); });
+    const job = JSON.parse(new TextDecoder().decode(readTar(Buffer.concat(parts), () => Infinity).get(".atex/job.json")!)) as Job;
+    const files: [string, Uint8Array][] = [], outputs = [], tools = [];
+    for (const [i, name] of jobnames(job).entries()) {
+      const pdf = enc.encode(`%PDF-1.5 ${i ? state.notes : "main"}`);
+      files.push([`out/${name}.pdf`, pdf], [`log/${name}.log`, enc.encode("")]);
+      outputs.push({ variant: job.variants[i]!.name, path: `out/${name}.pdf`, sha256: await sha256(pdf), pages: 2 });
+      if (!job.check) continue;
+      files.push([`aux/${name}.aux`, enc.encode("")]);
+      const evidence = { "pdfinfo.txt": "Pages: 2\n", "pdffonts.txt": "name type\n---- ----\n", "bbox.html": BBOX, ...(i ? {} : { "chktex.txt": "" }) };
+      for (const [tool, text] of Object.entries(evidence)) {
+        const path = `check/${name}.${tool}`;
+        if (path === state.missing) continue;
+        files.push([path, enc.encode(text)]);
+        tools.push({ path, exitCode: 0 });
+      }
+    }
+    const steps = job.variants.map(v => ({ name: `latexmk:${v.name}`, exitCode: 0, seconds: 1, upToDate: false }));
+    const result = { v: 1, status: "ok", steps, outputs, omitted: [], ...(job.check ? { tools } : {}) };
+    return { code: 0, stdout: tar([["result.json", enc.encode(JSON.stringify(result))], ...files]) };
+  };
+  const io: Io = { out: () => {}, err: () => {}, exec: async () => ({ code: 1, stdout: "", stderr: "" }), run, cli: "docker", cwd: root, env };
+  const cli = (...args: string[]) => main([...args, "--json"], io);
+  const last = (name: string) => join(env.XDG_STATE_HOME, "atex", "projects", id, "last", name);
+  const edit = (name: string, change: (data: any) => void) => {
+    const data = JSON.parse(readFileSync(last(name), "utf8"));
+    change(data);
+    writeFileSync(last(name), JSON.stringify(data));
+  };
+  expect(await cli("console", "add")).toBe(0);
+  const p = await provider(env);
+  const build = async () => (await p.snapshot({ after: 0, panel: "build" }) as { byProject: Record<string, { checkCurrent: boolean | null; checkNotice?: string }> }).byProject[id]!;
+  return { state, cli, edit, last, current: async () => (await build()).checkCurrent, notice: async () => (await build()).checkNotice };
+}
+
+test("#61 AC1: a changed notes PDF makes the check stale while the main PDF and the sources stay the same", async () => {
+  const s = await twoOutputs();
+  expect(await s.cli("check")).toBe(0);
+  expect(await s.current()).toBe(true);
+  const before = JSON.parse(readFileSync(s.last("receipt.json"), "utf8"));
+  s.state.notes = "notes 2";
+  expect(await s.cli("build")).toBe(0);
+  const after = JSON.parse(readFileSync(s.last("receipt.json"), "utf8"));
+  expect(after.sourceTreeSha256).toBe(before.sourceTreeSha256);
+  expect(after.outputs[0]).toEqual(before.outputs[0]);
+  expect(await s.current()).toBe(false);
+  expect(await s.cli("check")).toBe(0);
+  expect(await s.current()).toBe(true);
+});
+
+test("#61 AC1: the order of the outputs does not decide whether a check is current", async () => {
+  for (const file of ["receipt.json", "result.json"]) {
+    const s = await twoOutputs();
+    await s.cli("check");
+    s.edit(file, data => { data.outputs.reverse(); });
+    expect(await s.current()).toBe(true);
+  }
+  const s = await twoOutputs();
+  await s.cli("check");
+  s.edit("check.json", data => { data.checked.reverse(); });
+  expect(await s.current()).toBe(true);
+});
+
+test("#61 AC2: missing, duplicate, malformed or legacy multi-output identity is unknown, and a definite difference is stale", async () => {
+  const cases: [string, (data: any) => void, boolean | null][] = [
+    ["check.json", data => { delete data.checked; }, null],
+    ["check.json", data => { data.checked.pop(); }, null],
+    ["check.json", data => { data.checked.push(data.checked[1]); }, null],
+    ["check.json", data => { data.checked.push({ variant: "other", sha256: "0".repeat(64), complete: true }); }, null],
+    ["check.json", data => { data.checked[1] = null; }, null],
+    ["check.json", data => { data.checked = "both"; }, null],
+    ["check.json", data => { delete data.checked[1].sha256; }, null],
+    ["check.json", data => { delete data.sourceTreeSha256; }, null],
+    ["check.json", data => { data.sourceTreeSha256 = "0".repeat(64); }, false],
+    ["check.json", data => { data.status = "build-failed"; }, false],
+    ["result.json", data => { data.outputs.pop(); }, null],
+    ["result.json", data => { data.outputs[1].variant = data.outputs[0].variant; }, null],
+  ];
+  const s = await twoOutputs();
+  await s.cli("check");
+  const saved = new Map(["check.json", "result.json"].map(name => [name, readFileSync(s.last(name))] as const));
+  for (const [file, change, expected] of cases) {
+    s.edit(file, change);
+    expect([change.toString(), await s.current()]).toEqual([change.toString(), expected]);
+    expect(await s.notice()).toContain(expected === null ? "not known" : "earlier build");
+    writeFileSync(s.last(file), saved.get(file)!);
+  }
+  expect(await s.current()).toBe(true);
+});
+
+test("#61 AC3: a PDF whose evidence is missing is recorded and shown as not fully checked", async () => {
+  const s = await twoOutputs();
+  await s.cli("check");
+  expect(await s.notice()).toBeUndefined();
+  s.state.missing = "check/paper-notes.pdffonts.txt";
+  await s.cli("check");
+  const { checked } = JSON.parse(readFileSync(s.last("check.json"), "utf8"));
+  expect(checked.map((c: { variant: string; complete: boolean }) => [c.variant, c.complete])).toEqual([["main", true], ["notes", false]]);
+  expect(await s.current()).toBe(true);
+  expect(await s.notice()).toBe("Some checks could not run on: notes.");
+});
+
+test("#61 AC2: a single-output report from before the checked list keeps its meaning", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  await s.cli("check");
+  const path = join(s.env.XDG_STATE_HOME, "atex", "projects", s.id, "last", "check.json");
+  const { checked, ...legacy } = JSON.parse(readFileSync(path, "utf8"));
+  expect(checked).toEqual([{ variant: "default", sha256: legacy.pdfSha256, complete: true }]);
+  const p = await provider(s.env);
+  const current = async (report: object) => {
+    writeFileSync(path, JSON.stringify(report));
+    return (await p.snapshot({ after: 0, panel: "build" }) as { byProject: Record<string, { checkCurrent: boolean }> }).byProject[s.id]!.checkCurrent;
+  };
+  expect(await current(legacy)).toBe(true);
+  expect(await current({ ...legacy, pdfSha256: "0".repeat(64) })).toBe(false);
+  expect(await current({ ...legacy, sourceTreeSha256: undefined })).toBe(false);
+});

@@ -5,7 +5,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSy
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { lock, projectId, type Receipt } from "../build.ts";
-import type { CheckReport } from "../check/run.ts";
+import type { CheckedPdf, CheckReport } from "../check/run.ts";
 import { canonicalDirectory, ConfigError, loadConfig } from "../config.ts";
 import { OUTPUT_CAPS, type Result } from "../protocol.ts";
 
@@ -24,7 +24,7 @@ export interface Note {
 
 export interface ConsoleProject { root: string; stateDir: string; outputs: string[]; variant: string | null }
 type ProjectEntry = ConsoleProject | string;
-type ConsoleCheck = CheckReport & { pdfSha256?: string | null; bboxSha256?: string | null; buildId?: string; sourceTreeSha256?: string };
+type ConsoleCheck = CheckReport & { pdfSha256?: string | null; checked?: CheckedPdf[]; bboxSha256?: string | null; buildId?: string; sourceTreeSha256?: string };
 
 export interface ProjectView {
   root: string; id: string; error?: string; project?: ConsoleProject; last: string; renderDir: string;

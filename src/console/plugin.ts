@@ -55,7 +55,7 @@ const panel = (host: ConsoleHost) => {
       const findings = (data.findings ?? []) as Record<string, string | number>[];
       const diagnostics = (data.diagnostics ?? []) as Record<string, string | number>[];
       root.replaceChildren(nav, tools,
-        data.checkCurrent === false ? ui.notice("The findings are from an earlier build; run Rebuild and check.", "warn") : ui.h("span", {}),
+        data.checkNotice ? ui.notice(String(data.checkNotice), "warn") : ui.h("span", {}),
         findings.length ? ui.table({ caption: "atex check findings", columns: [{ key: "severity", label: "Severity" }, { key: "code", label: "Code" }, { key: "where", label: "Where" }, { key: "message", label: "Message" }], rows: findings }) : ui.empty("No check findings", "Run Rebuild and check."),
         diagnostics.length ? ui.table({ caption: "Build log", columns: [{ key: "kind", label: "Kind" }, { key: "code", label: "Code" }, { key: "where", label: "Where" }, { key: "message", label: "Message" }], rows: diagnostics }) : ui.h("span", {}));
       return;
@@ -77,12 +77,43 @@ const PANEL_JS = `export default ${panel.toString()};`;
 const where = (f: { file: string | null; line: number | null; page?: number | null }) =>
   f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : f.page ? `page ${f.page}` : "";
 
-/** The check report belongs to the last build when it checked that build's PDF (or that failed build). */
-function checkCurrent(view: ProjectView): boolean {
-  if (!view.check || !view.result) return false;
-  if (view.result.status === "ok") return view.check.pdfSha256 != null && view.check.pdfSha256 === currentPdf(view)
-    && view.check.sourceTreeSha256 != null && view.check.sourceTreeSha256 === view.result.sourceTreeSha256;
-  return view.result.buildId != null && view.check.buildId === view.result.buildId;
+/** PDF digests by variant; null when an entry is malformed or names a variant twice. Both files come from disk. */
+function digests(list: unknown): Map<string, string> | null {
+  if (!Array.isArray(list)) return null;
+  const found = new Map<string, string>();
+  for (const pdf of list as ({ variant?: unknown; sha256?: unknown } | null)[]) {
+    if (typeof pdf?.variant !== "string" || typeof pdf.sha256 !== "string" || found.has(pdf.variant)) return null;
+    found.set(pdf.variant, pdf.sha256);
+  }
+  return found.size ? found : null;
+}
+
+/**
+ * Whether the check report belongs to the last build: it checked every PDF of that build (or is that failed build's report).
+ * null when neither a match nor a difference can be established, such as a report of several PDFs from before issue #61.
+ */
+function checkCurrent(view: ProjectView): boolean | null {
+  const { check, result } = view;
+  if (!check || !result) return false;
+  if (result.status !== "ok") return result.buildId != null && check.buildId === result.buildId;
+  const sameTree = check.sourceTreeSha256 != null && result.sourceTreeSha256 != null ? check.sourceTreeSha256 === result.sourceTreeSha256 : null;
+  const now = digests(result.outputs);
+  if (check.checked === undefined && now?.size === 1) return sameTree === true && check.pdfSha256 != null && check.pdfSha256 === currentPdf(view);
+  if (check.status === "build-failed" || sameTree === false) return false;
+  const then = digests(check.checked);
+  if (!now || !then) return null;
+  for (const [variant, sha256] of now) if (then.has(variant) && then.get(variant) !== sha256) return false;
+  return sameTree && now.size === then.size && [...now.keys()].every(variant => then.has(variant)) ? true : null;
+}
+
+/** What the Build panel says above the findings when they do not cover every PDF of the last build. */
+function checkNotice(view: ProjectView): string | undefined {
+  const current = checkCurrent(view);
+  if (current === false) return "The findings are from an earlier build; run Rebuild and check.";
+  if (current === null) return "It is not known whether the findings match every PDF of the last build; run Rebuild and check.";
+  const checked = view.check && digests(view.check.checked) ? view.check.checked! : [];
+  const partial = checked.filter(pdf => pdf.complete !== true).map(pdf => pdf.variant);
+  return partial.length ? `Some checks could not run on: ${partial.join(", ")}.` : undefined;
 }
 
 function summary(view: ProjectView) {
@@ -109,7 +140,7 @@ function details(view: ProjectView, panel: string) {
     const diagnostics = log ? parseLog(new TextDecoder().decode(log)).diagnostics.filter(d => d.kind !== "info").slice(0, 500)
       .map(d => ({ kind: d.kind, code: d.code, where: where(d), message: d.message })) : [];
     const findings = (view.check?.findings ?? []).slice(0, 500).map(f => ({ severity: f.severity, code: f.code, where: where(f), message: f.message }));
-    return { findings, diagnostics, checkCurrent: view.check ? checkCurrent(view) : undefined };
+    return { findings, diagnostics, checkCurrent: view.check ? checkCurrent(view) : undefined, checkNotice: view.check ? checkNotice(view) : undefined };
   }
   if (panel !== "pages") return {};
   let notes: ReturnType<typeof loadNotes>;

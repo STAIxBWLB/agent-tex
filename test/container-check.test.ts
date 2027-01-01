@@ -2,9 +2,11 @@
 import { describe, expect, test } from "bun:test";
 import { cpSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { build } from "../src/build.ts";
+import { build, projectId } from "../src/build.ts";
 import { main, type Io } from "../src/cli.ts";
+import { createPlugin } from "../src/console/plugin.ts";
 import { exec } from "../src/env.ts";
+import { sha256 } from "../src/protocol.ts";
 import { env, project } from "./helpers.ts";
 
 const IMAGE = process.env.ATEX_TEST_IMAGE;
@@ -13,13 +15,13 @@ const LONG = 600_000;
 const PAPER = join(import.meta.dir, "fixtures", "check", "paper");
 const FLOATS = join(import.meta.dir, "fixtures", "floats");
 
-async function atex(root: string, args: string[]) {
+async function atex(root: string, args: string[], environment: Record<string, string> = env(root)) {
   const [repo, tag] = IMAGE!.split(":");
   let out = "";
   let err = "";
   const io: Io = {
     out: t => { out += t; }, err: t => { err += t; }, exec,
-    cli: CLI, image: { repo: repo!, tag: tag ?? "latest", digest: "" }, cwd: root, env: env(root),
+    cli: CLI, image: { repo: repo!, tag: tag ?? "latest", digest: "" }, cwd: root, env: environment,
   };
   const code = await main([...args, "--json"], io);
   return { code, json: out ? JSON.parse(out) : null, err };
@@ -84,6 +86,36 @@ describe.skipIf(!IMAGE)("atex check, render and compare in the container", () =>
     const changed = await atex(root, ["compare", "first.pdf", "paper.pdf", "--threshold", "0.99"]);
     expect(changed.code).toBe(1);
     expect(changed.json).toMatchObject({ status: "changed", changed: [2] });
+  }, LONG);
+});
+
+describe.skipIf(!IMAGE)("the console's check state over several real PDFs (issue #61)", () => {
+  test("AC1/AC3: a check records each PDF, and an edited speaker note makes it stale although the slides PDF is the same", async () => {
+    const home = project({
+      "work/talk.tex": "\\documentclass{beamer}\n\\begin{document}\n\\begin{frame}{One}Text\\note{First note.}\\end{frame}\n\\end{document}\n",
+      "work/atex.toml": '[[variants]]\nname = "slides"\n[[variants]]\nname = "notes"\n',
+    });
+    const root = join(home, "work");
+    const own = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), AGENTHUB_HOME: join(home, "agenthub") };
+    const digest = (name: string) => sha256(readFileSync(join(root, `talk-${name}.pdf`)));
+    expect((await atex(root, ["console", "add"], own)).code).toBe(0);
+    expect((await atex(root, ["check"], own)).code).toBe(0);
+    const id = projectId(root);
+    const kept = JSON.parse(readFileSync(join(home, "state", "atex", "projects", id, "last", "check.json"), "utf8"));
+    const slides = await digest("slides");
+    const notes = await digest("notes");
+    expect(kept.checked).toEqual([{ variant: "slides", sha256: slides, complete: true }, { variant: "notes", sha256: notes, complete: true }]);
+
+    const plugin = await createPlugin({ env: own, start: () => {} }).open({ home: own.AGENTHUB_HOME, log: () => {} });
+    const current = async () => (await plugin.snapshot({ after: 0, panel: "build" }) as { byProject: Record<string, { checkCurrent: boolean | null }> }).byProject[id]!.checkCurrent;
+    expect(await current()).toBe(true);
+
+    const tex = join(root, "talk.tex");
+    writeFileSync(tex, readFileSync(tex, "utf8").replace("First note.", "Edited note."));
+    expect((await atex(root, ["build"], own)).code).toBe(0);
+    expect(await digest("slides")).toBe(slides);
+    expect(await digest("notes")).not.toBe(notes);
+    expect(await current()).toBe(false);
   }, LONG);
 });
 
