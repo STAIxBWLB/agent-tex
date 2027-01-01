@@ -3,7 +3,7 @@
 // The compiled stage is built under a temporary directory outside the package, moved away from its build tree, and
 // removed at the end unless --keep-stage is given. Nothing here is committed, published or reachable from `files`.
 // Every call runs against a synthetic fixture project with its own HOME, AGENTHUB_HOME and XDG directories, and a PATH
-// of the system directories, so no real state, host config, network or container runtime is touched.
+// that holds one empty directory, so no real state, host config, network or container runtime is touched.
 //
 //   bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]
 //
@@ -35,7 +35,10 @@ const OUT = argv.includes("--out") ? resolve(flag("--out", "")) : undefined;
 const KEEP = argv.includes("--keep-stage");
 const ROOT = resolve(import.meta.dir, "..");
 const BUN = process.execPath;
-const SYSTEM_PATH = "/usr/bin:/bin";
+/** Limits on one atex call: a call that hangs or floods its output fails the run instead of stalling it. */
+const CALL_MS = 60_000, CALL_BYTES = 16 << 20;
+/** The gate of issue #59 is stated for at least 15 runs after warm-up; a shorter run reports no verdict. */
+const GATED = RUNS >= 15 && WARMUP >= 1;
 // Files read at run time must be embedded; `bare` is the same build without them, for the source-assumption table only.
 const ASSETS = ["--asset", "templates", "--asset", "skills/tex", "--asset", "package.json"];
 
@@ -53,6 +56,9 @@ process.on("exit", () => {
   if (KEEP) console.error(`stage kept at ${stage}`);
   else rmSync(stage, { recursive: true, force: true });
 });
+// Bun runs no exit listener when a signal ends the process.
+process.on("SIGINT", () => process.exit(130));
+process.on("SIGTERM", () => process.exit(143));
 
 function sh(command: string[], cwd: string, env: Record<string, string> = process.env as Record<string, string>) {
   const result = spawnSync(command, { cwd, env, stdout: "pipe", stderr: "pipe" });
@@ -86,10 +92,10 @@ interface Fixture { root: string; repo: string; env: Record<string, string> }
 // One fixture per variant, built identically, so the files a call writes can be compared after masking the root.
 function fixture(variant: Variant): Fixture {
   const root = join(stage, `fx-${variant}`);
-  const repo = join(root, "repo"), home = join(root, "home"), tmp = join(root, "tmp");
-  for (const dir of [join(repo, "legacy"), home, tmp, join(home, ".claude")]) mkdirSync(dir, { recursive: true });
+  const repo = join(root, "repo"), home = join(root, "home"), tmp = join(root, "tmp"), bin = join(root, "bin");
+  for (const dir of [join(repo, "legacy"), home, tmp, bin, join(home, ".claude")]) mkdirSync(dir, { recursive: true });
   const env: Record<string, string> = {
-    HOME: home, TMPDIR: tmp, PATH: SYSTEM_PATH, LANG: "C", NO_COLOR: "1",
+    HOME: home, TMPDIR: tmp, PATH: bin, LANG: "C", NO_COLOR: "1",
     AGENTHUB_HOME: join(root, "hub"), AGENT_SUITE_HOME: join(root, "suite"),
     XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"),
     CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "", QWEN_HOME: "", JCODE_HOME: "",
@@ -161,8 +167,11 @@ const probe = join(stage, "probe.ts");
 writeFileSync(probe, `
 const { cmd, cwd, env } = JSON.parse(await Bun.stdin.text());
 const start = performance.now();
-const result = Bun.spawnSync(cmd, { cwd, env, stdout: "pipe", stderr: "pipe" });
+const result = Bun.spawnSync(cmd, { cwd, env, stdout: "pipe", stderr: "pipe", timeout: ${CALL_MS}, maxBuffer: ${CALL_BYTES} });
 const wallMs = performance.now() - start;
+if (result.exitedDueToTimeout || result.exitedDueToMaxBuffer || result.exitCode === null) {
+  throw new Error("the call hung, printed too much or was killed: " + cmd.join(" "));
+}
 const usage = result.resourceUsage;
 process.stdout.write(JSON.stringify({ wallMs, cpuMs: Number(usage.cpuTime.user + usage.cpuTime.system) / 1000,
   rssMb: Number(usage.maxRSS) / (1024 * 1024), status: result.exitCode,
@@ -253,8 +262,11 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
   const idleRssMb = Number(ps.stdout.trim()) / 1024;
   const callStart = performance.now();
   // The timed call must succeed, so failure handling is never counted as work.
-  const manifest = ok(await request(3, "tools/call", { name: "atex_manifest", arguments: {} }), "atex_manifest");
+  const manifest = ok(await request(3, "tools/call", { name: "atex_manifest", arguments: {} }), "atex_manifest") as { result: { content: { text: string }[] } };
   const callMs = performance.now() - callStart;
+  // The command's own exit code is inside the reply's text, not in the protocol fields.
+  const { exit } = JSON.parse(manifest.result.content[0]!.text) as { exit: unknown };
+  if (exit !== 0) throw new Error(`atex mcp (${variant}) answered atex_manifest with exit ${String(exit)}`);
   const results: Record<string, string> = { atex_manifest: mask(JSON.stringify(manifest), fx) };
   if (families) {
     // No container runtime is on PATH, so the tools that build are compared at their refusal.
@@ -378,26 +390,27 @@ lines.push(`### ${platform()} ${arch()}`, "",
   `- ${RUNS} timed runs per op and variant after ${WARMUP} warm-ups, variants interleaved, cwd the fixture repository`, "",
   "| op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MiB | AOT peak RSS MiB | p50 wall change | >=25% lower |",
   "|---|---|---|---|---|---|---|---|---|");
-const gate: Record<string, boolean> = {};
+const gate: Record<string, boolean | null> = {};
+const verdictOf = (met: boolean | null) => met === null ? "not evaluated (needs 15 runs after a warm-up)" : met ? "met" : "not met";
 for (const [op, byVariant] of Object.entries(samples)) {
   const j = byVariant.jit, a = byVariant.aot;
   const jw = pct(j.map(s => s.wallMs), 50), aw = pct(a.map(s => s.wallMs), 50);
   const change = (aw - jw) / jw * 100;
   const gated = op === "--version" || op === "manifest";
-  if (gated) gate[op] = change <= -25;
+  if (gated) gate[op] = GATED ? change <= -25 : null;
   lines.push(`| \`${op}\` | ${f1(jw)} / ${f1(pct(j.map(s => s.wallMs), 95))} | ${f1(aw)} / ${f1(pct(a.map(s => s.wallMs), 95))} | ` +
     `${f1(pct(j.map(s => s.cpuMs), 50))} | ${f1(pct(a.map(s => s.cpuMs), 50))} | ${f1(Math.max(...j.map(s => s.rssMb)))} | ` +
-    `${f1(Math.max(...a.map(s => s.rssMb)))} | ${change.toFixed(0)}% | ${gated ? (gate[op] ? "met" : "not met") : "not gated"} |`);
+    `${f1(Math.max(...a.map(s => s.rssMb)))} | ${change.toFixed(0)}% | ${gated ? verdictOf(gate[op]!) : "not gated"} |`);
 }
 const mj = mcp.jit, ma = mcp.aot;
 const mcpRow = (label: string, pick: (run: McpRun) => number) =>
   `| ${label} | ${f1(pct(mj.map(pick), 50))} / ${f1(pct(mj.map(pick), 95))} | ${f1(pct(ma.map(pick), 50))} / ${f1(pct(ma.map(pick), 95))} |`;
 const startChange = (pct(ma.map(r => r.startMs), 50) - pct(mj.map(r => r.startMs), 50)) / pct(mj.map(r => r.startMs), 50) * 100;
-gate["mcp start to tools/list"] = startChange <= -25;
+gate["mcp start to tools/list"] = GATED ? startChange <= -25 : null;
 lines.push("", "| MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |", "|---|---|---|",
   mcpRow("start to `tools/list` ms", r => r.startMs), mcpRow("idle RSS MiB (300 ms after `tools/list`)", r => r.idleRssMb),
-  mcpRow("one call (`atex_manifest`) ms", r => r.callMs), mcpRow("peak RSS MiB over the session", r => r.peakRssMb),
-  "", `MCP start to \`tools/list\` p50 change ${startChange.toFixed(0)}%: ${gate["mcp start to tools/list"] ? "met" : "not met"}.`);
+  mcpRow("one call (`atex_manifest`) ms", r => r.callMs), mcpRow(platform() === "linux" ? "peak RSS MiB up to the last reply" : "peak RSS MiB over the session", r => r.peakRssMb),
+  "", `MCP start to \`tools/list\` p50 change ${startChange.toFixed(0)}%: ${verdictOf(gate["mcp start to tools/list"]!)}.`);
 lines.push("", "Equivalence (exit status, masked stdout and stderr, files written):", "");
 for (const row of equivalence) lines.push(`- \`atex ${row.call}\`: ${row.same ? "same" : `DIFFERS (${row.detail})`} (exit ${row.jit.status})`);
 lines.push(`- MCP family session, whole masked stdout and stderr (initialize, tools/list, every call): ${familySame ? "same" : "DIFFERS"}`);
