@@ -2,7 +2,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, ope
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { brotliDecompressSync, gunzipSync, inflateSync, zstdDecompressSync } from "node:zlib";
+import { brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync, zstdDecompressSync } from "node:zlib";
 import type { VenueConfig } from "./check/codes.ts";
 import { ConfigError, ENGINES, parseVenue, type Engine } from "./config.ts";
 import { secret } from "./snapshot.ts";
@@ -182,13 +182,20 @@ export function listTemplates(env: NodeJS.ProcessEnv): Template[] {
   return [...ids].sort().map(id => findTemplate(id, env).template);
 }
 
-const DECODE = new Map<string, (body: Uint8Array, options: { maxOutputLength: number }) => Uint8Array>([["gzip", gunzipSync], ["deflate", inflateSync], ["br", brotliDecompressSync], ["zstd", zstdDecompressSync]]);
+type Decode = (body: Uint8Array, options: { maxOutputLength: number }) => Uint8Array;
+// Servers send both zlib-wrapped and raw deflate under the name "deflate".
+const inflate: Decode = (body, options) => ((body[0]! & 15) === 8 && (body[0]! * 256 + body[1]!) % 31 === 0 ? inflateSync : inflateRawSync)(body, options);
+const DECODE = new Map<string, Decode>([["gzip", gunzipSync], ["x-gzip", gunzipSync], ["deflate", inflate], ["br", brotliDecompressSync], ["zstd", zstdDecompressSync]]);
 
 async function download(url: URL, cap: number, fetcher: TemplateFetch, signal: AbortSignal): Promise<Uint8Array> {
   // Bun 1.5's fetch decodes a cut-off compressed body to its prefix without an error; node:zlib refuses it.
   const init: BunFetchRequestInit = { redirect: "error", signal, headers: { "accept-encoding": "identity" }, decompress: false };
   const res = await fetcher(url, init);
   if (!res.ok || !res.body) throw invalid(`template download returned HTTP ${res.status}`);
+  const decode = DECODE.get(res.headers.get("content-encoding")?.trim().toLowerCase() ?? "");
+  // The cap is for the file itself; an encoding can add framing bytes to data it cannot shrink.
+  const wireCap = decode ? 2 * cap + 1024 : cap;
+  const tooBig = () => invalid("template download exceeds its byte limit");
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -197,20 +204,18 @@ async function download(url: URL, cap: number, fetcher: TemplateFetch, signal: A
       const { done, value } = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > cap) throw invalid("template download exceeds its byte limit");
+      if (size > wireCap) throw tooBig();
       chunks.push(value);
     }
   } finally { await reader.cancel().catch(() => {}); }
   const body = Buffer.concat(chunks);
-  const encoding = res.headers.get("content-encoding")?.trim().toLowerCase() || "identity";
-  if (encoding === "identity") return body;
-  const decode = DECODE.get(encoding);
-  if (!decode) throw invalid(`template download has an unsupported content encoding: ${encoding}`);
-  try { return decode(body, { maxOutputLength: Math.max(1, cap) }); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") throw invalid("template download exceeds its byte limit");
-    throw invalid(`template download is incomplete or damaged (${encoding})`);
-  }
+  if (!decode || !body.length) return body;
+  let file: Uint8Array;
+  // Any other decode error is a damaged transfer: it stays an I/O error (exit 3), like a failed read.
+  try { file = decode(body, { maxOutputLength: Math.max(1, cap) }); }
+  catch (error) { throw (error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE" ? tooBig() : error; }
+  if (file.length > cap) throw tooBig();
+  return file;
 }
 
 /** HTTPS imports point to template.toml. Fetch only manifest-declared paths from that same directory. */
