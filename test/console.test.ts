@@ -376,6 +376,19 @@ test("a confirmed action that cannot start the CLI returns a recoverable error",
     .toMatchObject({ ok: false, error: expect.stringContaining("ENOENT") });
 });
 
+test("a console running on a Bun below the floor reports it instead of a start", async () => {
+  const s = setup();
+  await s.cli("console", "add");
+  const p = await createPlugin({ env: s.env }).open({ home: s.env.AGENTHUB_HOME!, log: () => {} });
+  const first = await p.action({ action: "rebuild", project: s.id }) as { fingerprint: string };
+  const versions = Object.getOwnPropertyDescriptor(process, "versions")!;
+  Object.defineProperty(process, "versions", { ...versions, value: { ...process.versions, bun: "1.4.4" } });
+  try {
+    expect(await p.action({ action: "rebuild", project: s.id, confirmed: true, fingerprint: first.fingerprint }))
+      .toMatchObject({ ok: false, error: expect.stringContaining("the console runs on Bun 1.4.4") });
+  } finally { Object.defineProperty(process, "versions", versions); }
+});
+
 
 test("a failed render restores the manifest and the earlier page review", async () => {
   const s = setup();
