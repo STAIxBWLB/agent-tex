@@ -10,6 +10,7 @@ import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, relative, resolve, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
+import { COMPILED_REFUSAL, compiledBuild } from "./compiled.ts";
 import { setupConsole } from "./console/command.ts";
 import { readBounded } from "./config.ts";
 import { renderError, renderSetup, type OutputStream } from "./output.ts";
@@ -45,6 +46,8 @@ export interface SetupReport {
 export interface SetupIo { out: (text: string) => void; err: (text: string) => void; cwd?: string; env?: Record<string, string | undefined>; stdout?: OutputStream; stderr?: OutputStream }
 
 export const SKILL_NAME = "tex";
+/** Whether a refusal keeps an apply from writing. */
+const halts = (action: SetupAction) => action.change === "refused" && action.code !== COMPILED_REFUSAL;
 export type SkillState = "current" | "outdated" | "absent" | "foreign" | "suite";
 export interface SkillRow { agent: SetupTarget; path: string; state: SkillState; version: string | null; code?: string; reason?: string }
 type Options = { env: Record<string, string | undefined>; cwd: string };
@@ -108,6 +111,10 @@ export function skillAction(agent: SetupTarget, step: SetupMode, options: Option
     if (classifySkillTarget({ targetPath: file, host: agent, receiptDir: target.receiptDir }).kind !== "owned-symlink" && suiteTree(file, options)) {
       return { agent, item: "skill", file, change: "unchanged", code: "suite-managed", reason: `agent-suite manages this skill; run ${suiteRepair(agent, options)} to change it` };
     }
+    if (compiledBuild()) {
+      return { agent, item: "skill", file, change: "refused", code: COMPILED_REFUSAL,
+        reason: `the compiled atex has no skill folder on disk to link; run atex setup ${agent} --apply from the npm package, or ${suiteRepair(agent, options)}` };
+    }
     const plan = planSkillEntry({ ...target, sourcePath: source });
     if (plan.change === "refused") throw new EntryRefusal(plan.code, plan.reason, { file: plan.file });
     const change = step === "preview" ? plan.change : applySkillEntry(plan).change;
@@ -148,7 +155,8 @@ export function runSetup(target: SetupTarget | "all", mode: SetupMode, options: 
   const { env } = options;
   const home = realPath(env.HOME || homedir());
   const receipts = resolve(stateHome(env, home), "setup");
-  const entry = { command: "bun", args: [join(realPath(fileURLToPath(new URL("..", import.meta.url))), "bin", "atex.js"), "mcp"] };
+  const entry = compiledBuild() ? { command: process.execPath, args: ["mcp"] }
+    : { command: "bun", args: [join(realPath(fileURLToPath(new URL("..", import.meta.url))), "bin", "atex.js"), "mcp"] };
   // agy reads a file in its workspace, so it is set up from there and never as part of `all`.
   const agents = target === "all" ? SETUP_TARGETS.filter(agent => agent !== "agy") : [target];
   const paths = resolveHostPaths({ env, home, hosts: agents, ...(target === "agy" ? { scopes: ["project" as const], workspaceRoot: realPath(options.cwd) } : {}) });
@@ -185,7 +193,7 @@ export function runSetup(target: SetupTarget | "all", mode: SetupMode, options: 
   const steps = agents.flatMap(agent => [{ agent, skill: false }, { agent, skill: true }]);
   const run = (step: { agent: SetupTarget; skill: boolean }, how: SetupMode) => (step.skill ? skillAction(step.agent, how, options) : act(step.agent, how));
   const preview = mode === "apply" ? steps.map(step => run(step, "preview")) : [];
-  const blocked = preview.some(action => action.change === "refused");
+  const blocked = preview.some(halts);
   let stopped: SetupTarget | undefined;
   if (blocked) report.actions = preview;
   else for (const step of steps) {
@@ -193,7 +201,7 @@ export function runSetup(target: SetupTarget | "all", mode: SetupMode, options: 
       ? { agent: step.agent, ...(step.skill ? { item: "skill" as const } : {}), file: step.skill ? "" : paths.paths[step.agent]?.[0] ?? "", change: "unchanged", code: "not-attempted" }
       : run(step, mode);
     report.actions.push(action);
-    if (mode === "apply" && action.change === "refused") stopped ??= step.agent;
+    if (mode === "apply" && halts(action)) stopped ??= step.agent;
   }
   if (stopped && report.actions.length > 1) {
     report.notes.push(`stopped at ${stopped}: the agents listed before it are written and the ones after it were not attempted; fix the cause and run atex setup ${target} --apply again, or atex setup ${target} --undo`);

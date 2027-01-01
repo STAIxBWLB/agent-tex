@@ -1,9 +1,10 @@
 // P11 (issue #12): the tex skill tree, its drift check, export, install and status, against a throwaway home.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkSkill, SKILL_LINES } from "../scripts/check-skill.ts";
 import { main, type Io } from "../src/cli.ts";
+import * as compiled from "../src/compiled.ts";
 import { bundledSkill, skillAction, treeVersion } from "../src/setup.ts";
 import { version } from "../package.json";
 import { project } from "./helpers.ts";
@@ -131,4 +132,17 @@ test("#52: a suite link is `suite` (or outdated with the asuite repair), and set
   // Whitespace around the suite home variable does not hide the link.
   h.io.env!.AGENT_SUITE_HOME = ` ${join(h.root, ".agenthub", "suite")} `;
   expect((await h.run("status")).json.skills.find((r: { agent: string }) => r.agent === "claude")).toMatchObject({ state: "suite" });
+});
+
+test("#60: a compiled build refuses --install with a remedy and links nothing; --out still copies", async () => {
+  const h = home();
+  const spy = spyOn(compiled, "compiledBuild").mockReturnValue(true);
+  try {
+    const refused = await h.run("export", "--install", "claude");
+    expect(refused).toMatchObject({ code: 2, json: null });
+    expect(refused.err).toContain("from the npm package");
+    expect(refused.err).toContain("atex skill export --out DIR");
+    expect(existsSync(join(h.root, ".claude"))).toBe(false);
+    expect((await h.run("export", "--out", join(h.root, "copy"))).code).toBe(0);
+  } finally { spy.mockRestore(); }
 });

@@ -1,8 +1,9 @@
 // P8 (issue #9) T2 and P11 (issue #12) T3: atex setup against a throwaway home. Nothing here reads the developer's own agent configs.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { main, type Io } from "../src/cli.ts";
+import * as compiled from "../src/compiled.ts";
 import { SETUP_TARGETS, type SetupReport } from "../src/setup.ts";
 import { project } from "./helpers.ts";
 
@@ -161,4 +162,48 @@ test("human output names each file, the entry and the command that applies the p
   const text = out.join("");
   expect(text).toContain(`codex: would add ${join(h.root, ".codex", "config.toml")}`);
   expect(text).toContain("atex setup codex --apply");
+});
+
+test("#60: a compiled build registers its executable for every agent, refuses only the skill link, and undoes both", async () => {
+  const h = home(Object.fromEntries(Object.values(CONFIGS).map(c => [c.file, c.body])));
+  const before = tree(h.root);
+  const spy = spyOn(compiled, "compiledBuild").mockReturnValue(true);
+  try {
+    const preview = await h.run("all");
+    expect(preview.code).toBe(2);
+    expect(preview.report?.entry).toEqual({ command: process.execPath, args: ["mcp"] });
+    expect(tree(h.root)).toEqual(before);
+    const applied = await h.run("all", "--apply");
+    expect(applied.code).toBe(2);
+    expect(applied.report).toMatchObject({ applied: true, notes: [expect.stringContaining("user-level agents")] });
+    const agents = SETUP_TARGETS.filter(a => a !== "agy");
+    expect(applied.report?.actions).toMatchObject(agents.flatMap(agent => both(agent, { change: "add" }, { change: "refused", code: "compiled-build" })));
+    for (const row of applied.report?.actions.filter(a => a.item === "skill") ?? []) {
+      expect(row.reason).toContain(`atex setup ${row.agent} --apply from the npm package`);
+      expect(row.reason).toContain("asuite sync --tools atex --apply");
+      expect(existsSync(row.file)).toBe(false);
+    }
+    expect(JSON.parse(readFileSync(join(h.root, ".claude.json"), "utf8")).mcpServers.atex).toMatchObject({ command: process.execPath, args: ["mcp"] });
+    // Nothing is rewritten by a second run, and undo is never refused.
+    expect((await h.run("all", "--apply")).report?.applied).toBe(false);
+    expect((await h.run("all", "--undo")).code).toBe(0);
+    for (const { file, body } of Object.values(CONFIGS)) expect(readFileSync(join(h.root, file), "utf8")).toBe(body);
+  } finally { spy.mockRestore(); }
+});
+
+test("#60: in a compiled build another refusal still blocks the apply, and --undo removes a link the npm package made", async () => {
+  const h = home({ ".claude.json": CONFIGS.claude.body, ".codex/config.toml": "not [ toml" });
+  expect((await h.run("claude", "--apply")).code).toBe(0);
+  const linked = tree(h.root);
+  const spy = spyOn(compiled, "compiledBuild").mockReturnValue(true);
+  try {
+    expect((await h.run("all", "--apply")).report?.applied).toBe(false);
+    expect(tree(h.root)).toEqual(linked);
+    expect((await h.run("claude", "--undo")).report?.actions).toMatchObject(both("claude", { change: "removed" }));
+    expect(existsSync(join(h.root, ".claude/skills/tex"))).toBe(false);
+    // The preview still names the command that writes the MCP entry.
+    const out: string[] = [];
+    expect(await main(["setup", "claude", "--color=never"], { ...h.io, out: t => { out.push(t); } })).toBe(2);
+    expect(out.join("")).toMatch(/\n +→ +atex setup claude --apply\n/);
+  } finally { spy.mockRestore(); }
 });

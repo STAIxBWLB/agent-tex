@@ -1,3 +1,4 @@
+import { COMPILED_REFUSAL } from "./compiled.ts";
 import type { FloatMap } from "./floats/map.ts";
 import { Report, asciiMarkers, errorSpans, paint, resolveColor, streamEnv, streamWidth } from "@staix/cli-output";
 import type { EnvReport } from "./env.ts";
@@ -192,7 +193,7 @@ export function renderSetup(value: SetupReport, stream: OutputStream = {}): stri
   }
   report.kv([["entry", `atex = ${value.entry.command} ${value.entry.args.join(" ")}`], ["receipts", value.receipts]]);
   for (const note of value.notes) report.note(note);
-  if (pending && value.actions.some(a => a.change !== "unchanged") && !value.actions.some(a => a.change === "refused")) report.next(`atex setup ${value.target} --apply`);
+  if (pending && value.actions.some(a => a.change !== "unchanged") && !value.actions.some(a => a.change === "refused" && a.code !== COMPILED_REFUSAL)) report.next(`atex setup ${value.target} --apply`);
   return render(report, stream);
 }
 
