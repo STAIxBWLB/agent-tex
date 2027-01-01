@@ -205,6 +205,15 @@ test("AC3: a chktex that timed out or is missing is reported, never read as no w
   const run = (chktex: number) => analyze({ ok: true, requireEvidence: true, log: "", files: out, tools: tools(chktex), cfg: cfg({ blocking: ["chktex"] }) });
   expect(run(0).status).toBe("ok");
   expect(run(2).status).toBe("ok");
+  // 1 is ChkTeX's own failure, as with a broken .chktexrc: no output, and no clean check.
+  expect(run(1)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
+  expect(run(1).findings[0]!.message).toContain("from a tool that exited 1; correct the project's .chktexrc");
+  // 3 is a run that found errors: its lines are findings, and nothing is missing.
+  out.set("check/paper.chktex.txt", enc.encode("./paper.tex:4:1:2:Non-breaking space (`~') should have been used.\n"));
+  const promoted = run(3);
+  expect(promoted.incomplete).toEqual([]);
+  expect(promoted.findings.filter(f => f.code === "chktex")).toMatchObject([{ code: "chktex", severity: "blocking", line: 4 }]);
+  out.set("check/paper.chktex.txt", new Uint8Array());
   expect(run(124)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
   expect(run(124).findings[0]!.message).toContain("timed out");
   expect(run(127).findings[0]!.message).toContain("is not in the image");

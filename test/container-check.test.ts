@@ -89,6 +89,27 @@ describe.skipIf(!IMAGE)("atex check, render and compare in the container", () =>
   }, LONG);
 });
 
+describe.skipIf(!IMAGE)("ChkTeX exit codes in the image (issue #72)", () => {
+  test("T1: 0 clean or no input file, 2 warnings, 3 a warning promoted to an error, 1 when it could not run", async () => {
+    const root = project({
+      "clean.tex": "\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n",
+      "warning.tex": "\\documentclass{article}\n\\begin{document}\nSee \\ref{a}.\n\\end{document}\n",
+      "broken/clean.tex": "Text.\n",
+      "broken/.chktexrc": "CmdLine {\n",
+    });
+    const run = async (dir: string, ...args: string[]) => {
+      const p = Bun.spawn([CLI, "run", "--rm", "--network", "none", "-v", `${root}:/w:ro`, "-w", dir, "--entrypoint", "chktex", IMAGE!, "-q", "-I", "-f", "%f:%l:%c:%n:%m\n", ...args], { stdout: "pipe", stderr: "pipe" });
+      const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+      return { code, output: out.trim() !== "" };
+    };
+    expect(await run("/w", "clean.tex")).toEqual({ code: 0, output: false });
+    expect(await run("/w", "absent.tex")).toEqual({ code: 0, output: false });
+    expect(await run("/w", "warning.tex")).toEqual({ code: 2, output: true });
+    expect(await run("/w", "-e2", "warning.tex")).toEqual({ code: 3, output: true });
+    expect(await run("/w/broken", "clean.tex")).toEqual({ code: 1, output: false });
+  }, 120_000);
+});
+
 describe.skipIf(!IMAGE)("the console's check state over several real PDFs (issue #61)", () => {
   test("AC1/AC3: a check records each PDF, and an edited speaker note makes it stale although the slides PDF is the same", async () => {
     const home = project({
