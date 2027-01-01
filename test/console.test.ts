@@ -501,7 +501,7 @@ test("render through an output alias keeps the default render manifest current",
   expect(review.pages.map(page => page.label)).toEqual(["p. 2"]);
 });
 
-const why = "A log, a tool output or a source file was missing, unreadable or over its size limit; run atex check in a terminal to see which, then Rebuild and check.";
+const why = (...entries: string[]) => `Missing or unusable: ${entries.join(", ")}. The README lists what to do for each under "Checks that could not run".`;
 
 /** Two-output projects (issue #61): a successful check of `paper-main.pdf` and `paper-notes.pdf`, then edits of its stored state. */
 async function twoOutputs() {
@@ -631,15 +631,19 @@ test("#61 AC3: a PDF whose evidence is missing is recorded and shown as not full
   const { checked } = JSON.parse(readFileSync(s.last("check.json"), "utf8"));
   expect(checked.map((c: { variant: string; complete: boolean }) => [c.variant, c.complete])).toEqual([["main", true], ["notes", false]]);
   expect(await s.current()).toBe(true);
-  expect(await s.notice()).toBe(`Some checks could not run on: notes. ${why}`);
+  expect(await s.notice()).toBe(`Some checks could not run on: notes. ${why("check/paper-notes.pdffonts.txt")}`);
   s.edit("check.json", data => { data.sourceTreeSha256 = "0".repeat(64); });
-  expect(await s.notice()).toBe("The findings are from an earlier build; run Rebuild and check. Some checks could not run on: notes. " + why);
+  expect(await s.notice()).toBe("The findings are from an earlier build; run Rebuild and check. Some checks could not run on: notes. " + why("check/paper-notes.pdffonts.txt"));
+  // ChkTeX reads the shared sources once, so its failure concerns every PDF.
+  s.state.missing = "check/paper-main.chktex.txt";
+  await s.cli("check");
+  expect(await s.notice()).toBe(`Some checks could not run on: main, notes. ${why(s.state.missing)}`);
   // Without the .aux no float check ran, even when the project names no expected float. The log and the recorder file
   // are left out of the output when they are over their size caps.
   for (const missing of ["aux/paper-notes.aux", "log/paper-notes.log", "deps/paper-notes.fls"]) {
     s.state.missing = missing;
     await s.cli("check");
-    expect([missing, await s.notice()]).toEqual([missing, `Some checks could not run on: notes. ${why}`]);
+    expect([missing, await s.notice()]).toEqual([missing, `Some checks could not run on: notes. ${why(missing)}`]);
   }
 });
 
@@ -652,8 +656,19 @@ test("#61 AC3: a source over the read limit leaves every PDF partly checked, and
   expect(s.state.err).not.toContain("source checks skipped");
   writeFileSync(join(s.root, "chapter.tex"), `\\vspace{-1cm}\n${"%".repeat(8 << 20)}`);
   expect(await s.cli("check")).toBe(0);
-  expect(await s.notice()).toBe(`Some checks could not run on: main, notes. ${why}`);
+  expect(await s.notice()).toBe(`Some checks could not run on: main, notes. ${why("chapter.tex")}`);
   expect(s.state.err).toContain("the source checks skipped chapter.tex");
+  // A locked file whose hash could not be computed is skipped too; one that differs was checked.
+  writeFileSync(join(s.root, "chapter.tex"), "Text.\n");
+  const toml = readFileSync(join(s.root, "atex.toml"), "utf8");
+  writeFileSync(join(s.root, "atex.toml"), `${toml}lockedFiles = ["style.sty"]\n[venue.lockedSha256]\n"style.sty" = "${"0".repeat(64)}"\n`);
+  writeFileSync(join(s.root, "style.sty"), "changed\n");
+  await s.cli("check");
+  expect(await s.notice()).toBeUndefined();
+  writeFileSync(join(s.root, "style.sty"), "%".repeat((8 << 20) + 1));
+  await s.cli("check");
+  expect(await s.notice()).toBe(`Some checks could not run on: main, notes. ${why("style.sty")}`);
+  expect(s.state.err).toContain("the source checks skipped style.sty");
 });
 
 test.skipIf(process.getuid?.() === 0)("#61 AC1: a check is not current for PDFs that a failed replacement left in place", async () => {
@@ -700,11 +715,24 @@ test("#61 AC2: a single-output report from before the checked list keeps its mea
   const { checked, ...legacy } = JSON.parse(readFileSync(path, "utf8"));
   expect(checked).toEqual([{ variant: "default", sha256: legacy.pdfSha256, complete: true }]);
   const p = await provider(s.env);
-  const current = async (report: object) => {
+  const build = async (report: object) => {
     writeFileSync(path, JSON.stringify(report));
-    return (await p.snapshot({ after: 0, panel: "build" }) as { byProject: Record<string, { checkCurrent: boolean }> }).byProject[s.id]!.checkCurrent;
+    return (await p.snapshot({ after: 0, panel: "build" }) as { byProject: Record<string, { checkCurrent: boolean | null; checkNotice?: string }> }).byProject[s.id]!;
   };
+  const current = async (report: object) => (await build(report)).checkCurrent;
   expect(await current(legacy)).toBe(true);
   expect(await current({ ...legacy, pdfSha256: "0".repeat(64) })).toBe(false);
   expect(await current({ ...legacy, sourceTreeSha256: undefined })).toBe(false);
+  expect(await build({ ...legacy, incomplete: ["nav/paper.nav"] })).toMatchObject({ checkCurrent: true, checkNotice: `Some checks could not run. ${why("nav/paper.nav")}` });
+  // With the checked list, both records of a single PDF still need to name a file, though the names may differ (--out).
+  for (const [file, key] of [["result.json", "path"], ["receipt.json", "name"]] as const) {
+    const stored = join(path, "..", file), saved = readFileSync(stored, "utf8"), data = JSON.parse(saved);
+    data.outputs[0][key] = "other.pdf";
+    writeFileSync(stored, JSON.stringify(data));
+    expect([file, await current({ ...legacy, checked })]).toEqual([file, true]);
+    delete data.outputs[0][key];
+    writeFileSync(stored, JSON.stringify(data));
+    expect([file, await current({ ...legacy, checked })]).toEqual([file, null]);
+    writeFileSync(stored, saved);
+  }
 });

@@ -94,14 +94,14 @@ function digests(list: unknown): Map<string, string> | null {
 /**
  * Whether the receipt names the PDFs of the last build. A build writes result.json before it replaces the PDFs, so after
  * a failed replacement the project still holds the PDFs, and the receipt, of an earlier build.
- * Several PDFs keep the names the container gave them, each its own; a single one may have any name (--out).
+ * Several PDFs keep the names the container gave them, each its own; a single one may have any name (--out), but needs one.
  */
 function published(view: ProjectView): boolean | null {
   const tree = view.receipt?.sourceTreeSha256, built = view.result?.sourceTreeSha256, list: unknown = view.receipt?.outputs;
   if (tree == null || built == null || !Array.isArray(list)) return null;
   if (tree !== built) return false;
   const outputs: { path?: unknown; sha256: string }[] = view.result!.outputs;
-  const name = (value: unknown) => outputs.length === 1 ? "" : typeof value === "string" ? basename(value) : null;
+  const name = (value: unknown) => typeof value !== "string" || !value ? null : outputs.length === 1 ? "" : basename(value);
   const have = new Map(list.map(output => [name(output?.name), output?.sha256 as unknown]));
   if (list.length !== outputs.length || have.size !== list.length || ![...have.values()].every(isDigest)) return null;
   const names = new Set(outputs.map(output => name(output.path)));
@@ -141,15 +141,19 @@ function checkCurrent(view: ProjectView): boolean | null {
   return same && sameTree && now.size === then.size && [...now.keys()].every(variant => then.has(variant)) ? true : null;
 }
 
-/** What the Build panel says above the findings when they do not cover every PDF of the last build. */
+/** What the Build panel says above the findings when they do not cover every PDF of the last build, or not all of it. */
 function checkNotice(view: ProjectView): string | undefined {
   const current = checkCurrent(view);
   const checked = view.check && digests(view.check.checked) ? view.check.checked! : [];
   const partial = checked.filter(pdf => pdf.complete === false).map(pdf => pdf.variant);
+  const list: unknown = view.check?.incomplete;
+  const unusable = Array.isArray(list) ? list.filter(entry => typeof entry === "string") : [];
+  // A report from before issue #61 lists what was unusable, but not which PDFs it concerns.
+  const older = view.check?.checked === undefined && view.check?.status !== "build-failed" && unusable.length > 0;
   return [
     current === false ? "The findings are from an earlier build; run Rebuild and check." : "",
     current === null ? "It is not known whether the findings match every PDF of the last build; run Rebuild and check." : "",
-    partial.length ? `Some checks could not run on: ${partial.join(", ")}. A log, a tool output or a source file was missing, unreadable or over its size limit; run atex check in a terminal to see which, then Rebuild and check.` : "",
+    partial.length || older ? `Some checks could not run${partial.length ? ` on: ${partial.join(", ")}` : ""}.${unusable.length ? ` Missing or unusable: ${unusable.join(", ")}.` : ""} The README lists what to do for each under "Checks that could not run".` : "",
   ].filter(Boolean).join(" ") || undefined;
 }
 

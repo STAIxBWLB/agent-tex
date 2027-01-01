@@ -198,6 +198,17 @@ overfullPt = 5
 
 Never sent, whatever the rules say: `.git`, `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ecdsa*`, `id_ed25519*`, `.npmrc`, `.netrc`. Also left out by default: `node_modules`, LaTeX intermediates (`.bbl` is kept) and the output PDFs. A symlink leaving the project fails the build before any container starts.
 
+### Checks that could not run
+
+`atex check --json` lists under `incomplete` what the checks could not use, and the console's Build panel shows the same list:
+
+- `check/...`, `aux/...`: a tool output was missing or its tool failed. Run `atex check` again; if it repeats, run `atex env check`.
+- `log/...`, `deps/...`: the build's log or recorder file was missing or over its size limit. Run `atex check` again; if it repeats, reduce what the document writes to its log.
+- `nav/...`: the deck wrote no usable Beamer navigation file, so pages have no frame numbers. Let Beamer write its `.nav` file.
+- `float-placement`: the PDF gives no page for the references to figures and tables. `atex floats --json` shows each one.
+- `layout-override`: the project's sources could not be listed. Run `atex check` again.
+- A file of the project: it was unreadable or over 8 MiB. Make it a readable file below that size, or split it.
+
 ### Executors and caches
 
 Executor selection follows `atex build --executor NAME`, `ATEX_EXECUTOR`, the user config's `defaultExecutor`, then a running local Docker-compatible runtime or Apple `container`. Use `docker`, `podman`, `nerdctl`, or `container` to select a local runtime explicitly.

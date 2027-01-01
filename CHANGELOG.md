@@ -6,7 +6,7 @@
 - `atex template add` from an HTTPS URL still refuses a compressed file that was cut off; Bun 1.5 on its own reads one as complete.
 - `atex template add` from an HTTPS URL now refuses (exit 3) a gzip response with extra non-zero bytes after its end; they were ignored before. Serve the file without them.
 - `atex template add` from an HTTPS URL now also limits the compressed size of a response to twice the file's limit plus 1 KiB (exit 2). Ordinary compression stays far below it; a file compressed in very many tiny pieces can exceed it.
-- The console's Build panel compares the last `atex check` with every PDF of the last build, so a change in only one variant (such as speaker notes) marks the findings as from an earlier build. It also says when that cannot be told, as for a check of several PDFs made by an earlier atex, and names the variants on which some checks could not run.
+- The console's Build panel compares the last `atex check` with every PDF of the last build, so a change in only one variant (such as speaker notes) marks the findings as from an earlier build. It also says when that cannot be told, as for a check of several PDFs made by an earlier atex, and names the variants on which some checks could not run and what was missing. `incomplete` in `atex check --json` now also lists a missing log or recorder file and a project file that could not be read.
 
 ## [0.4.4] - 2026-12-25
 

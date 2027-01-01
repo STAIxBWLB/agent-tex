@@ -38,7 +38,7 @@ export interface CheckReport {
   findings: Finding[];
   /** Log errors of a failed build, which stop the PDF checks. */
   errors: Diagnostic[];
-  /** Tool outputs that were missing or unreadable; the codes that depend on them are reported as findings too. */
+  /** What the checks could not use: tool outputs (the codes that depend on them are reported as findings too), logs, recorder files, project files, or `float-placement`. */
   incomplete: string[];
 }
 
@@ -154,7 +154,8 @@ export function analyze(input: CheckInput): CheckReport {
     const toolFailed = !tool ? false : exit === undefined ? true : entry.endsWith(".chktex.txt") ? ![0, 1, 2].includes(exit) : exit !== 0;
     if (t !== null && valid(t) && !toolFailed) return;
     incomplete.push(entry);
-    input.partial?.add(n);
+    // ChkTeX reads the sources all variants share, and runs once.
+    for (const name of entry.endsWith(".chktex.txt") ? names : [n]) input.partial?.add(name);
     const why = t === null ? "missing from the container output" : toolFailed ? `from a tool that ${exit === 124 ? "timed out" : exit === 127 ? "is not in the image" : exit === undefined ? "reported no exit code" : `exited ${exit}`}` : "unreadable";
     for (const code of codes) add({ code, file: null, line: null, variant, message: `could not check: ${entry} is ${why}; ${NEXT}` });
   };
@@ -278,7 +279,7 @@ export function analyze(input: CheckInput): CheckReport {
     const locked = new Set(venue.lockedFiles);
     let files: string[] = [];
     try { files = input.texFiles(); }
-    catch (error) { add({ code: "layout-override", file: null, line: null, message: `could not list the project sources (${(error as Error).message}); rerun atex check` }); }
+    catch (error) { add({ code: "layout-override", file: null, line: null, message: `could not list the project sources (${(error as Error).message}); rerun atex check` }); incomplete.push("layout-override"); for (const n of names) input.partial?.add(n); }
     for (const file of files) {
       if (locked.has(file)) continue;
       const tex = input.read(file);
@@ -314,7 +315,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
     cwd: io.cwd ?? process.cwd(), main, executor, json, env: io.env, job: { check: true },
     after: (ctx: AfterBuild) => {
       const partial = new Set<string>();
-      // A source that is in the project but could not be read, such as one over SOURCE_MAX: the source checks skipped it.
+      // A project file that is there but could not be read, such as one over SOURCE_MAX: the source checks skipped it.
       const unread = new Set<string>();
       const reader = projectReader(ctx.cfg.root);
       const source = (rel: string) => {
@@ -322,18 +323,30 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
         if (text === null && existsSync(join(ctx.cfg.root, rel))) unread.add(rel);
         return text;
       };
+      const bytes = projectBytes(ctx.cfg.root);
+      const raw = (rel: string) => {
+        const data = bytes(rel);
+        if (typeof data === "string" && existsSync(join(ctx.cfg.root, rel))) unread.add(rel);
+        return data;
+      };
       const report = analyze({ partial, cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: source, requireEvidence: true,
-        texFiles: () => projectTexFiles(ctx.cfg), readBytes: projectBytes(ctx.cfg.root) });
+        texFiles: () => projectTexFiles(ctx.cfg), readBytes: raw });
       // Kept for the console (issue #13): the report, and the word boxes of the first output for the text under a note.
       const names = jobnames({ v: 1, main: ctx.cfg.main, engine: "pdflatex", variants: ctx.cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false });
       const bbox = ctx.files.get(`check/${names[0]}.bbox.html`);
-      // Each PDF this check read, so that a later change in any of them makes the report stale (issue #61).
-      // A log or recorder file over its size cap is left out of the container output, and the checks that read it with it.
+      // A file over its size cap is left out of the container output, and the checks that read it with it: the log and
+      // recorder checks, and for a paper the float checks.
+      if (ctx.ok) for (const n of names) for (const entry of [`log/${n}.log`, `deps/${n}.fls`, ...(ctx.cfg.slides ? [] : [`aux/${n}.aux`])]) {
+        if (ctx.files.has(entry)) continue;
+        if (!report.incomplete.includes(entry)) report.incomplete.push(entry);
+        partial.add(n);
+      }
       // The source checks cover all PDFs together, so a source they skipped leaves every PDF partly checked.
-      const read = (n: string) => !unread.size && ctx.files.has(`log/${n}.log`) && ctx.files.has(`deps/${n}.fls`);
+      if (unread.size) { report.incomplete.push(...unread); for (const n of names) partial.add(n); }
+      // Each PDF this check read, so that a later change in any of them makes the report stale (issue #61).
       const checked = !ctx.ok ? [] : names.flatMap((n, i): CheckedPdf[] => {
         const output = ctx.result.outputs.find(o => o.path === `out/${n}.pdf`);
-        return output ? [{ variant: ctx.cfg.variants[i]?.name ?? "default", sha256: output.sha256, complete: !partial.has(n) && read(n) }] : [];
+        return output ? [{ variant: ctx.cfg.variants[i]?.name ?? "default", sha256: output.sha256, complete: !partial.has(n) }] : [];
       });
       // Publish the boxes before their metadata. Readers verify the digest against the metadata they opened.
       const bboxSha256 = bbox ? createHash("sha256").update(bbox).digest("hex") : null;
