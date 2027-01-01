@@ -6,6 +6,7 @@
 - `atex template add` from an HTTPS URL still refuses a compressed file that was cut off; Bun 1.5 on its own reads one as complete.
 - `atex template add` from an HTTPS URL now refuses (exit 3) a gzip response with extra non-zero bytes after its end; they were ignored before. Serve the file without them.
 - `atex template add` from an HTTPS URL now also limits the compressed size of a response to twice the file's limit plus 1 KiB (exit 2). Ordinary compression stays far below it; a file compressed in very many tiny pieces can exceed it.
+- Releases carry `atex` as a compiled executable for macOS arm64 and Linux x64, with checksums; the npm package is unchanged. The executable registers itself as the MCP server, and refuses to link the skill (`atex setup <agent>`, `atex skill export --install`) or register the console plugin (`atex setup console`), because those files are not on disk; the refusal names what to run instead (#60).
 
 ## [0.4.4] - 2026-12-25
 
