@@ -44,6 +44,11 @@ export function renderError(what: string, next: string, stream: OutputStream = {
     .map(line => paint(line, color)).join("\n") + "\n";
 }
 
+/** A problem that does not fail the command, for stderr. */
+export function renderWarning(what: string, next: string, stream: OutputStream = {}, tool = "atex"): string {
+  return render(reportFor(stream).bullet("warn", `${tool}: ${what}`).next(next), stream);
+}
+
 export function colorError(flag: string | undefined): Error | undefined {
   const result = resolveColor(flag, { isTTY: false }, "atex");
   return result instanceof Error ? result : undefined;

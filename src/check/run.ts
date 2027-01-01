@@ -12,7 +12,7 @@ import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
 import { readBounded, type Config } from "../config.ts";
 import { scan } from "../snapshot.ts";
 import { parseLog, type Diagnostic } from "../log/parse.ts";
-import { renderCheck } from "../output.ts";
+import { renderCheck, renderWarning } from "../output.ts";
 import { jobnames } from "../protocol.ts";
 import type { CheckCode } from "./codes.ts";
 import { bboxPages, layoutOverrides, lockedFileFindings, pdfVenueFindings } from "./venue.ts";
@@ -335,9 +335,11 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       const names = jobnames({ v: 1, main: ctx.cfg.main, engine: "pdflatex", variants: ctx.cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false });
       const bbox = ctx.files.get(`check/${names[0]}.bbox.html`);
       // A file over its size cap is left out of the container output, and the checks that read it with it: the log and
-      // recorder checks, and for a paper the float checks.
-      if (ctx.ok) for (const n of names) for (const entry of [`log/${n}.log`, `deps/${n}.fls`, ...(ctx.cfg.slides ? [] : [`aux/${n}.aux`])]) {
-        if (ctx.files.has(entry)) continue;
+      // recorder checks, and for a paper the float checks. A failed build may never have written one, so only those the
+      // container reports as left out count there.
+      const omitted = new Set(ctx.result.omitted.map(o => o.path));
+      for (const n of names) for (const entry of [`log/${n}.log`, `deps/${n}.fls`, ...(ctx.cfg.slides ? [] : [`aux/${n}.aux`])]) {
+        if (ctx.files.has(entry) || !(ctx.ok || omitted.has(entry))) continue;
         if (!report.incomplete.includes(entry)) report.incomplete.push(entry);
         partial.add(n);
       }
@@ -358,7 +360,10 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       } catch (error) {
         return fail({ ...io, tool: "atex check", json }, 3, `checked, but could not keep check.json and bbox.html in ${ctx.last} for the console (${(error as NodeJS.ErrnoException).code})`, `check that ${ctx.cfg.stateDir} is writable, or set XDG_STATE_HOME`);
       }
-      if (unread.size) fail({ ...io, tool: "atex check", json }, 0, `the source checks skipped ${[...unread].join(", ")}`, `make each one a readable file of at most ${SOURCE_MAX} bytes, then rerun atex check`);
+      if (unread.size) {
+        const message = `the source checks skipped ${[...unread].join(", ")}`, next = `make each one a readable file of at most ${SOURCE_MAX} bytes, then rerun atex check`;
+        io.err(json ? `atex check: ${message}\n  next: ${next}\n` : renderWarning(message, next, io.stderr, "atex check"));
+      }
       io.out(json ? `${JSON.stringify(report)}\n` : renderCheck(report, join(ctx.last, "log"), io.stdout ?? {}));
       return report.status === "ok" ? 0 : 1;
     },

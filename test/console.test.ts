@@ -29,15 +29,16 @@ const BBOX = '<page width="600" height="800"><word xMin="60" yMin="80" xMax="120
 const LOG = "(./paper.tex\nLaTeX Warning: Reference `sec:x' on page 1 undefined on input line 3.\n)";
 
 /** The container stand-in: a two-page PDF whose bytes change with `build`, check outputs, and render PNGs. */
-function runner(state: { build: number; fail?: boolean }): Runner {
+function runner(state: { build: number; fail?: boolean; omit?: string[] }): Runner {
   return async (_argv, input) => {
     const parts: Uint8Array[] = [];
     await input(async c => { parts.push(c); });
     const job = JSON.parse(new TextDecoder().decode(readTar(Buffer.concat(parts), () => Infinity).get(".atex/job.json")!)) as Job;
     const name = jobnames(job)[0]!;
     if (state.fail) {
-      const failed = { v: 1, status: "failed", steps: [{ name: "latexmk", exitCode: 1, seconds: 1, upToDate: false }], outputs: [], omitted: [] };
-      return { code: 1, stdout: tar([["result.json", enc.encode(JSON.stringify(failed))], [`log/${name}.log`, enc.encode(LOG)]]) };
+      const failed = { v: 1, status: "failed", steps: [{ name: "latexmk", exitCode: 1, seconds: 1, upToDate: false }], outputs: [], omitted: (state.omit ?? []).map(path => ({ path, bytes: 2, cap: 1, next: "write less" })) };
+      const log: [string, Uint8Array][] = state.omit?.includes(`log/${name}.log`) ? [] : [[`log/${name}.log`, enc.encode(LOG)]];
+      return { code: 1, stdout: tar([["result.json", enc.encode(JSON.stringify(failed))], ...log]) };
     }
     const pdf = enc.encode(`%PDF-1.5 build ${state.build}`);
     const files: [string, Uint8Array][] = [[`out/${name}.pdf`, pdf], [`log/${name}.log`, enc.encode(LOG)], [`deps/${name}.fls`, enc.encode("")]];
@@ -53,7 +54,7 @@ function setup(mainFile = "paper.tex") {
   const home = project({ [`work/${mainFile}`]: "\\documentclass{article}\n\\begin{document}\nSee \\ref{sec:x}.\n\\end{document}\n" });
   const root = join(home, "work");
   const env = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), AGENTHUB_HOME: join(home, "agenthub") };
-  const state = { build: 1, fail: false };
+  const state: { build: number; fail: boolean; omit?: string[] } = { build: 1, fail: false };
   const out: string[] = [];
   const err: string[] = [];
   const io: Io = { out: t => { out.push(t); }, err: t => { err.push(t); }, exec: async () => ({ code: 1, stdout: "", stderr: "" }), run: runner(state), cli: "docker", cwd: root, env };
@@ -704,6 +705,12 @@ test("#61 AC4: after a check whose compile failed, the notice names the skipped 
   expect((await s.cli("check")).code).toBe(1);
   expect(await build()).toMatchObject({ checkCurrent: true });
   expect((await build()).checkNotice).toBeUndefined();
+  // A log or recorder file the container left out for its size is named too; one it never wrote is not.
+  s.state.omit = ["log/paper.log", "deps/paper.fls"];
+  const left = await s.cli("check");
+  expect([left.code, left.json.status, left.json.incomplete]).toEqual([1, "build-failed", s.state.omit]);
+  expect(await build()).toMatchObject({ checkCurrent: true, checkNotice: `Some checks could not run. ${why(...s.state.omit)}` });
+  s.state.omit = undefined;
   const source = join(s.root, "paper.tex");
   writeFileSync(source, `${readFileSync(source, "utf8")}${"%".repeat(8 << 20)}`);
   expect((await s.cli("check")).code).toBe(1);
@@ -765,6 +772,16 @@ test("#61 AC2: a single-output report from before the checked list keeps its mea
   expect(await current({ ...legacy, pdfSha256: "0".repeat(64) })).toBe(false);
   expect(await current({ ...legacy, sourceTreeSha256: undefined })).toBe(false);
   expect(await build({ ...legacy, incomplete: ["nav/paper.nav"] })).toMatchObject({ checkCurrent: true, checkNotice: `Some checks could not run. ${why("nav/paper.nav")}` });
+  // A receipt with another digest is from an earlier build: the last one's PDF was not put in place.
+  const receipt = join(path, "..", "receipt.json"), kept = readFileSync(receipt, "utf8"), other = JSON.parse(kept);
+  other.outputs[0].sha256 = "0".repeat(64);
+  writeFileSync(receipt, JSON.stringify(other));
+  expect(await current(legacy)).toBe(false);
+  writeFileSync(receipt, kept);
+  const result = join(path, "..", "result.json"), last = readFileSync(result, "utf8");
+  rmSync(result);
+  expect(await current({ ...legacy, checked })).toBe(null);
+  writeFileSync(result, last);
   // With the checked list, both records of a single PDF still need to name a file, though the names may differ (--out).
   for (const [file, key] of [["result.json", "path"], ["receipt.json", "name"]] as const) {
     const stored = join(path, "..", file), saved = readFileSync(stored, "utf8"), data = JSON.parse(saved);

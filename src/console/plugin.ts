@@ -125,13 +125,15 @@ function legacySingle(check: NonNullable<ProjectView["check"]>, output: { varian
  */
 function checkCurrent(view: ProjectView): boolean | null {
   const { check, result } = view;
-  if (!check || !result) return false;
+  if (!check) return false;
+  if (!result) return null;
   if (result.status !== "ok") return result.buildId != null && check.buildId === result.buildId;
   const sameTree = check.sourceTreeSha256 != null && result.sourceTreeSha256 != null ? check.sourceTreeSha256 === result.sourceTreeSha256 : null;
   const now = digests(result.outputs);
   if (check.checked === undefined && now?.size === 1 && legacySingle(check, result.outputs[0]!, view.receipt)) {
     // A receipt of several PDFs is from an earlier build, whatever its first one is.
-    return sameTree === true && view.receipt?.outputs?.length === 1 && check.pdfSha256 != null && check.pdfSha256 === currentPdf(view);
+    // A definite difference from the receipt means the last build's PDF was not put in place.
+    return published(view) !== false && sameTree === true && view.receipt?.outputs?.length === 1 && check.pdfSha256 != null && check.pdfSha256 === currentPdf(view);
   }
   if (check.status === "build-failed" || sameTree === false) return false;
   const then = Array.isArray(check.checked) && check.checked.every(pdf => typeof pdf?.complete === "boolean") ? digests(check.checked) : null;

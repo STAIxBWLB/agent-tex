@@ -220,7 +220,7 @@ Never sent, whatever the rules say: `.git`, `.env*`, `*.pem`, `*.key`, `*.p12`, 
 `atex check --json` lists under `incomplete` what the checks could not use, and the console's Build panel shows the same list:
 
 - `check/...`, `aux/...`: a tool output was missing or its tool failed. Run `atex check` again; if it repeats, run `atex env check`.
-- `log/...`: the build's log was missing or over its size limit. Run `atex check` again; if it repeats, reduce what the document writes to its log.
+- `log/...`: the build's log was missing or over its size limit. Run `atex check` again; if it repeats, reduce what the document writes to its log. After a failed compile, fix that error first; a long error log is often its result.
 - `deps/...`: the recorder file, which lists the files the build read, was missing or over its size limit. Run `atex check` again; if it repeats, reduce the number of files the document reads.
 - `nav/...`: the deck wrote no usable Beamer navigation file, so pages have no frame numbers. Let Beamer write its `.nav` file.
 - `float-placement`: the PDF gives no page for the references to figures and tables. `atex floats --json` shows each one for the first PDF; to see another variant, put it first under `[[variants]]` and build again.
