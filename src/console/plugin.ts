@@ -94,7 +94,7 @@ function digests(list: unknown): Map<string, string> | null {
 /**
  * Whether the receipt names the PDFs of the last build. A build writes result.json before it replaces the PDFs, so after
  * a failed replacement the project still holds the PDFs, and the receipt, of an earlier build.
- * Several PDFs keep the names the container gave them; a single one may have any name (--out).
+ * Several PDFs keep the names the container gave them, each its own; a single one may have any name (--out).
  */
 function published(view: ProjectView): boolean | null {
   const tree = view.receipt?.sourceTreeSha256, built = view.result?.sourceTreeSha256, list: unknown = view.receipt?.outputs;
@@ -104,7 +104,8 @@ function published(view: ProjectView): boolean | null {
   const name = (value: unknown) => outputs.length === 1 ? "" : typeof value === "string" ? basename(value) : null;
   const have = new Map(list.map(output => [name(output?.name), output?.sha256 as unknown]));
   if (list.length !== outputs.length || have.size !== list.length || ![...have.values()].every(isDigest)) return null;
-  if (!outputs.every(output => have.has(name(output.path)))) return null;
+  const names = new Set(outputs.map(output => name(output.path)));
+  if (names.size !== outputs.length || names.has(null) || ![...names].every(path => have.has(path))) return null;
   return outputs.every(output => have.get(name(output.path)) === output.sha256);
 }
 
@@ -127,7 +128,10 @@ function checkCurrent(view: ProjectView): boolean | null {
   if (result.status !== "ok") return result.buildId != null && check.buildId === result.buildId;
   const sameTree = check.sourceTreeSha256 != null && result.sourceTreeSha256 != null ? check.sourceTreeSha256 === result.sourceTreeSha256 : null;
   const now = digests(result.outputs);
-  if (check.checked === undefined && now?.size === 1 && legacySingle(check, result.outputs[0]!)) return sameTree === true && check.pdfSha256 != null && check.pdfSha256 === currentPdf(view);
+  if (check.checked === undefined && now?.size === 1 && legacySingle(check, result.outputs[0]!)) {
+    // A receipt of several PDFs is from an earlier build, whatever its first one is.
+    return sameTree === true && view.receipt?.outputs?.length === 1 && check.pdfSha256 != null && check.pdfSha256 === currentPdf(view);
+  }
   if (check.status === "build-failed" || sameTree === false) return false;
   const then = Array.isArray(check.checked) && check.checked.every(pdf => typeof pdf?.complete === "boolean") ? digests(check.checked) : null;
   if (!now || !then) return null;
@@ -145,7 +149,7 @@ function checkNotice(view: ProjectView): string | undefined {
   return [
     current === false ? "The findings are from an earlier build; run Rebuild and check." : "",
     current === null ? "It is not known whether the findings match every PDF of the last build; run Rebuild and check." : "",
-    partial.length ? `Some checks could not run on: ${partial.join(", ")}.` : "",
+    partial.length ? `Some checks could not run on: ${partial.join(", ")}. A log, a tool output or a source file was missing, unreadable or over its size limit; run atex check in a terminal to see which, then Rebuild and check.` : "",
   ].filter(Boolean).join(" ") || undefined;
 }
 

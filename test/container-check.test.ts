@@ -93,7 +93,7 @@ describe.skipIf(!IMAGE)("the console's check state over several real PDFs (issue
   test("AC1/AC3: a check records each PDF, and an edited speaker note makes it stale although the slides PDF is the same", async () => {
     const home = project({
       "work/talk.tex": "\\documentclass{beamer}\n\\begin{document}\n\\begin{frame}{One}Text\\note{First note.}\\end{frame}\n\\end{document}\n",
-      "work/atex.toml": '[[variants]]\nname = "slides"\n[[variants]]\nname = "notes"\n',
+      "work/atex.toml": 'date = "2026-01-01"\n[[variants]]\nname = "slides"\n[[variants]]\nname = "notes"\n',
     });
     const root = join(home, "work");
     const own = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), AGENTHUB_HOME: join(home, "agenthub") };

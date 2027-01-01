@@ -314,14 +314,23 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
     cwd: io.cwd ?? process.cwd(), main, executor, json, env: io.env, job: { check: true },
     after: (ctx: AfterBuild) => {
       const partial = new Set<string>();
-      const report = analyze({ partial, cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: projectReader(ctx.cfg.root), requireEvidence: true,
+      // A source that is in the project but could not be read, such as one over SOURCE_MAX: the source checks skipped it.
+      const unread = new Set<string>();
+      const reader = projectReader(ctx.cfg.root);
+      const source = (rel: string) => {
+        const text = reader(rel);
+        if (text === null && existsSync(join(ctx.cfg.root, rel))) unread.add(rel);
+        return text;
+      };
+      const report = analyze({ partial, cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: source, requireEvidence: true,
         texFiles: () => projectTexFiles(ctx.cfg), readBytes: projectBytes(ctx.cfg.root) });
       // Kept for the console (issue #13): the report, and the word boxes of the first output for the text under a note.
       const names = jobnames({ v: 1, main: ctx.cfg.main, engine: "pdflatex", variants: ctx.cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false });
       const bbox = ctx.files.get(`check/${names[0]}.bbox.html`);
       // Each PDF this check read, so that a later change in any of them makes the report stale (issue #61).
       // A log or recorder file over its size cap is left out of the container output, and the checks that read it with it.
-      const read = (n: string) => ctx.files.has(`log/${n}.log`) && ctx.files.has(`deps/${n}.fls`);
+      // The source checks cover all PDFs together, so a source they skipped leaves every PDF partly checked.
+      const read = (n: string) => !unread.size && ctx.files.has(`log/${n}.log`) && ctx.files.has(`deps/${n}.fls`);
       const checked = !ctx.ok ? [] : names.flatMap((n, i): CheckedPdf[] => {
         const output = ctx.result.outputs.find(o => o.path === `out/${n}.pdf`);
         return output ? [{ variant: ctx.cfg.variants[i]?.name ?? "default", sha256: output.sha256, complete: !partial.has(n) && read(n) }] : [];
@@ -336,6 +345,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       } catch (error) {
         return fail({ ...io, tool: "atex check", json }, 3, `checked, but could not keep check.json and bbox.html in ${ctx.last} for the console (${(error as NodeJS.ErrnoException).code})`, `check that ${ctx.cfg.stateDir} is writable, or set XDG_STATE_HOME`);
       }
+      if (unread.size) fail({ ...io, tool: "atex check", json }, 0, `the source checks skipped ${[...unread].join(", ")}`, `make each one a readable file of at most ${SOURCE_MAX} bytes, then rerun atex check`);
       io.out(json ? `${JSON.stringify(report)}\n` : renderCheck(report, join(ctx.last, "log"), io.stdout ?? {}));
       return report.status === "ok" ? 0 : 1;
     },

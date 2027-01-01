@@ -501,6 +501,8 @@ test("render through an output alias keeps the default render manifest current",
   expect(review.pages.map(page => page.label)).toEqual(["p. 2"]);
 });
 
+const why = "A log, a tool output or a source file was missing, unreadable or over its size limit; run atex check in a terminal to see which, then Rebuild and check.";
+
 /** Two-output projects (issue #61): a successful check of `paper-main.pdf` and `paper-notes.pdf`, then edits of its stored state. */
 async function twoOutputs() {
   const home = project({
@@ -509,7 +511,7 @@ async function twoOutputs() {
   });
   const root = join(home, "work"), id = projectId(root);
   const env = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), AGENTHUB_HOME: join(home, "agenthub") };
-  const state = { notes: "notes 1", missing: "" };
+  const state = { notes: "notes 1", missing: "", err: "" };
   const run: Runner = async (_argv, input) => {
     const parts: Uint8Array[] = [];
     await input(async c => { parts.push(c); });
@@ -534,7 +536,7 @@ async function twoOutputs() {
     const result = { v: 1, status: "ok", steps, outputs, omitted: [], ...(job.check ? { tools } : {}) };
     return { code: 0, stdout: tar([["result.json", enc.encode(JSON.stringify(result))], ...files]) };
   };
-  const io: Io = { out: () => {}, err: () => {}, exec: async () => ({ code: 1, stdout: "", stderr: "" }), run, cli: "docker", cwd: root, env };
+  const io: Io = { out: () => {}, err: text => { state.err += text; }, exec: async () => ({ code: 1, stdout: "", stderr: "" }), run, cli: "docker", cwd: root, env };
   const cli = (...args: string[]) => main([...args, "--json"], io);
   const last = (name: string) => join(env.XDG_STATE_HOME, "atex", "projects", id, "last", name);
   const edit = (name: string, change: (data: any) => void) => {
@@ -593,6 +595,8 @@ test("#61 AC2: missing, duplicate, malformed or legacy multi-output identity is 
     ["check.json", data => { data.status = "build-failed"; }, false],
     ["result.json", data => { data.outputs.pop(); }, null],
     ["result.json", data => { data.outputs[1].variant = data.outputs[0].variant; }, null],
+    ["result.json", data => { data.outputs[1].path = data.outputs[0].path; }, null],
+    ["result.json", data => { delete data.outputs[1].path; }, null],
     ["receipt.json", data => { data.outputs.pop(); }, null],
     ["receipt.json", data => { data.outputs[1] = null; }, null],
     ["receipt.json", data => { data.outputs[1].name = data.outputs[0].name; }, null],
@@ -627,16 +631,29 @@ test("#61 AC3: a PDF whose evidence is missing is recorded and shown as not full
   const { checked } = JSON.parse(readFileSync(s.last("check.json"), "utf8"));
   expect(checked.map((c: { variant: string; complete: boolean }) => [c.variant, c.complete])).toEqual([["main", true], ["notes", false]]);
   expect(await s.current()).toBe(true);
-  expect(await s.notice()).toBe("Some checks could not run on: notes.");
+  expect(await s.notice()).toBe(`Some checks could not run on: notes. ${why}`);
   s.edit("check.json", data => { data.sourceTreeSha256 = "0".repeat(64); });
-  expect(await s.notice()).toBe("The findings are from an earlier build; run Rebuild and check. Some checks could not run on: notes.");
+  expect(await s.notice()).toBe("The findings are from an earlier build; run Rebuild and check. Some checks could not run on: notes. " + why);
   // Without the .aux no float check ran, even when the project names no expected float. The log and the recorder file
   // are left out of the output when they are over their size caps.
   for (const missing of ["aux/paper-notes.aux", "log/paper-notes.log", "deps/paper-notes.fls"]) {
     s.state.missing = missing;
     await s.cli("check");
-    expect([missing, await s.notice()]).toEqual([missing, "Some checks could not run on: notes."]);
+    expect([missing, await s.notice()]).toEqual([missing, `Some checks could not run on: notes. ${why}`]);
   }
+});
+
+test("#61 AC3: a source over the read limit leaves every PDF partly checked, and the command names it", async () => {
+  const s = await twoOutputs();
+  writeFileSync(join(s.root, "atex.toml"), `${readFileSync(join(s.root, "atex.toml"), "utf8")}[venue]\nlayoutLock = true\n`);
+  writeFileSync(join(s.root, "chapter.tex"), "\\vspace{-1cm}\n");
+  expect(await s.cli("check")).toBe(1);
+  expect(await s.notice()).toBeUndefined();
+  expect(s.state.err).not.toContain("source checks skipped");
+  writeFileSync(join(s.root, "chapter.tex"), `\\vspace{-1cm}\n${"%".repeat(8 << 20)}`);
+  expect(await s.cli("check")).toBe(0);
+  expect(await s.notice()).toBe(`Some checks could not run on: main, notes. ${why}`);
+  expect(s.state.err).toContain("the source checks skipped chapter.tex");
 });
 
 test.skipIf(process.getuid?.() === 0)("#61 AC1: a check is not current for PDFs that a failed replacement left in place", async () => {
@@ -666,6 +683,11 @@ test("#61 AC2: a report of two PDFs from before the checked list stays unknown w
   expect(await s.current()).toBe(null);
   s.edit("check.json", data => { data.incomplete = []; });
   expect(await s.current()).toBe(true);
+  // A receipt that still names two PDFs is from the build before, even when its first PDF is the same.
+  const one = readFileSync(s.last("receipt.json"));
+  s.edit("receipt.json", data => { data.outputs.push({ ...data.outputs[0], name: "paper-notes.pdf", sha256: "0".repeat(64) }); });
+  expect(await s.current()).toBe(false);
+  writeFileSync(s.last("receipt.json"), one);
   s.edit("result.json", data => { delete data.outputs[0].path; });
   expect(await s.current()).toBe(null);
 });
