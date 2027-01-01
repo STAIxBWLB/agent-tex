@@ -9,7 +9,8 @@ outside the package, moved out of its build tree, and deleted after the run. It 
   `bun compile bin/atex.js --asset templates --asset skills/tex --asset package.json`.
 - Fixture: a synthetic project folder per variant, with its own empty HOME, AGENTHUB_HOME and XDG directories. PATH
   holds one empty folder, so no container runtime can be found.
-- Reproduce: `bun scripts/aot-measure.ts --runs 15 --warmup 2 --out FILE.json`.
+- Reproduce: `bun scripts/aot-measure.ts --runs 15 --warmup 2 --out FILE.json`. In a copy without `.git`, set
+  `ATEX_MEASURE_COMMIT` to the commit it holds.
 
 ## T1: `bun check --aot bin/atex.js` (AC1)
 
@@ -43,6 +44,7 @@ The checker does not report the reads of `skills/tex` and `package.json`. They a
 |---|---|
 | `src/templates.ts` reads `templates/` | **Works with `--asset templates`.** Without it, `template list` and `new` exit 3 (ENOENT). |
 | `src/setup.ts:54` finds `skills/tex`: `skill export --out`, `skill status` | **Works with `--asset skills/tex`.** Without it, `skill export --out` exits 3 and `skill status` exits 1 with an unhandled ENOENT. |
+| `src/setup.ts` reads `package.json` two levels above `skills/tex` for the skill's version | **Works with `--asset package.json`.** Checked later, for #60, with a build that has the other two assets only: `skill status` and `skill export --out` still exit 0, but the skill's `version` and `cli` are null. `--version` is right without it. |
 | `src/setup.ts:54` finds `skills/tex`: `skill export --install`, `setup <host> --apply` | **Needs a code change.** With the flag they exit 0, but the host's skill folder becomes a link to `/$bunfs/root/skills/tex`, a path that exists only inside the running executable. The change, described but not made: refuse the link from a compiled build and name an on-disk install, or write the files instead of a link. |
 | `src/setup.ts:151` registers the MCP server as `bun <package>/bin/atex.js mcp` | **Needs a code change.** The entry becomes `bun /$bunfs/root/bin/atex.js mcp`, which no host can start. The change: register the executable itself with `mcp`. |
 | `src/console/command.ts:31` resolves `plugin.ts` from disk | **Needs a code change.** `setup console` exits 3 (ENOENT while inspecting the plugin) and writes nothing. The console imports the plugin as a file, so the change is to register it from an on-disk install, or to refuse from a compiled build. |

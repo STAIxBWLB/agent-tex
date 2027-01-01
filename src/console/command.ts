@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lock } from "../build.ts";
+import { compiledBuild } from "../compiled.ts";
 import { ConfigError } from "../config.ts";
 import { renderError, renderFields, type OutputStream } from "../output.ts";
 import { cliProjectView, entryRoot, inspectProject, listProjects, loadNotes, NotesError, PROJECTS_MAX, readFileBounded, resolveNote, stale, updateProjects } from "./state.ts";
@@ -60,6 +61,10 @@ function inspectRegistration(path: string): { kind: "absent" } | { kind: "atex";
 
 export function setupConsole(mode: "preview" | "apply" | "undo", json: boolean, io: CmdIo): number {
   const r = reporter(io, json, "atex setup console");
+  if (compiledBuild()) {
+    return r.fail(2, "the compiled atex has no plugin file on disk, and agent-console imports the plugin as a file",
+      `run atex setup console${mode === "preview" ? "" : ` --${mode}`} from the npm package`);
+  }
   let config: ReturnType<typeof registration>;
   try { config = registration(io.env ?? process.env); }
   catch (error) {

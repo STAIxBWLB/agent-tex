@@ -1,4 +1,4 @@
-// Issue #59: measure a `bun compile` (AOT) atex executable against the JIT entry. Measurement only.
+// Measure a `bun compile` (AOT) atex executable against the JIT entry (#59), or check the release build against it (#60).
 //
 // The compiled stage is built under a temporary directory outside the package, moved away from its build tree, and
 // removed at the end unless --keep-stage is given. Nothing here is committed, published or reachable from `files`.
@@ -6,8 +6,11 @@
 // that holds one empty directory, so no real state, host config, network or container runtime is touched.
 //
 //   bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]
+//   bun scripts/aot-measure.ts --check
 //
 // Prints the receipt tables as Markdown on stdout; --out also writes the raw samples as JSON.
+// --check takes no measurement: it runs every call once on both, prints each result and exits 1 on any difference that is
+// not one of the refusals a compiled build must give.
 import { spawn, spawnSync } from "bun";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync,
@@ -16,8 +19,13 @@ import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const argv = process.argv.slice(2);
-const KNOWN = new Set(["--runs", "--warmup", "--out", "--keep-stage"]);
-for (const arg of argv) if (arg.startsWith("--") && !KNOWN.has(arg)) throw new Error(`unknown option ${arg}`);
+const CHECK = argv.includes("--check");
+if (CHECK && argv.length !== 1) throw new Error("--check runs alone, without measurement options");
+const KNOWN = new Set(["--runs", "--warmup", "--out", "--keep-stage", "--check"]);
+for (const [at, arg] of argv.entries()) {
+  const value = at > 0 && ["--runs", "--warmup", "--out"].includes(argv[at - 1]!);
+  if (!value && !KNOWN.has(arg)) throw new Error(`unknown argument ${arg}`);
+}
 for (const name of KNOWN) if (argv.filter(arg => arg === name).length > 1) throw new Error(`${name} is given more than once`);
 const flag = (name: string, fallback: string) => {
   const at = argv.indexOf(name);
@@ -34,6 +42,9 @@ if (!Number.isSafeInteger(RUNS) || RUNS < 1 || !Number.isSafeInteger(WARMUP) || 
 const OUT = argv.includes("--out") ? resolve(flag("--out", "")) : undefined;
 const KEEP = argv.includes("--keep-stage");
 const ROOT = resolve(import.meta.dir, "..");
+// --verify: without it git prints the unresolved name "HEAD" when there is no commit.
+const commit = process.env.ATEX_MEASURE_COMMIT?.trim() || spawnSync(["git", "rev-parse", "--verify", "HEAD^{commit}"], { cwd: ROOT, stderr: "ignore" }).stdout.toString().trim();
+if (!CHECK && !commit) throw new Error("no commit to name in the receipt: in a copy without .git, set ATEX_MEASURE_COMMIT");
 const BUN = process.execPath;
 /** Limits on one atex call: a call that hangs or floods its output fails the run instead of stalling it. */
 const CALL_MS = 60_000, CALL_BYTES = 16 << 20;
@@ -66,6 +77,7 @@ function sh(command: string[], cwd: string, env: Record<string, string> = proces
 }
 // T1: what `bun check --aot` says about the entry point.
 const check = sh([BUN, "check", "--aot", "--no-pretty", "bin/atex.js"], ROOT);
+if (CHECK && check.status !== 0) throw new Error(`bun check --aot failed:\n${check.stdout}\n${check.stderr}`);
 
 // T2: build in the stage, then move the executable away from the build tree.
 const buildDir = join(stage, "build"), runDir = join(stage, "run");
@@ -78,7 +90,7 @@ function compile(name: string, flags: string[]) {
   renameSync(join(buildDir, name), join(runDir, name));
   return { ms, output: result.stdout + result.stderr };
 }
-const build = compile("atex", ASSETS), bareBuild = compile("atex-bare", []);
+const build = compile("atex", ASSETS), bareBuild = CHECK ? undefined : compile("atex-bare", []);
 rmSync(buildDir, { recursive: true, force: true });
 const exe = join(runDir, "atex");
 const exeBytes = statSync(exe).size;
@@ -108,6 +120,7 @@ function fixture(variant: Variant): Fixture {
   writeFileSync(aux, "\\relax\n");
   // `atex clean` fingerprints the modification time.
   utimesSync(aux, 1_767_225_600, 1_767_225_600);
+  if (CHECK) mkdirSync(join(home, ".codex", "skills", "tex"), { recursive: true });
   return { root, repo, env };
 }
 
@@ -223,7 +236,7 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
     for (;;) {
       const { value, done } = await reader.read();
       if (done) return;
-      buffer += decoder.decode(value);
+      buffer += decoder.decode(value, { stream: true });
       let newline: number;
       while ((newline = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
@@ -276,7 +289,7 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
       ["atex_render", {}], ["atex_pack", { out: "bundle.tar.gz" }], ["atex_compare", { a: "a.pdf", b: "b.pdf" }],
     ];
     let id = 10;
-    for (const [name, args] of calls) results[name] = mask(JSON.stringify(await request(id++, "tools/call", { name, arguments: args })), fx);
+    for (const [name, args] of calls) results[name] = mask(JSON.stringify(ok(await request(id++, "tools/call", { name, arguments: args }), name)), fx);
   }
   const hwm = highWaterMb(proc.pid);
   proc.stdin.end();
@@ -293,6 +306,8 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
     if (proc.exitCode === null) { proc.kill(); await proc.exited; }
   }
 }
+
+const sessionKey = (run: McpRun) => `${run.status}\n${run.transcript}\n${run.stderr}\n${run.written.join("\n")}`;
 
 function pct(values: number[], p: number): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -311,7 +326,58 @@ const equivalenceCalls: string[][] = [
   ["console", "add"], ["console", "list"], ["skill", "status"], ["skill", "export", "--out", "../tmp/skill"],
   ["skill", "export", "--install", "claude"], ["skill", "status"], ["setup", "claude"], ["setup", "claude", "--apply"], ["setup", "claude", "--undo"],
   ["setup", "console"], ["setup", "console", "--apply"],
+  ["setup", "console", "--undo"],
+  // Codex's skill folder is another tool's (see the fixture below): both must refuse it the same way.
+  ...(CHECK ? [["skill", "export", "--install", "codex"]] : []),
 ];
+// The calls a compiled build must answer differently: it has no skill folder or plugin file on disk. Each needs exactly this
+// exit status, this text and these files written (names only), so a crash, a stray write or an accidental success fails.
+const SKILL_REFUSED = ["the compiled atex has no skill folder on disk to link", "atex setup claude --apply from the npm package"];
+const consoleRefused = (mode: string) => ({ status: 2, stderrOnly: true, text: ["the compiled atex has no plugin file on disk", `run atex setup console${mode} from the npm package`] });
+const COMPILED: Record<string, { status: number; text: string[]; written?: string[]; onlyRow?: string; stderrOnly?: boolean }> = {
+  "skill export --install claude": { status: 2, text: [...SKILL_REFUSED, "atex skill export --out DIR"] },
+  // The second status: the npm entry linked the skill in the call before it, the compiled build did not. Nothing else differs.
+  "skill status (again)": { status: 0, text: ["absent <FX>/home/.claude/skills/tex"], onlyRow: "claude:" },
+  "setup claude": { status: 2, text: ["would add <FX>/home/.claude.json", "compiled-build: ", ...SKILL_REFUSED, "<STAGE>/run/atex mcp"] },
+  "setup claude --apply": { status: 2, text: ["add <FX>/home/.claude.json", "compiled-build: ", ...SKILL_REFUSED],
+    written: ["<FX>/home/.claude.json", "<FX>/state/atex/setup/entry-<HASH>.json"] },
+  "setup claude --undo": { status: 0, text: ["removed <FX>/home/.claude.json"],
+    written: ["<FX>/home/.claude.json (removed)", "<FX>/state/atex/setup/entry-<HASH>.json (removed)"] },
+  "setup console": consoleRefused(""),
+  "setup console --apply": consoleRefused(" --apply"),
+  "setup console --undo": consoleRefused(" --undo"),
+};
+// What is wrong with a compiled build's answer to one of those calls; empty when it is as required.
+function unexpected(call: string, jit: Observation, aot: Observation): string[] {
+  const want = COMPILED[call]!, out: string[] = [];
+  if (jit.status !== 0) out.push(`the npm entry exits ${jit.status}`);
+  if (aot.status !== want.status) out.push(`exit ${aot.status}, not ${want.status}`);
+  for (const text of want.text) if (!(aot.stdout + aot.stderr).includes(text)) out.push(`does not say ${JSON.stringify(text)}`);
+  if (want.stderrOnly && aot.stdout) out.push("prints the refusal to stdout");
+  const names = aot.written.map(item => item.replace(/=removed$/, " (removed)").replace(/=[^=]*$/, "").replace(/-[a-f0-9]{64}\./, "-<HASH>."));
+  if (want.onlyRow) {
+    const rest = (obs: Observation) => `${obs.stdout.split("\n").filter(line => !line.trim().startsWith(want.onlyRow!)).join("\n")}\n${obs.stderr}`;
+    if (rest(jit) !== rest(aot)) out.push(`differs outside the ${want.onlyRow} row`);
+  }
+  if (JSON.stringify(names) !== JSON.stringify(want.written ?? [])) out.push(`files written: ${names.join(", ") || "none"}`);
+  return out;
+}
+// Read between --apply and --undo: the registered command is the executable itself, and nothing written names its
+// embedded root, where no other process can open a file.
+function registered(): string[] {
+  const { root } = fixtures.aot, out: string[] = [];
+  const config = JSON.parse(readFileSync(join(root, "home", ".claude.json"), "utf8")) as { mcpServers?: { atex?: { command?: string; args?: string[] } } };
+  const entry = config.mcpServers?.atex;
+  if (entry?.command !== exe || JSON.stringify(entry.args) !== '["mcp"]') out.push(`registered ${JSON.stringify(entry)}`);
+  const found = sh(["grep", "-rlF", "/$bunfs/", root], root);
+  if (found.status !== 1) out.push(`the embedded root is named in ${mask(found.stdout + found.stderr, fixtures.aot).trim()}`);
+  return out;
+}
+let checkPassed = true;
+function verdict(call: string, problems: string[], good: string): void {
+  if (problems.length) checkPassed = false;
+  console.log(`atex ${call}: ${problems.length ? `FAILED (${problems.join("; ")})` : good}`);
+}
 const equivalence: { call: string; same: boolean; detail?: string; jit: Observation; aot: Observation }[] = [];
 for (const args of equivalenceCalls) {
   const jit = runCli(fixtures.jit, "jit", args, true).obs;
@@ -322,9 +388,23 @@ for (const args of equivalenceCalls) {
   if (jit.stderr !== aot.stderr) parts.push("stderr differs");
   if (JSON.stringify(jit.written) !== JSON.stringify(aot.written)) parts.push(`files written differ: ${[...new Set([...jit.written, ...aot.written])]
     .filter(item => !(jit.written.includes(item) && aot.written.includes(item))).slice(0, 3).join(", ")}`);
+  if (CHECK) {
+    // `skill status` runs twice: the first must be the same, and only the one after the refused install may differ.
+    const call = args.join(" ") + (equivalence.some(item => item.call === args.join(" ")) ? " (again)" : "");
+    if (!(call in COMPILED)) verdict(call, parts, "same");
+    else if (parts.length === 0) verdict(call, ["same as the npm entry"], "");
+    else verdict(call, [...unexpected(call, jit, aot), ...(call === "setup claude --apply" ? registered() : [])], "differs as required");
+  }
   equivalence.push({ call: args.join(" "), same: parts.length === 0, ...(parts.length ? { detail: parts.join("; ") } : {}), jit, aot });
 }
 const mcpEquivalence = { jit: await runMcp(fixtures.jit, "jit", true), aot: await runMcp(fixtures.aot, "aot", true) };
+
+if (CHECK) {
+  const { jit, aot } = mcpEquivalence;
+  verdict("mcp", [...Object.keys(jit.results).filter(name => jit.results[name] !== aot.results[name]).map(name => `${name} differs`),
+    ...(sessionKey(jit) === sessionKey(aot) ? [] : ["the session differs"])], "same");
+  process.exit(checkPassed ? 0 : 1);
+}
 
 // The calls that read package files, on the build without --asset.
 const bare = [["template", "list"], ["new", "paper", "paper", "--template", "article"], ["skill", "status"],
@@ -360,7 +440,6 @@ for (const [op, args] of Object.entries(OPS)) {
 // with its own variant's first timed session (drift), and per round with the other variant's session (JIT vs AOT).
 const mcp: Record<Timed, McpRun[]> = { jit: [], aot: [] };
 const mcpReference: Partial<Record<Timed, McpRun>> = {};
-const sessionKey = (run: McpRun) => `${run.status}\n${run.transcript}\n${run.stderr}\n${run.written.join("\n")}`;
 for (let index = 0; index < WARMUP + RUNS; index++) {
   const round: Partial<Record<Timed, McpRun>> = {};
   for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
@@ -372,7 +451,7 @@ for (let index = 0; index < WARMUP + RUNS; index++) {
     }
     if (index >= WARMUP) mcp[variant].push(run);
   }
-  if (sessionKey(round.jit!) !== sessionKey(round.aot!)) timedMismatch.push(`mcp run ${index}: jit and aot stdout differ`);
+  if (sessionKey(round.jit!) !== sessionKey(round.aot!)) timedMismatch.push(`mcp run ${index}: the jit and aot sessions differ`);
 }
 // The family sessions (one per variant) are compared in full the same way.
 const familySame = sessionKey(mcpEquivalence.jit) === sessionKey(mcpEquivalence.aot);
@@ -380,7 +459,6 @@ const familySame = sessionKey(mcpEquivalence.jit) === sessionKey(mcpEquivalence.
 // Report.
 const bunVersion = sh([BUN, "--version"], ROOT).stdout.trim();
 // A remote mirror carries no .git, so the caller names the commit there.
-const commit = process.env.ATEX_MEASURE_COMMIT ?? sh(["git", "rev-parse", "HEAD"], ROOT).stdout.trim();
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string };
 const lines: string[] = [];
 lines.push(`### ${platform()} ${arch()}`, "",
@@ -400,7 +478,7 @@ for (const [op, byVariant] of Object.entries(samples)) {
   if (gated) gate[op] = GATED ? change <= -25 : null;
   lines.push(`| \`${op}\` | ${f1(jw)} / ${f1(pct(j.map(s => s.wallMs), 95))} | ${f1(aw)} / ${f1(pct(a.map(s => s.wallMs), 95))} | ` +
     `${f1(pct(j.map(s => s.cpuMs), 50))} | ${f1(pct(a.map(s => s.cpuMs), 50))} | ${f1(Math.max(...j.map(s => s.rssMb)))} | ` +
-    `${f1(Math.max(...a.map(s => s.rssMb)))} | ${change.toFixed(0)}% | ${gated ? verdictOf(gate[op]!) : "not gated"} |`);
+    `${f1(Math.max(...a.map(s => s.rssMb)))} | ${change.toFixed(1)}% | ${gated ? verdictOf(gate[op]!) : "not gated"} |`);
 }
 const mj = mcp.jit, ma = mcp.aot;
 const mcpRow = (label: string, pick: (run: McpRun) => number) =>
@@ -410,7 +488,7 @@ gate["mcp start to tools/list"] = GATED ? startChange <= -25 : null;
 lines.push("", "| MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |", "|---|---|---|",
   mcpRow("start to `tools/list` ms", r => r.startMs), mcpRow("idle RSS MiB (300 ms after `tools/list`)", r => r.idleRssMb),
   mcpRow("one call (`atex_manifest`) ms", r => r.callMs), mcpRow(platform() === "linux" ? "peak RSS MiB up to the last reply" : "peak RSS MiB over the session", r => r.peakRssMb),
-  "", `MCP start to \`tools/list\` p50 change ${startChange.toFixed(0)}%: ${verdictOf(gate["mcp start to tools/list"]!)}.`);
+  "", `MCP start to \`tools/list\` p50 change ${startChange.toFixed(1)}%: ${verdictOf(gate["mcp start to tools/list"]!)}.`);
 lines.push("", "Equivalence (exit status, masked stdout and stderr, files written):", "");
 for (const row of equivalence) lines.push(`- \`atex ${row.call}\`: ${row.same ? "same" : `DIFFERS (${row.detail})`} (exit ${row.jit.status})`);
 lines.push(`- MCP family session, whole masked stdout and stderr (initialize, tools/list, every call): ${familySame ? "same" : "DIFFERS"}`);
@@ -431,7 +509,7 @@ if (OUT) {
   writeFileSync(OUT, JSON.stringify({ platform: platform(), arch: arch(), cpus: cpus().length, kernel: release(), commit,
     version: pkg.version, bun: bunVersion, exeBytes, buildMs: build.ms, runs: RUNS, warmup: WARMUP,
     check: { status: check.status, output: checkText },
-    build: [build.output, bareBuild.output].map(text => text.split(ROOT).join("<ROOT>").split(stage).join("<STAGE>")), bare,
+    build: [build.output, bareBuild?.output ?? ""].map(text => text.split(ROOT).join("<ROOT>").split(stage).join("<STAGE>")), bare,
     samples, mcp, equivalence, mcpEquivalence, familySame, timedMismatch, gate }, null, 2));
 }
 if (existsSync(join(ROOT, "atex"))) throw new Error("a compiled executable appeared in the package root");

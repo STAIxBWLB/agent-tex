@@ -1,5 +1,5 @@
 // P12 (issue #13): the agent-console plugin against a throwaway home and state, with a stand-in container.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { registerConsoleConformance } from "@staix/agent-console/conformance";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { deflateSync } from "node:zlib";
 import { lock, projectId } from "../src/build.ts";
 import { main, type Io } from "../src/cli.ts";
 import { createPlugin } from "../src/console/plugin.ts";
+import * as compiled from "../src/compiled.ts";
 import { textUnder } from "../src/console/state.ts";
 import type { Runner } from "../src/executor/docker.ts";
 import { OUTPUT_CAPS, jobnames, readTar, sha256, tar, type Job } from "../src/protocol.ts";
@@ -223,6 +224,28 @@ test("setup console previews, writes the registration the console reads, refuses
   expect((await s.cli("setup", "console", "--apply")).code).toBe(2);
   expect(JSON.parse(readFileSync(file, "utf8")).tool).toBe("other");
   utimesSync(file, new Date(), new Date());
+});
+
+test("#60: a compiled build refuses setup console in every mode and leaves an existing registration alone", async () => {
+  const s = setup();
+  const file = join(s.env.AGENTHUB_HOME, "console", "plugins", "atex.json");
+  const spy = spyOn(compiled, "compiledBuild").mockReturnValue(true);
+  try {
+    for (const mode of [[], ["--apply"], ["--undo"]]) {
+      const refused = await s.cli("setup", "console", ...mode);
+      expect(refused).toMatchObject({ code: 2, json: null });
+      expect(refused.err).toContain("no plugin file on disk");
+      expect(refused.err).toContain(`run ${["atex setup console", ...mode].join(" ")} from the npm package`);
+      expect(refused.err).not.toContain("asuite");
+      expect(existsSync(file)).toBe(false);
+    }
+    spy.mockReturnValue(false);
+    await s.cli("setup", "console", "--apply");
+    const bytes = readFileSync(file, "utf8");
+    spy.mockReturnValue(true);
+    expect((await s.cli("setup", "console", "--undo")).code).toBe(2);
+    expect(readFileSync(file, "utf8")).toBe(bytes);
+  } finally { spy.mockRestore(); }
 });
 
 test("console add refuses a folder atex cannot build; remove and list keep the user config list", async () => {

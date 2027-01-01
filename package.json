@@ -32,7 +32,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "check": "bun x tsc --noEmit && bun scripts/check-boundary.ts && bun scripts/check-skill.ts && bun test && bun pm pack --dry-run",
+    "check": "bun x tsc --noEmit && bun check --aot bin/atex.js && bun scripts/check-boundary.ts && bun scripts/check-skill.ts && bun test && bun pm pack --dry-run",
     "release:prepare": "bun scripts/release-tag.ts prepare",
     "release:tag": "bun scripts/release-tag.ts tag",
     "release:stage": "bun scripts/release.ts stage",
