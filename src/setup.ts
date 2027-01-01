@@ -37,6 +37,8 @@ export interface SetupReport {
   target: SetupTarget | "all";
   mode: SetupMode;
   applied: boolean;
+  /** Set when a refusal found before writing stopped the whole apply: the other rows are still only planned. */
+  blocked?: true;
   entry: { command: string; args: string[] };
   receipts: string;
   actions: SetupAction[];
@@ -196,7 +198,7 @@ export function runSetup(target: SetupTarget | "all", mode: SetupMode, options: 
   const preview = mode === "apply" ? steps.map(step => run(step, "preview")) : [];
   const blocked = preview.some(halts);
   let stopped: SetupTarget | undefined;
-  if (blocked) report.actions = preview;
+  if (blocked) { report.actions = preview; report.blocked = true; }
   else for (const step of steps) {
     const action: SetupAction = stopped
       ? { agent: step.agent, ...(step.skill ? { item: "skill" as const } : {}), file: step.skill ? "" : paths.paths[step.agent]?.[0] ?? "", change: "unchanged", code: "not-attempted" }

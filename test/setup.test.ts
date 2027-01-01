@@ -1,6 +1,6 @@
 // P8 (issue #9) T2 and P11 (issue #12) T3: atex setup against a throwaway home. Nothing here reads the developer's own agent configs.
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { main, type Io } from "../src/cli.ts";
 import * as compiled from "../src/compiled.ts";
@@ -169,7 +169,7 @@ test("#71: a blocked apply shows its planned rows as pending and says nothing wa
   const before = tree(h.root);
   const human = async (...args: string[]) => {
     const out: string[] = [];
-    const code = await main(["setup", ...args, "--color=never"], { ...h.io, out: t => { out.push(t); } });
+    const code = await main(["setup", ...args, "--color=never"], { ...h.io, out: t => { out.push(t); }, stdout: { env: { LANG: "C.UTF-8" } } });
     return { code, text: out.join("") };
   };
   /** The mark and the change of each row, without its path. */
@@ -203,8 +203,28 @@ test("#71: a blocked apply shows its planned rows as pending and says nothing wa
   expect(stopped.code).toBe(3);
   expect(stopped.text).not.toContain(NOTHING);
 
-  // A compiled build that wrote the entry and refused only the link.
   rmSync(join(h.root, ".claude.json.agent-hosts.lock"));
+  rmSync(join(h.root, ".codex/skills/tex"), { recursive: true });
+  writeFileSync(join(h.root, ".codex/config.toml.agent-hosts.lock"), "");
+  const partway = await human("all", "--apply");
+  expect(partway.code).toBe(3);
+  expect(rows(partway.text)).toEqual(["✓ claude: add", "✓ claude skill: add", "✗ codex: refused"]);
+  expect(partway.text).toContain("codex skill: unchanged (not-attempted)");
+  expect(partway.text).not.toContain(NOTHING);
+  rmSync(join(h.root, ".codex/config.toml.agent-hosts.lock"));
+
+  // Blocked with nothing left to add: the entries are in place and only a skill folder is refused.
+  expect((await human("codex", "--apply")).code).toBe(0);
+  rmSync(join(h.root, ".codex/skills/tex"), { recursive: true });
+  mkdirSync(join(h.root, ".codex/skills/tex"));
+  writeFileSync(join(h.root, ".codex/skills/tex/SKILL.md"), "mine\n");
+  const settled = await human("all", "--apply");
+  expect(settled.code).toBe(2);
+  expect(rows(settled.text)).toEqual(["✓ claude: unchanged", "✓ claude skill: unchanged", "✓ codex: unchanged", "✗ codex skill: refused"]);
+  expect(settled.text.split(NOTHING)).toHaveLength(2);
+  expect((await human("claude", "--undo")).code).toBe(0);
+
+  // A compiled build that wrote the entry and refused only the link.
   const spy = spyOn(compiled, "compiledBuild").mockReturnValue(true);
   try {
     const written = await human("claude", "--apply");
@@ -213,7 +233,8 @@ test("#71: a blocked apply shows its planned rows as pending and says nothing wa
     expect(written.text).not.toContain(NOTHING);
     const blockedToo = await human("codex", "--apply");
     expect(blockedToo.code).toBe(2);
-    expect(rows(blockedToo.text)).toEqual(["~ codex: would add", "✗ codex skill: refused"]);
+    // The entry written above names another command, so this build would replace it.
+    expect(rows(blockedToo.text)).toEqual(["~ codex: would replace", "✗ codex skill: refused"]);
   } finally { spy.mockRestore(); }
 });
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `atex setup <agent> --apply` that is blocked by a refused entry now shows the other entries as `would add` and says that nothing was written; before, they looked done. Exit codes and `--json` are unchanged.
+- `atex setup <agent> --apply` that is blocked by a refused entry now shows the other entries as planned (`would add`, `would replace`) and says that nothing was written; before, they looked done. `--json` has `blocked: true` in that case. Exit codes are unchanged.
 
 ## [0.5.0] - 2027-01-01
 
