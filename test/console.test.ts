@@ -1,7 +1,7 @@
 // P12 (issue #13): the agent-console plugin against a throwaway home and state, with a stand-in container.
 import { expect, test } from "bun:test";
 import { registerConsoleConformance } from "@staix/agent-console/conformance";
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { lock, projectId } from "../src/build.ts";
@@ -520,7 +520,7 @@ async function twoOutputs() {
       files.push([`out/${name}.pdf`, pdf], [`log/${name}.log`, enc.encode("")]);
       outputs.push({ variant: job.variants[i]!.name, path: `out/${name}.pdf`, sha256: await sha256(pdf), pages: 2 });
       if (!job.check) continue;
-      files.push([`aux/${name}.aux`, enc.encode("")]);
+      if (state.missing !== `aux/${name}.aux`) files.push([`aux/${name}.aux`, enc.encode("")]);
       const evidence = { "pdfinfo.txt": "Pages: 2\n", "pdffonts.txt": "name type\n---- ----\n", "bbox.html": BBOX, ...(i ? {} : { "chktex.txt": "" }) };
       for (const [tool, text] of Object.entries(evidence)) {
         const path = `check/${name}.${tool}`;
@@ -544,7 +544,7 @@ async function twoOutputs() {
   expect(await cli("console", "add")).toBe(0);
   const p = await provider(env);
   const build = async () => (await p.snapshot({ after: 0, panel: "build" }) as { byProject: Record<string, { checkCurrent: boolean | null; checkNotice?: string }> }).byProject[id]!;
-  return { state, cli, edit, last, current: async () => (await build()).checkCurrent, notice: async () => (await build()).checkNotice };
+  return { root, state, cli, edit, last, current: async () => (await build()).checkCurrent, notice: async () => (await build()).checkNotice };
 }
 
 test("#61 AC1: a changed notes PDF makes the check stale while the main PDF and the sources stay the same", async () => {
@@ -584,15 +584,23 @@ test("#61 AC2: missing, duplicate, malformed or legacy multi-output identity is 
     ["check.json", data => { data.checked[1] = null; }, null],
     ["check.json", data => { data.checked = "both"; }, null],
     ["check.json", data => { delete data.checked[1].sha256; }, null],
+    ["check.json", data => { data.checked[1].sha256 = ""; }, null],
+    ["check.json", data => { delete data.checked[1].complete; }, null],
+    ["check.json", data => { data.checked[1].complete = "yes"; }, null],
     ["check.json", data => { delete data.sourceTreeSha256; }, null],
     ["check.json", data => { data.sourceTreeSha256 = "0".repeat(64); }, false],
     ["check.json", data => { data.status = "build-failed"; }, false],
     ["result.json", data => { data.outputs.pop(); }, null],
     ["result.json", data => { data.outputs[1].variant = data.outputs[0].variant; }, null],
+    ["receipt.json", data => { data.outputs.pop(); }, null],
+    ["receipt.json", data => { data.outputs[1] = null; }, null],
+    // A build whose PDFs could not be replaced leaves the receipt of the build before it.
+    ["receipt.json", data => { data.outputs[1].sha256 = "0".repeat(64); }, false],
+    ["receipt.json", data => { data.sourceTreeSha256 = "0".repeat(64); }, false],
   ];
   const s = await twoOutputs();
   await s.cli("check");
-  const saved = new Map(["check.json", "result.json"].map(name => [name, readFileSync(s.last(name))] as const));
+  const saved = new Map(["check.json", "result.json", "receipt.json"].map(name => [name, readFileSync(s.last(name))] as const));
   for (const [file, change, expected] of cases) {
     s.edit(file, change);
     expect([change.toString(), await s.current()]).toEqual([change.toString(), expected]);
@@ -612,6 +620,38 @@ test("#61 AC3: a PDF whose evidence is missing is recorded and shown as not full
   expect(checked.map((c: { variant: string; complete: boolean }) => [c.variant, c.complete])).toEqual([["main", true], ["notes", false]]);
   expect(await s.current()).toBe(true);
   expect(await s.notice()).toBe("Some checks could not run on: notes.");
+  s.edit("check.json", data => { data.sourceTreeSha256 = "0".repeat(64); });
+  expect(await s.notice()).toBe("The findings are from an earlier build; run Rebuild and check. Some checks could not run on: notes.");
+  // Without the .aux no float check ran, even when the project names no expected float.
+  s.state.missing = "aux/paper-notes.aux";
+  await s.cli("check");
+  expect(await s.notice()).toBe("Some checks could not run on: notes.");
+});
+
+test("#61 AC1: a check is not current for PDFs that a failed replacement left in place", async () => {
+  const s = await twoOutputs();
+  expect(await s.cli("check")).toBe(0);
+  s.state.notes = "notes 2";
+  expect(await s.cli("build")).toBe(0);
+  s.state.notes = "notes 1";
+  chmodSync(s.root, 0o500);
+  try { expect(await s.cli("build")).toBe(3); } finally { chmodSync(s.root, 0o700); }
+  expect(readFileSync(join(s.root, "paper-notes.pdf"), "utf8")).toContain("notes 2");
+  expect(await s.current()).toBe(false);
+});
+
+test("#61 AC2: a report of two PDFs from before the checked list stays unknown when only one is built now", async () => {
+  const s = await twoOutputs();
+  await s.cli("check");
+  s.edit("check.json", data => { delete data.checked; });
+  s.edit("result.json", data => { data.outputs.pop(); });
+  s.edit("receipt.json", data => { data.outputs.pop(); });
+  expect(await s.current()).toBe(null);
+  // The same when the report has no page count for the second PDF.
+  s.edit("check.json", data => { delete data.pages.notes; data.incomplete = ["check/paper-notes.pdfinfo.txt"]; });
+  expect(await s.current()).toBe(null);
+  s.edit("check.json", data => { data.incomplete = []; });
+  expect(await s.current()).toBe(true);
 });
 
 test("#61 AC2: a single-output report from before the checked list keeps its meaning", async () => {
