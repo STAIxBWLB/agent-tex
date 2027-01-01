@@ -189,7 +189,9 @@ export function renderClean(value: CleanReport, confirm: string | null, stream: 
 
 export function renderSetup(value: SetupReport, stream: OutputStream = {}): string {
   const report = reportFor(stream).header("atex", `setup ${value.target}${value.mode === "preview" ? "" : ` --${value.mode}`}`);
-  const pending = value.mode === "preview";
+  // An apply that another row blocked wrote nothing, so its planned rows are still only planned.
+  const blocked = value.mode === "apply" && !value.applied && value.actions.some(a => a.change !== "unchanged" && a.change !== "refused");
+  const pending = value.mode === "preview" || blocked;
   for (const a of value.actions) {
     const settled = a.change === "unchanged" || a.change === "refused";
     report.bullet(a.change === "refused" ? "fail" : pending && !settled ? "pending" : "ok",
@@ -197,8 +199,9 @@ export function renderSetup(value: SetupReport, stream: OutputStream = {}): stri
     if (a.reason) report.bullet(a.change === "refused" ? "fail" : "ok", `${a.code}: ${a.reason}`, true);
   }
   report.kv([["entry", `atex = ${value.entry.command} ${value.entry.args.join(" ")}`], ["receipts", value.receipts]]);
+  if (blocked) report.note("nothing was written: resolve the refused entry, then run the command again");
   for (const note of value.notes) report.note(note);
-  if (pending && value.actions.some(a => a.change !== "unchanged" && a.change !== "refused") && !value.actions.some(a => a.change === "refused" && a.code !== COMPILED_REFUSAL)) report.next(`atex setup ${value.target} --apply`);
+  if (value.mode === "preview" && value.actions.some(a => a.change !== "unchanged" && a.change !== "refused") && !value.actions.some(a => a.change === "refused" && a.code !== COMPILED_REFUSAL)) report.next(`atex setup ${value.target} --apply`);
   return render(report, stream);
 }
 

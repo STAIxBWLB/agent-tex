@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `atex setup <agent> --apply` that is blocked by a refused entry now shows the other entries as `would add` and says that nothing was written; before, they looked done. Exit codes and `--json` are unchanged.
+
 ## [0.5.0] - 2027-01-01
 
 - Bun 1.5.0 or later is required (was 1.4.4); CI builds, tests and releases with 1.5.0. A console still running on an older Bun now says so when you press Rebuild or Render. If you use agent-console, run `atex setup console --apply` again after upgrading and restart the console; until then it may keep running the old plugin or refuse the changed one.
