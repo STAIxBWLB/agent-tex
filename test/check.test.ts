@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys } from "../src/bib.ts";
 import { analyze, type CheckInput } from "../src/check/run.ts";
 import { DEFAULT_CHECK, type CheckConfig } from "../src/check/codes.ts";
+import { DEFAULT_FLOATS } from "../src/check/floats.ts";
 import { flsInputs, labelPage, outsidePageBox, parseChktex, parsePdffonts, parsePdfinfo } from "../src/check/pdf.ts";
 import { main, type Io } from "../src/cli.ts";
 import { loadConfig } from "../src/config.ts";
@@ -176,6 +177,13 @@ test("AC3/AC4: a missing or unreadable tool output is reported under the codes i
     files: files({ "check/paper.pdfinfo.txt": "", "check/paper.pdffonts.txt": PDFFONTS.split("\n")[0]!, "check/paper.chktex.txt": "" }),
   });
   expect(r.status).toBe("failed");
+  // The .aux feeds two checks: each is reported, and the file is listed once.
+  const aux = analyze({
+    ok: true, requireEvidence: true, log: "", files: files({}),
+    cfg: { ...cfg({ maxPages: 2, bodyEndLabel: "body-end" }), floats: { ...DEFAULT_FLOATS, expected: ["fig:one"] } },
+  });
+  expect(aux.incomplete.filter(entry => entry === "aux/paper.aux")).toHaveLength(1);
+  expect(aux.findings.filter(f => f.message.includes("could not check: aux/paper.aux")).map(f => f.code)).toEqual(["page-limit", "expected-float-missing"]);
   expect(r.incomplete).toEqual(["check/paper.pdfinfo.txt", "check/paper.pdffonts.txt", "check/paper.bbox.html"]);
   expect(r.findings.map(f => [f.code, f.severity])).toEqual([
     ["page-limit", "blocking"], ["font-not-embedded", "warning"], ["type3-font", "warning"], ["outside-page-box", "blocking"],

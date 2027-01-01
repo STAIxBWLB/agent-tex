@@ -10,9 +10,10 @@ import { dirname, join, sep } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys, stripComments } from "../bib.ts";
 import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
 import { readBounded, type Config } from "../config.ts";
+import { CHECK_FINDINGS_MAX, CHECK_MESSAGE_MAX } from "../console/state.ts";
 import { scan } from "../snapshot.ts";
 import { parseLog, type Diagnostic } from "../log/parse.ts";
-import { renderCheck } from "../output.ts";
+import { renderCheck, renderWarning } from "../output.ts";
 import { jobnames } from "../protocol.ts";
 import type { CheckCode } from "./codes.ts";
 import { bboxPages, layoutOverrides, lockedFileFindings, pdfVenueFindings } from "./venue.ts";
@@ -38,9 +39,12 @@ export interface CheckReport {
   findings: Finding[];
   /** Log errors of a failed build, which stop the PDF checks. */
   errors: Diagnostic[];
-  /** Tool outputs that were missing or unreadable; the codes that depend on them are reported as findings too. */
+  /** What the checks could not use: tool outputs (the codes that depend on them are reported as findings too), logs, recorder files, project files, or `float-placement`. */
   incomplete: string[];
 }
+
+/** One PDF a check read, kept in check.json; not `complete` when some of its evidence was missing or unusable. */
+export interface CheckedPdf { variant: string; sha256: string; complete: boolean }
 
 const SOURCE_MAX = 8 << 20;
 const GENERATED = /\.(aux|bbl|toc|lof|lot|ind|idx|gls|glo|nav|snm|out|bcf|run\.xml|vrb|brf|blg|fls|xdv)$/;
@@ -55,6 +59,8 @@ export interface CheckInput {
   log: string;
   /** A real build: a missing or unreadable tool output is reported, never read as a clean result. */
   requireEvidence?: boolean;
+  /** Filled with the job names of the PDFs whose evidence is incomplete. */
+  partial?: Set<string>;
   /** Read a project file by path relative to the root; null when absent or outside the root. */
   read?: (rel: string) => string | null;
   /** Venue checks: the project's .tex files (relative paths) and raw bytes of a project file. */
@@ -148,7 +154,9 @@ export function analyze(input: CheckInput): CheckReport {
     // chktex exits 2 when it prints warnings; every other tool must exit 0.
     const toolFailed = !tool ? false : exit === undefined ? true : entry.endsWith(".chktex.txt") ? ![0, 1, 2].includes(exit) : exit !== 0;
     if (t !== null && valid(t) && !toolFailed) return;
-    incomplete.push(entry);
+    if (!incomplete.includes(entry)) incomplete.push(entry);
+    // ChkTeX reads the sources all variants share, and runs once.
+    for (const name of entry.endsWith(".chktex.txt") ? names : [n]) input.partial?.add(name);
     const why = t === null ? "missing from the container output" : toolFailed ? `from a tool that ${exit === 124 ? "timed out" : exit === 127 ? "is not in the image" : exit === undefined ? "reported no exit code" : `exited ${exit}`}` : "unreadable";
     for (const code of codes) add({ code, file: null, line: null, variant, message: `could not check: ${entry} is ${why}; ${NEXT}` });
   };
@@ -199,6 +207,7 @@ export function analyze(input: CheckInput): CheckReport {
       if (!notesOnly && !frames.length) {
         const nav = `nav/${n}.nav`;
         incomplete.push(nav);
+        input.partial?.add(n);
         if (cfg.slides.maxFrames !== undefined) add({
           code: "frame-count", file: null, line: null, variant,
           message: "could not verify maxFrames because the deck produced no usable Beamer navigation map. Let Beamer write its .nav file and rebuild, or remove maxFrames",
@@ -222,10 +231,15 @@ export function analyze(input: CheckInput): CheckReport {
       if (aux === null && floatConfig.expected.length) {
         evidence(n, variant, auxPath, () => true, ["expected-float-missing"], false);
       }
+      // Without the .aux no float check ran, whether or not the project names expected floats.
+      if (aux === null) input.partial?.add(n);
       if (aux !== null) {
         const sources = input.texFiles && input.read ? floatSources(input.texFiles, input.read) : [];
         const floats = floatMap({ aux, bbox, links, sources });
-        if (floats.placement === "unsupported" && !incomplete.includes("float-placement")) incomplete.push("float-placement");
+        if (floats.placement === "unsupported") {
+          if (!incomplete.includes("float-placement")) incomplete.push("float-placement");
+          input.partial?.add(n);
+        }
         for (const finding of floatFindings(floats, floatConfig, aux, bbox, conf.bodyEndLabel)) add({ ...finding, variant });
       }
     }
@@ -266,7 +280,7 @@ export function analyze(input: CheckInput): CheckReport {
     const locked = new Set(venue.lockedFiles);
     let files: string[] = [];
     try { files = input.texFiles(); }
-    catch (error) { add({ code: "layout-override", file: null, line: null, message: `could not list the project sources (${(error as Error).message}); rerun atex check` }); }
+    catch (error) { add({ code: "layout-override", file: null, line: null, message: `could not list the project sources (${(error as Error).message}); rerun atex check` }); incomplete.push("layout-override"); for (const n of names) input.partial?.add(n); }
     for (const file of files) {
       if (locked.has(file)) continue;
       const tex = input.read(file);
@@ -301,19 +315,58 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
   return build({
     cwd: io.cwd ?? process.cwd(), main, executor, json, env: io.env, job: { check: true },
     after: (ctx: AfterBuild) => {
-      const report = analyze({ cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: projectReader(ctx.cfg.root), requireEvidence: true,
-        texFiles: () => projectTexFiles(ctx.cfg), readBytes: projectBytes(ctx.cfg.root) });
+      const partial = new Set<string>();
+      // A project file that is there but could not be read, such as one over SOURCE_MAX: the source checks skipped it.
+      const unread = new Set<string>();
+      const reader = projectReader(ctx.cfg.root);
+      const source = (rel: string) => {
+        const text = reader(rel);
+        if (text === null && existsSync(join(ctx.cfg.root, rel))) unread.add(rel);
+        return text;
+      };
+      const bytes = projectBytes(ctx.cfg.root);
+      const raw = (rel: string) => {
+        const data = bytes(rel);
+        if (typeof data === "string" && existsSync(join(ctx.cfg.root, rel))) unread.add(rel);
+        return data;
+      };
+      const report = analyze({ partial, cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: source, requireEvidence: true,
+        texFiles: () => projectTexFiles(ctx.cfg), readBytes: raw });
       // Kept for the console (issue #13): the report, and the word boxes of the first output for the text under a note.
-      const bbox = ctx.files.get(`check/${jobnames({ v: 1, main: ctx.cfg.main, engine: "pdflatex", variants: ctx.cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false })[0]}.bbox.html`);
+      const names = jobnames({ v: 1, main: ctx.cfg.main, engine: "pdflatex", variants: ctx.cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false });
+      const bbox = ctx.files.get(`check/${names[0]}.bbox.html`);
+      // A file over its size cap is left out of the container output, and the checks that read it with it: the log and
+      // recorder checks, and for a paper the float checks. A failed build may never have written one, so only those the
+      // container reports as left out count there.
+      const omitted = new Set(ctx.result.omitted.map(o => o.path));
+      for (const n of names) for (const entry of [`log/${n}.log`, `deps/${n}.fls`, ...(ctx.cfg.slides ? [] : [`aux/${n}.aux`])]) {
+        if (ctx.files.has(entry) || !(ctx.ok || omitted.has(entry))) continue;
+        if (!report.incomplete.includes(entry)) report.incomplete.push(entry);
+        partial.add(n);
+      }
+      // The source checks cover all PDFs together, so a source they skipped leaves every PDF partly checked.
+      if (unread.size) { report.incomplete.push(...unread); for (const n of names) partial.add(n); }
+      // Each PDF this check read, so that a later change in any of them makes the report stale (issue #61).
+      const checked = !ctx.ok ? [] : names.flatMap((n, i): CheckedPdf[] => {
+        const output = ctx.result.outputs.find(o => o.path === `out/${n}.pdf`);
+        return output ? [{ variant: ctx.cfg.variants[i]?.name ?? "default", sha256: output.sha256, complete: !partial.has(n) }] : [];
+      });
       // Publish the boxes before their metadata. Readers verify the digest against the metadata they opened.
       const bboxSha256 = bbox ? createHash("sha256").update(bbox).digest("hex") : null;
       const publish = (name: string, data: string | Uint8Array) => { const temp = join(ctx.last, `.${name}.${process.pid}.tmp`); writeFileSync(temp, data); renameSync(temp, join(ctx.last, name)); };
+      // A report over the console's size limit would read as no check at all, so only what the Build panel shows is kept; counts has the totals.
+      const { errors: _errors, frameMaps: _frameMaps, ...rest } = report;
+      const findings = report.findings.slice(0, CHECK_FINDINGS_MAX).map(f => f.message.length > CHECK_MESSAGE_MAX ? { ...f, message: `${f.message.slice(0, CHECK_MESSAGE_MAX)}...` } : f);
       try {
         rmSync(join(ctx.last, "check.json"), { force: true });
         if (bbox) publish("bbox.html", bbox); else rmSync(join(ctx.last, "bbox.html"), { force: true });
-        publish("check.json", `${JSON.stringify({ ...report, pdfSha256: ctx.ok ? ctx.result.outputs[0]?.sha256 ?? null : null, bboxSha256, buildId: ctx.buildId, sourceTreeSha256: ctx.tree })}\n`);
+        publish("check.json", `${JSON.stringify({ ...rest, findings, pdfSha256: checked[0]?.sha256 ?? null, checked, bboxSha256, buildId: ctx.buildId, sourceTreeSha256: ctx.tree })}\n`);
       } catch (error) {
         return fail({ ...io, tool: "atex check", json }, 3, `checked, but could not keep check.json and bbox.html in ${ctx.last} for the console (${(error as NodeJS.ErrnoException).code})`, `check that ${ctx.cfg.stateDir} is writable, or set XDG_STATE_HOME`);
+      }
+      if (unread.size) {
+        const message = `the source checks skipped ${[...unread].join(", ")}`, next = `make each one a readable file of at most ${SOURCE_MAX} bytes, then rerun atex check`;
+        io.err(json ? `atex check: ${message}\n  next: ${next}\n` : renderWarning(message, next, io.stderr, "atex check"));
       }
       io.out(json ? `${JSON.stringify(report)}\n` : renderCheck(report, join(ctx.last, "log"), io.stdout ?? {}));
       return report.status === "ok" ? 0 : 1;

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { main, type Io } from "../src/cli.ts";
-import { renderBuild, renderError, type OutputStream } from "../src/output.ts";
+import { renderBuild, renderError, renderWarning, type OutputStream } from "../src/output.ts";
 
 const utf8 = { LANG: "C.UTF-8", TERM: "xterm" };
 const esc = String.fromCharCode(27);
@@ -47,6 +47,10 @@ test("auto color follows each stream and NO_COLOR disables it on a TTY", async (
   const pipe = capture({ isTTY: false, env: { ...utf8, FORCE_COLOR: "1" } });
   await main(["--help"], pipe.io);
   expect(pipe.output.out).toContain(esc);
+});
+
+test("a warning on stderr uses the warning marker, not the failure one", () => {
+  expect(renderWarning("skipped a.tex", "split it", { isTTY: true, env: { ...utf8, NO_COLOR: "1" } }, "atex check")).toBe("  ⚠  atex check: skipped a.tex\n    →  split it\n");
 });
 
 test("explicit color is validated and JSON stays byte-identical with color forced", async () => {

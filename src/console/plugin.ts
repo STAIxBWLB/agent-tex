@@ -4,11 +4,12 @@
 import type { ActionResult, ConsoleHost, ConsolePlugin, ReviewThread } from "@staix/agent-console/contract";
 import { createHash } from "node:crypto";
 import { spawn as spawnProcess } from "node:child_process";
+import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseLog } from "../log/parse.ts";
 import { engines, version } from "../../package.json";
 import {
-  addNote, currentPdf, lastArtifact, listProjects, loadNotes, NotesError, pngSize, projectView, readFileBounded, readRendered, renderedPageSizes, resolveNote, type ProjectView,
+  addNote, CHECK_FINDINGS_MAX, currentPdf, lastArtifact, listProjects, loadNotes, NotesError, pngSize, projectView, readFileBounded, readRendered, renderedPageSizes, resolveNote, type ProjectView,
 } from "./state.ts";
 
 type Env = Record<string, string | undefined>;
@@ -55,7 +56,7 @@ const panel = (host: ConsoleHost) => {
       const findings = (data.findings ?? []) as Record<string, string | number>[];
       const diagnostics = (data.diagnostics ?? []) as Record<string, string | number>[];
       root.replaceChildren(nav, tools,
-        data.checkCurrent === false ? ui.notice("The findings are from an earlier build; run Rebuild and check.", "warn") : ui.h("span", {}),
+        data.checkNotice ? ui.notice(String(data.checkNotice), "warn") : ui.h("span", {}),
         findings.length ? ui.table({ caption: "atex check findings", columns: [{ key: "severity", label: "Severity" }, { key: "code", label: "Code" }, { key: "where", label: "Where" }, { key: "message", label: "Message" }], rows: findings }) : ui.empty("No check findings", "Run Rebuild and check."),
         diagnostics.length ? ui.table({ caption: "Build log", columns: [{ key: "kind", label: "Kind" }, { key: "code", label: "Code" }, { key: "where", label: "Where" }, { key: "message", label: "Message" }], rows: diagnostics }) : ui.h("span", {}));
       return;
@@ -77,12 +78,87 @@ const PANEL_JS = `export default ${panel.toString()};`;
 const where = (f: { file: string | null; line: number | null; page?: number | null }) =>
   f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : f.page ? `page ${f.page}` : "";
 
-/** The check report belongs to the last build when it checked that build's PDF (or that failed build). */
-function checkCurrent(view: ProjectView): boolean {
-  if (!view.check || !view.result) return false;
-  if (view.result.status === "ok") return view.check.pdfSha256 != null && view.check.pdfSha256 === currentPdf(view)
-    && view.check.sourceTreeSha256 != null && view.check.sourceTreeSha256 === view.result.sourceTreeSha256;
-  return view.result.buildId != null && view.check.buildId === view.result.buildId;
+const isDigest = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+
+/** PDF digests by variant; null when an entry is malformed or names a variant twice. Both files come from disk. */
+function digests(list: unknown): Map<string, string> | null {
+  if (!Array.isArray(list)) return null;
+  const found = new Map<string, string>();
+  for (const pdf of list as ({ variant?: unknown; sha256?: unknown } | null)[]) {
+    if (typeof pdf?.variant !== "string" || !isDigest(pdf.sha256) || found.has(pdf.variant)) return null;
+    found.set(pdf.variant, pdf.sha256);
+  }
+  return found.size ? found : null;
+}
+
+/**
+ * Whether the receipt names the PDFs of the last build. A build writes result.json before it replaces the PDFs, so after
+ * a failed replacement the project still holds the PDFs, and the receipt, of an earlier build.
+ * Several PDFs keep the names the container gave them, each its own; a single one may have any name (--out), but needs one.
+ */
+function published(view: ProjectView): boolean | null {
+  const tree = view.receipt?.sourceTreeSha256, built = view.result?.sourceTreeSha256, list: unknown = view.receipt?.outputs;
+  if (tree == null || built == null || !Array.isArray(list)) return null;
+  if (tree !== built) return false;
+  const outputs: { path?: unknown; sha256: string }[] = view.result!.outputs;
+  const name = (value: unknown) => typeof value !== "string" || !value ? null : outputs.length === 1 ? "" : basename(value);
+  const have = new Map(list.map(output => [name(output?.name), output?.sha256 as unknown]));
+  if (list.length !== outputs.length || have.size !== list.length || ![...have.values()].every(isDigest)) return null;
+  const names = new Set(outputs.map(output => name(output.path)));
+  if (names.size !== outputs.length || names.has(null) || ![...names].every(path => have.has(path))) return null;
+  return outputs.every(output => have.get(name(output.path)) === output.sha256);
+}
+
+/** Whether a report from before issue #61, which names no digest but the first, covered only this build's single PDF. */
+function legacySingle(check: NonNullable<ProjectView["check"]>, output: { variant: string; path: unknown }, receipt: ProjectView["receipt"]): boolean {
+  const incomplete: unknown = check.incomplete ?? [], list: unknown = receipt?.outputs;
+  if (typeof output.path !== "string" || !output.path || !Array.isArray(incomplete)) return false;
+  if (Array.isArray(list) && list.some(saved => typeof saved?.name !== "string" || !saved.name)) return false;
+  const info = output.path.replace(/^out\/(.*)\.pdf$/, "check/$1.pdfinfo.txt");
+  return Object.keys(check.pages ?? {}).every(variant => variant === output.variant)
+    && incomplete.every(entry => typeof entry === "string" && (!entry.endsWith(".pdfinfo.txt") || entry === info));
+}
+
+/**
+ * Whether the check report belongs to the last build: it checked every PDF of that build (or is that failed build's report).
+ * null when neither a match nor a difference can be established, such as a report of several PDFs from before issue #61.
+ */
+function checkCurrent(view: ProjectView): boolean | null {
+  const { check, result } = view;
+  if (!check) return false;
+  if (!result) return null;
+  if (result.status !== "ok") return result.buildId != null && check.buildId === result.buildId;
+  const sameTree = check.sourceTreeSha256 != null && result.sourceTreeSha256 != null ? check.sourceTreeSha256 === result.sourceTreeSha256 : null;
+  const now = digests(result.outputs);
+  if (check.checked === undefined && now?.size === 1 && legacySingle(check, result.outputs[0]!, view.receipt)) {
+    // A receipt of several PDFs is from an earlier build, whatever its first one is.
+    // A definite difference from the receipt means the last build's PDF was not put in place.
+    return published(view) !== false && sameTree === true && view.receipt?.outputs?.length === 1 && check.pdfSha256 != null && check.pdfSha256 === currentPdf(view) && now.get(result.outputs[0]!.variant) === check.pdfSha256;
+  }
+  if (check.status === "build-failed" || sameTree === false) return false;
+  const then = Array.isArray(check.checked) && check.checked.every(pdf => typeof pdf?.complete === "boolean") ? digests(check.checked) : null;
+  if (!now || !then) return null;
+  for (const [variant, sha256] of now) if (then.has(variant) && then.get(variant) !== sha256) return false;
+  const same = published(view);
+  if (same === false) return false;
+  return same && sameTree && now.size === then.size && [...now.keys()].every(variant => then.has(variant)) ? true : null;
+}
+
+/** What the Build panel says above the findings when they do not cover every PDF of the last build, or not all of it. */
+function checkNotice(view: ProjectView): string | undefined {
+  const current = checkCurrent(view);
+  const checked = view.check && digests(view.check.checked) ? view.check.checked! : [];
+  const partial = checked.filter(pdf => pdf.complete === false).map(pdf => pdf.variant);
+  const list: unknown = view.check?.incomplete;
+  const unusable = Array.isArray(list) ? list.filter(entry => typeof entry === "string") : [];
+  const total = (view.check?.counts?.blocking ?? 0) + (view.check?.counts?.warning ?? 0);
+  return [
+    current === false ? "The findings are from an earlier build; run Rebuild and check." : "",
+    current === null ? "It is not known whether the findings match every PDF of the last build; run Rebuild and check." : "",
+    // A failed build checked no PDF, and a report from before issue #61 does not say which PDFs the list concerns.
+    partial.length || unusable.length ? `Some checks could not run${partial.length ? ` on: ${partial.join(", ")}` : ""}.${unusable.length ? ` Missing or unusable: ${unusable.join(", ")}.` : ""} The README lists what to do for each under "Checks that could not run".` : "",
+    total > CHECK_FINDINGS_MAX ? `Only the first ${CHECK_FINDINGS_MAX} of ${total} findings are shown; atex check lists them all.` : "",
+  ].filter(Boolean).join(" ") || undefined;
 }
 
 function summary(view: ProjectView) {
@@ -108,8 +184,8 @@ function details(view: ProjectView, panel: string) {
     const log = lastArtifact(view, "log", 64 << 20);
     const diagnostics = log ? parseLog(new TextDecoder().decode(log)).diagnostics.filter(d => d.kind !== "info").slice(0, 500)
       .map(d => ({ kind: d.kind, code: d.code, where: where(d), message: d.message })) : [];
-    const findings = (view.check?.findings ?? []).slice(0, 500).map(f => ({ severity: f.severity, code: f.code, where: where(f), message: f.message }));
-    return { findings, diagnostics, checkCurrent: view.check ? checkCurrent(view) : undefined };
+    const findings = (view.check?.findings ?? []).slice(0, CHECK_FINDINGS_MAX).map(f => ({ severity: f.severity, code: f.code, where: where(f), message: f.message }));
+    return { findings, diagnostics, checkCurrent: view.check ? checkCurrent(view) : undefined, checkNotice: view.check ? checkNotice(view) : undefined };
   }
   if (panel !== "pages") return {};
   let notes: ReturnType<typeof loadNotes>;
