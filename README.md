@@ -40,7 +40,7 @@ Each archive holds one file, `atex`, and has a `.sha256` file beside it in the r
 The executable starts faster and behaves like the npm package, with these exceptions, because its skill and plugin files are not on disk:
 
 - `atex setup <agent>` previews, and with `--apply` registers, the executable itself as the MCP server, but refuses to link the skill. Both then exit 2, although `--apply` has written the MCP entry. A skill that Agent Suite manages is left unchanged and is not refused.
-- `atex skill export --install AGENT` is refused; `atex skill export --out DIR` works.
+- `atex skill export --install AGENT` is refused, except that a skill Agent Suite manages is left unchanged; `atex skill export --out DIR` works.
 - `atex setup console` is refused and writes nothing.
 
 Run the refused commands from the npm package, or let Agent Suite link the skill.

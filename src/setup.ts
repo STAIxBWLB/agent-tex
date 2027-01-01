@@ -144,7 +144,7 @@ export function skillStatus(agents: readonly SetupTarget[], options: Options): S
       }
       const version = existsSync(path) ? treeVersion(realpathSync(path)) : null;
       return version !== null && version === bundled ? { agent, path, state: "current", version }
-        : { agent, path, state: "outdated", version, reason: `run atex setup ${agent} --apply` };
+        : { agent, path, state: "outdated", version, reason: `run atex setup ${agent} --apply${compiledBuild() ? " from the npm package" : ""}` };
     } catch (error) {
       if (!(error instanceof EntryRefusal)) throw error;
       return { agent, path: error.file ?? path, state: "absent", version: null, code: error.code, reason: error.reason };

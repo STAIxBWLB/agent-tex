@@ -42,7 +42,8 @@ if (!Number.isSafeInteger(RUNS) || RUNS < 1 || !Number.isSafeInteger(WARMUP) || 
 const OUT = argv.includes("--out") ? resolve(flag("--out", "")) : undefined;
 const KEEP = argv.includes("--keep-stage");
 const ROOT = resolve(import.meta.dir, "..");
-const commit = process.env.ATEX_MEASURE_COMMIT || spawnSync(["git", "rev-parse", "HEAD"], { cwd: ROOT, stderr: "ignore" }).stdout.toString().trim();
+// --verify: without it git prints the unresolved name "HEAD" when there is no commit.
+const commit = process.env.ATEX_MEASURE_COMMIT?.trim() || spawnSync(["git", "rev-parse", "--verify", "HEAD^{commit}"], { cwd: ROOT, stderr: "ignore" }).stdout.toString().trim();
 if (!CHECK && !commit) throw new Error("no commit to name in the receipt: in a copy without .git, set ATEX_MEASURE_COMMIT");
 const BUN = process.execPath;
 /** Limits on one atex call: a call that hangs or floods its output fails the run instead of stalling it. */
@@ -332,8 +333,8 @@ const equivalenceCalls: string[][] = [
 // The calls a compiled build must answer differently: it has no skill folder or plugin file on disk. Each needs exactly this
 // exit status, this text and these files written (names only), so a crash, a stray write or an accidental success fails.
 const SKILL_REFUSED = ["the compiled atex has no skill folder on disk to link", "atex setup claude --apply from the npm package"];
-const CONSOLE_REFUSED = ["the compiled atex has no plugin file on disk", "from the npm package"];
-const COMPILED: Record<string, { status: number; text: string[]; written?: string[]; onlyRow?: string }> = {
+const consoleRefused = (mode: string) => ({ status: 2, stderrOnly: true, text: ["the compiled atex has no plugin file on disk", `run atex setup console${mode} from the npm package`] });
+const COMPILED: Record<string, { status: number; text: string[]; written?: string[]; onlyRow?: string; stderrOnly?: boolean }> = {
   "skill export --install claude": { status: 2, text: [...SKILL_REFUSED, "atex skill export --out DIR"] },
   // The second status: the npm entry linked the skill in the call before it, the compiled build did not. Nothing else differs.
   "skill status (again)": { status: 0, text: ["absent <FX>/home/.claude/skills/tex"], onlyRow: "claude:" },
@@ -342,9 +343,9 @@ const COMPILED: Record<string, { status: number; text: string[]; written?: strin
     written: ["<FX>/home/.claude.json", "<FX>/state/atex/setup/entry-<HASH>.json"] },
   "setup claude --undo": { status: 0, text: ["removed <FX>/home/.claude.json"],
     written: ["<FX>/home/.claude.json (removed)", "<FX>/state/atex/setup/entry-<HASH>.json (removed)"] },
-  "setup console": { status: 2, text: CONSOLE_REFUSED },
-  "setup console --apply": { status: 2, text: CONSOLE_REFUSED },
-  "setup console --undo": { status: 2, text: CONSOLE_REFUSED },
+  "setup console": consoleRefused(""),
+  "setup console --apply": consoleRefused(" --apply"),
+  "setup console --undo": consoleRefused(" --undo"),
 };
 // What is wrong with a compiled build's answer to one of those calls; empty when it is as required.
 function unexpected(call: string, jit: Observation, aot: Observation): string[] {
@@ -352,6 +353,7 @@ function unexpected(call: string, jit: Observation, aot: Observation): string[] 
   if (jit.status !== 0) out.push(`the npm entry exits ${jit.status}`);
   if (aot.status !== want.status) out.push(`exit ${aot.status}, not ${want.status}`);
   for (const text of want.text) if (!(aot.stdout + aot.stderr).includes(text)) out.push(`does not say ${JSON.stringify(text)}`);
+  if (want.stderrOnly && aot.stdout) out.push("prints the refusal to stdout");
   const names = aot.written.map(item => item.replace(/=removed$/, " (removed)").replace(/=[^=]*$/, "").replace(/-[a-f0-9]{64}\./, "-<HASH>."));
   if (want.onlyRow) {
     const rest = (obs: Observation) => `${obs.stdout.split("\n").filter(line => !line.trim().startsWith(want.onlyRow!)).join("\n")}\n${obs.stderr}`;

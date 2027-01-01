@@ -84,6 +84,11 @@ test("AC3/AC4: --install is idempotent, replaces only its own link, refuses a fo
   expect(skillAction("pi", "apply", options, join(other, "skills", "tex"))).toMatchObject({ change: "add" });
   const states = Object.fromEntries((await h.run("status")).json.skills.map((r: { agent: string; state: string; version: string | null }) => [r.agent, [r.state, r.version]]));
   expect(states).toMatchObject({ claude: ["current", version], codex: ["foreign", null], pi: ["outdated", "0.0.1"], qwen: ["absent", null] });
+  // #60: a compiled build cannot make that link, so its status names the package that can.
+  const reason = async () => (await h.run("status")).json.skills.find((r: { agent: string }) => r.agent === "pi").reason;
+  expect(await reason()).toBe("run atex setup pi --apply");
+  const spy = spyOn(compiled, "compiledBuild").mockReturnValue(true);
+  try { expect(await reason()).toBe("run atex setup pi --apply from the npm package"); } finally { spy.mockRestore(); }
   expect((await h.run("export", "--install", "pi")).json).toMatchObject({ change: "replace" });
   expect((await h.run("status")).json.skills.find((r: { agent: string }) => r.agent === "pi")).toMatchObject({ state: "current" });
   expect(existsSync(join(h.root, ".claude", "skills", "tex"))).toBe(true);
