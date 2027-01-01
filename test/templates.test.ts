@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync, zstdCompressSync } from "node:zlib";
 import { main, type Io } from "../src/cli.ts";
 import { addTemplate, findTemplate, loadTemplate } from "../src/templates.ts";
 import { project } from "./helpers.ts";
@@ -122,4 +123,53 @@ test("HTTPS kits fetch only validated manifest paths and bound the response", as
   await expect(addTemplate(url, io.env!, rejected)).rejects.toThrow("unsafe");
   const tooBig = async () => new Response(new Uint8Array(65537));
   await expect(addTemplate(url, io.env!, tooBig)).rejects.toThrow("byte limit");
+});
+
+test("HTTPS kits accept a complete compressed response and refuse a cut-off or oversized one", async () => {
+  const url = "https://example.test/kit/template.toml";
+  const encoders = { gzip: gzipSync, "x-gzip": gzipSync, deflate: deflateSync, br: brotliCompressSync, zstd: zstdCompressSync };
+  const fetcher = (respond: (body: string) => Response) => async (input: URL, init?: BunFetchRequestInit) => {
+    // Bun's own decoding accepts a cut-off body, so the bytes must arrive undecoded.
+    expect(init?.decompress).toBe(false);
+    // Offered as Bun does by default: a server may hold only a compressed copy.
+    expect(new Headers(init?.headers).get("accept-encoding")).toBe("gzip, deflate, br, zstd");
+    return respond(files[input.pathname.slice("/kit/".length) as keyof typeof files]);
+  };
+  const stored = (env: NodeJS.ProcessEnv) => readFileSync(join(env.XDG_CONFIG_HOME!, "atex/templates/local-kit/main.tex"), "utf8");
+  const encodings: [string, (body: string | Uint8Array) => Uint8Array][] = [...Object.entries(encoders), ["deflate", deflateRawSync]];
+  for (const [name, encode] of encodings) {
+    const headers = { "content-encoding": name };
+    const env = cli(project({})).io.env!;
+    await expect(addTemplate(url, env, fetcher(body => body === starter ? new Response(encode(body).subarray(0, -4), { headers }) : new Response(body)))).rejects.toThrow();
+    expect(() => findTemplate("local-kit", env)).toThrow("unknown template");
+    await expect(addTemplate(url, env, fetcher(() => new Response(encode(Buffer.alloc(65537)), { headers })))).rejects.toThrow("byte limit");
+    await addTemplate(url, env, fetcher(body => new Response(encode(body), { headers })));
+    expect(stored(env)).toBe(starter);
+  }
+  // A full-size manifest whose encoding adds framing bytes still fits; a coding atex does not know is left as it came.
+  const full = manifest.padEnd(65536, "\n");
+  for (const respond of [
+    (body: string) => body === manifest ? new Response(gzipSync(full, { level: 0 }), { headers: { "content-encoding": "gzip" } }) : new Response(body),
+    (body: string) => new Response(body, { headers: { "content-encoding": "aws-chunked" } }),
+  ]) {
+    const env = cli(project({})).io.env!;
+    await addTemplate(url, env, fetcher(respond));
+    expect(stored(env)).toBe(starter);
+  }
+});
+
+test("template add reports a cut-off compressed file as an environment problem, an oversized one as a refusal", async () => {
+  const real = globalThis.fetch;
+  const headers = { "content-encoding": "gzip" };
+  try {
+    for (const [body, code] of [[gzipSync(manifest).subarray(0, -4), 3], [gzipSync(Buffer.alloc(65537)), 2]] as const) {
+      globalThis.fetch = (async () => new Response(body, { headers })) as unknown as typeof fetch;
+      for (const json of [[], ["--json"]]) {
+        const { io, out, err } = cli(project({}));
+        expect(await main(["template", "add", "https://example.test/kit/template.toml", ...json], io)).toBe(code);
+        expect(out).toEqual([]);
+        expect(err.join("")).toContain(code === 3 ? "network, then retry" : "byte limit");
+      }
+    }
+  } finally { globalThis.fetch = real; }
 });

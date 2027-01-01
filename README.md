@@ -6,7 +6,7 @@ Status: P2 (build core). The plan of record and delivery phases are in issue #1.
 
 ## Install
 
-Requires Bun 1.4.4 or later and a Docker-compatible runtime (docker, podman or nerdctl). TeX is never installed on the host.
+Requires Bun 1.5.0 or later and a Docker-compatible runtime (docker, podman or nerdctl). TeX is never installed on the host.
 
 ### Standalone install
 

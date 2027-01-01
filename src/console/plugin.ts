@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { spawn as spawnProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseLog } from "../log/parse.ts";
-import { version } from "../../package.json";
+import { engines, version } from "../../package.json";
 import {
   addNote, currentPdf, lastArtifact, listProjects, loadNotes, NotesError, pngSize, projectView, readFileBounded, readRendered, renderedPageSizes, resolveNote, type ProjectView,
 } from "./state.ts";
@@ -17,6 +17,9 @@ export type Starter = (args: string[], cwd: string) => void | Promise<void>;
 
 const CLI = fileURLToPath(new URL("../../bin/atex.js", import.meta.url));
 const startCli: Starter = (args, cwd) => new Promise<void>((resolve, reject) => {
+  // The CLI runs on the console's own Bun with its output ignored, so its version refusal (bin/atex.js) would go unseen. Like there, a prerelease counts as its release.
+  const bun = process.versions.bun ?? "";
+  if (!Bun.semver.satisfies(bun.replace(/-.*/, ""), engines.bun)) throw new Error(`the console runs on Bun ${bun}, atex needs ${engines.bun}; update Bun and restart the console`);
   const child = spawnProcess(process.execPath, [CLI, ...args, "--json"], { cwd, detached: true, stdio: "ignore" });
   child.once("error", reject);
   child.once("spawn", () => { child.unref(); resolve(); });
@@ -163,8 +166,9 @@ export function createPlugin(options: { env?: Env; start?: Starter } = {}): Cons
             }
             try { await start(args, view.root); }
             catch (error) {
-              const cause = (error as NodeJS.ErrnoException).code ?? "process start failed";
-              return { ok: false, error: `could not start atex ${args[0]} (${cause}); check that the listed project folder and the atex installation still exist` };
+              const { code, message } = error as NodeJS.ErrnoException;
+              if (!code) return { ok: false, error: `could not start atex ${args[0]}: ${message}` };
+              return { ok: false, error: `could not start atex ${args[0]} (${code}); check that the listed project folder and the atex installation still exist` };
             }
             return { ok: true, message: `atex ${args[0]} started in ${view.root}` };
           }
