@@ -17,7 +17,7 @@ import { renderCheck, renderWarning } from "../output.ts";
 import { jobnames } from "../protocol.ts";
 import type { CheckCode } from "./codes.ts";
 import { bboxPages, layoutOverrides, lockedFileFindings, pdfVenueFindings } from "./venue.ts";
-import { chktexReadable, flsInputs, labelPage, outsidePageBox, parseChktex, parsePdffonts, parsePdfinfo } from "./pdf.ts";
+import { chktexReadable, chktexRedirected, flsInputs, labelPage, outsidePageBox, parseChktex, parsePdffonts, parsePdfinfo } from "./pdf.ts";
 
 export interface Finding {
   code: CheckCode;
@@ -147,6 +147,9 @@ export function analyze(input: CheckInput): CheckReport {
   const incomplete: string[] = [];
   const NEXT = "rerun atex check; if it repeats, run atex env check and report it with the image version";
   // `tool` is false only for outputs no separate tool produces (the .aux); every other entry needs its own exit record.
+  // ChkTeX reads .chktexrc from the folder of the main file, where it runs.
+  const rcFile = mainDir ? `${mainDir}/.chktexrc` : ".chktexrc";
+  const redirected = chktexRedirected(input.read?.(rcFile) ?? "");
   const evidence = (n: string, variant: string | null, entry: string, valid: (t: string) => boolean, codes: CheckCode[], tool = true) => {
     if (!input.ok || !input.requireEvidence) return;
     const t = text(entry);
@@ -154,11 +157,11 @@ export function analyze(input: CheckInput): CheckReport {
     // ChkTeX exits 2 after warnings and 3 after errors it found; 1 means it could not run. Every other tool must exit 0.
     const chktex = entry.endsWith(".chktex.txt");
     const toolFailed = !tool ? false : exit === undefined ? true : chktex ? ![0, 2, 3].includes(exit) : exit !== 0;
-    if (t !== null && !toolFailed && valid(t) && (!chktex || chktexReadable(t, exit))) return;
+    if (t !== null && !toolFailed && valid(t) && (!chktex || (!redirected && chktexReadable(t, exit)))) return;
     if (!incomplete.includes(entry)) incomplete.push(entry);
     // ChkTeX reads the sources all variants share, and runs once.
     for (const name of chktex ? names : [n]) input.partial?.add(name);
-    const why = t === null ? "missing from the container output" : toolFailed ? `from a tool that ${exit === 124 ? "timed out" : exit === 127 ? "is not in the image" : exit === undefined ? "reported no exit code" : `exited ${exit}`}` : "unreadable";
+    const why = t === null ? "missing from the container output" : toolFailed ? `from a tool that ${exit === 124 ? "timed out" : exit === 127 ? "is not in the image" : exit === undefined ? "reported no exit code" : `exited ${exit}`}` : chktex && redirected ? `not usable, because ${rcFile} sets -V or -o` : "unreadable";
     const next = chktex && (exit === 1 || (t !== null && !toolFailed)) ? "correct the project's .chktexrc, which is the usual cause, then rerun atex check" : NEXT;
     for (const code of codes) add({ code, file: null, line: null, variant, message: `could not check: ${entry} is ${why}; ${next}` });
   };
@@ -246,7 +249,10 @@ export function analyze(input: CheckInput): CheckReport {
         for (const finding of floatFindings(floats, floatConfig, aux, bbox, conf.bodyEndLabel)) add({ ...finding, variant });
       }
     }
-    for (const c of parseChktex(text(`check/${n}.chktex.txt`) ?? "")) {
+    const chktex = `check/${n}.chktex.txt`;
+    const lines = text(chktex) ?? "";
+    // Lines in another format are not findings: a number in the rule's place can be anything.
+    if (!redirected && chktexReadable(lines, input.tools?.find(x => x.path === chktex)?.exitCode)) for (const c of parseChktex(lines)) {
       add({ code: "chktex", file: rel(c.file), line: c.line, message: `warning ${c.number}: ${c.message}` });
     }
   }

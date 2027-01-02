@@ -4,7 +4,7 @@
 
 - `atex setup <agent> --apply` that is blocked by a refused entry now shows the other entries as planned (`would add`, `would replace`) and says that nothing was written; before, they looked done. `--json` has `blocked: true` in that case. Exit codes are unchanged.
 - `atex check` lists `float-placement` under `incomplete` when only some of the referenced figures or tables have a reference page, or when the page of a referenced one is not known; before, it did so only when none had a reference page. In a paper without PDF links, a labelled section with the number and page of a figure or table no longer hides that figure's or table's own label.
-- `atex check` no longer reads a ChkTeX run that could not start (exit 1, usually a broken `.chktexrc`) as a clean result, and accepts a run that found errors (exit 3, as when `.chktexrc` promotes a warning with `-e`). Output it cannot read, because a `-V` in `.chktexrc` changes the format, is listed under `incomplete` too.
+- `atex check` no longer reads a ChkTeX run that could not start (exit 1, usually a broken `.chktexrc`) as a clean result, and accepts a run that found errors (exit 3, as when `.chktexrc` promotes a warning with `-e`). Output it cannot use is listed under `incomplete` too and gives no findings: a `.chktexrc` with `-V` changes the format, and one with `-o` sends the output to a file. Remove both from its `CmdLine`.
 
 ## [0.5.0] - 2027-01-01
 
