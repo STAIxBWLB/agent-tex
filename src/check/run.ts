@@ -14,7 +14,7 @@ import { CHECK_FINDINGS_MAX, CHECK_MESSAGE_MAX } from "../console/state.ts";
 import { readEntry, scan } from "../snapshot.ts";
 import { parseLog, type Diagnostic } from "../log/parse.ts";
 import { renderCheck, renderWarning } from "../output.ts";
-import { jobnames } from "../protocol.ts";
+import { jobnames, type Result } from "../protocol.ts";
 import type { CheckCode } from "./codes.ts";
 import { bboxPages, layoutOverrides, lockedFileFindings, pdfVenueFindings } from "./venue.ts";
 import { chktexReadable, flsInputs, labelPage, outsidePageBox, parseChktex, parsePdffonts, parsePdfinfo } from "./pdf.ts";
@@ -50,11 +50,14 @@ const SOURCE_MAX = 8 << 20;
 const GENERATED = /\.(aux|bbl|toc|lof|lot|ind|idx|gls|glo|nav|snm|out|bcf|run\.xml|vrb|brf|blg|fls|xdv)$/;
 const dec = new TextDecoder();
 
+// ChkTeX exits 2 after warnings and 3 after errors it found; 1 means it could not run.
+const CHKTEX_RAN = new Set([0, 2, 3]);
+
 export interface CheckInput {
   cfg: Pick<Config, "root" | "main" | "variants" | "check" | "slides"> & { floats?: FloatChecks };
   ok: boolean;
   /** Exit codes of the container tools, from result.json. */
-  tools?: { path: string; exitCode: number }[];
+  tools?: Result["tools"];
   files: Map<string, Uint8Array>;
   log: string;
   /** A real build: a missing or unreadable tool output is reported, never read as a clean result. */
@@ -109,42 +112,30 @@ const label = (name: string) => name.startsWith("src/") ? name.slice(4) : name;
  * Looks a bibliography path up among the sent files as TeX does in the container. An absolute path, or one that starts
  * with a dot, names one place. Any other is searched in the project, since latexmk puts the main file's folder first, and
  * then in each extra by name, in its own folder and the visible ones in it. An exact name anywhere in an extra comes before
- * one that differs in ASCII case. `sure` is false when state that only the container has decides between the files: BibTeX
- * searches the folder of an earlier match first, and a folder of an earlier build may still be there.
+ * one that differs in ASCII case. Several files mean that the check cannot tell which one counts: BibTeX searches the folder
+ * of an earlier match first. Null is a path that goes into a folder and back (`x/..`): whether x is there depends on earlier builds.
  */
-function bibliographyFinder(names: Iterable<string>, mainDir: string): (path: string) => { files: string[]; sure: boolean } {
+function bibliographyFinder(names: Iterable<string>, mainDir: string): (path: string) => string[] | null {
   const fold = (name: string) => name.slice(0, name.lastIndexOf("/") + 1) + basename(name).replace(/[A-Z]/g, c => c.toLowerCase());
   const exact = new Set(names), folded = Map.groupBy(exact, fold), dirs = new Set<string>();
   for (const name of exact) for (let d = dirname(name); d !== "."; d = dirname(d)) dirs.add(d);
-  const search = (folders: string[], path: string): { files: string[]; sure: boolean } => {
-    const places = new Map<string, boolean>();
-    next: for (const folder of folders) {
-      const parts = folder ? folder.split("/") : [];
-      let sure = true;
-      for (const part of path.split("/")) {
-        if (part === "..") {
-          // `x/..` needs the folder x. The extras are unpacked anew for each build; the project's folders can outlive their files.
-          const at = parts.join("/");
-          if (!dirs.has(at)) { if (!at.startsWith("src/")) continue next; sure = false; }
-          parts.pop();
-        } else if (part && part !== ".") parts.push(part);
-      }
-      places.set(parts.join("/"), sure);
-    }
-    const same = [...places.keys()].filter(name => exact.has(name));
-    const files = same.length ? same : [...places.keys()].flatMap(name => folded.get(fold(name)) ?? []);
-    return { files, sure: files.length < 2 && [...places].every(([name, sure]) => sure || !folded.has(fold(name))) };
+  const search = (folders: string[], path: string): string[] => {
+    const places = folders.map(d => join(d, path));
+    const same = places.filter(name => exact.has(name));
+    return same.length ? same : places.flatMap(name => folded.get(fold(name)) ?? []);
   };
   return path => {
+    const steps = path.split("/").filter(part => part && part !== ".");
+    if (steps.some((part, i) => part === ".." && (isAbsolute(path) || steps[i - 1] !== undefined && steps[i - 1] !== ".."))) return null;
     // The image unpacks the files under /work.
-    if (isAbsolute(path)) { const inside = /^(?:\/+\.)*\/+work\/(.*)$/.exec(path); return inside ? search([""], inside[1]!) : { files: [], sure: true }; }
+    if (isAbsolute(path)) return steps[0] === "work" ? search([""], steps.slice(1).join("/")) : [];
     const own = search([mainDir ? `src/${mainDir}` : "src"], path);
-    if (own.files.length || /^\.{1,2}\//.test(path)) return own;
+    if (own.length || /^\.{1,2}\//.test(path)) return own;
     for (const extra of [...dirs].filter(d => /^ext\/[^/]+$/.test(d)).sort()) {
       const found = search([...dirs].filter(d => d === extra || (d.startsWith(`${extra}/`) && !d.slice(extra.length).includes("/."))), path);
-      if (found.files.length) return found;
+      if (found.length) return found;
     }
-    return own;
+    return [];
   };
 }
 
@@ -202,11 +193,11 @@ export function analyze(input: CheckInput): CheckReport {
   const evidence = (n: string, variant: string | null, entry: string, valid: (t: string) => boolean, codes: CheckCode[], tool = true) => {
     if (!input.ok || !input.requireEvidence) return;
     const t = text(entry);
-    const exit = input.tools?.find(x => x.path === entry)?.exitCode;
-    // ChkTeX exits 2 after warnings and 3 after errors it found; 1 means it could not run. Every other tool must exit 0.
+    const run = input.tools?.find(x => x.path === entry), exit = run?.exitCode;
+    // Every tool but ChkTeX must exit 0.
     const chktex = entry.endsWith(".chktex.txt");
-    const toolFailed = !tool ? false : exit === undefined ? true : chktex ? ![0, 2, 3].includes(exit) : exit !== 0;
-    if (t !== null && !toolFailed && valid(t) && (!chktex || chktexReadable(t, exit))) return;
+    const toolFailed = !tool ? false : exit === undefined ? true : chktex ? !CHKTEX_RAN.has(exit) : exit !== 0;
+    if (t !== null && !toolFailed && valid(t) && (!chktex || chktexReadable(t, exit, run?.marked))) return;
     if (!incomplete.includes(entry)) incomplete.push(entry);
     // ChkTeX reads the sources all variants share, and runs once.
     for (const name of chktex ? names : [n]) input.partial?.add(name);
@@ -300,8 +291,9 @@ export function analyze(input: CheckInput): CheckReport {
     }
     const chktex = `check/${n}.chktex.txt`;
     const lines = text(chktex) ?? "";
-    // Lines in another format are not findings: a number in the rule's place can be anything.
-    if (chktexReadable(lines, input.tools?.find(x => x.path === chktex)?.exitCode)) for (const c of parseChktex(lines)) {
+    const ran = input.tools?.find(x => x.path === chktex);
+    // Lines in another format are not findings, and neither are those of a run that did not finish: both are listed as a gap above.
+    if ((ran ? CHKTEX_RAN.has(ran.exitCode) : !input.requireEvidence) && chktexReadable(lines, ran?.exitCode, ran?.marked)) for (const c of parseChktex(lines, ran?.marked)) {
       add({ code: "chktex", file: rel(c.file), line: c.line, message: `warning ${c.number}: ${c.message}` });
     }
   }
@@ -311,7 +303,7 @@ export function analyze(input: CheckInput): CheckReport {
     const sources = [...read].filter(p => p.endsWith(".tex")).map(rel);
     if (!sources.includes(cfg.main)) sources.unshift(cfg.main);
     const cites: { key: string; file: string; line: number }[] = [];
-    const bibs = new Set<string>(), missing = new Set<string>(), unclear = new Map<string, string[]>();
+    const bibs = new Set<string>(), missing = new Set<string>(), unclear = new Map<string, string[] | null>();
     const keys = new Map<string, { file: string; line: number } | null>();
     const find = input.sent && bibliographyFinder(input.sent.keys(), mainDir);
     for (const file of sources) {
@@ -321,15 +313,17 @@ export function analyze(input: CheckInput): CheckReport {
       for (const b of bibFiles(tex)) {
         const path = isAbsolute(b) ? join(b) : rel(b);
         // Without the build's list, the project's reader decides, on the path as written.
-        const { files, sure } = find ? find(b) : { files: isAbsolute(b) || path.startsWith("../") || input.read(path) === null ? [] : [`src/${path}`], sure: true };
-        if (!sure) unclear.set(b, files); else if (files.length) bibs.add(files[0]!); else missing.add(path);
+        const files = find ? find(b) : isAbsolute(b) || path.startsWith("../") || input.read(path) === null ? [] : [`src/${path}`];
+        if (!files || files.length > 1) unclear.set(b, files); else if (files.length) bibs.add(files[0]!); else missing.add(path);
       }
       for (const k of bibitemKeys(tex)) keys.set(k, { file, line: lineOf(tex, `\\bibitem`, k) });
     }
     for (const file of missing) add({ code: "missing-input", file, line: null, message: `bibliography ${file} is not in the project, or .atexignore or [snapshot] exclude keeps it out of the build` });
     let unread = unclear.size > 0;
     for (const [file, files] of unclear) {
-      add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} has no certain place in the build (found ${files.map(label).sort().join(", ")}), so citations were not compared with it; name the file by its path from the main file's folder, such as ${relative(join("src", mainDir), files.sort()[0]!)}` });
+      const why = files ? `can be any of several files in the build (${files.map(label).sort().join(", ")})` : "goes into a folder and back (..), which atex does not look up";
+      const next = files ? `, such as ${relative(join("src", mainDir), files.sort()[0]!)}` : ", without that step";
+      add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} ${why}, so citations were not compared with it; name the file by its path from the main file's folder${next}` });
       incomplete.push(file);
       for (const n of names) input.partial?.add(n);
     }

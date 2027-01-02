@@ -187,7 +187,7 @@ test("#73: a cited bibliography over the read limit is reported as not read, nev
   await main(["check", "--json"], nested.io);
   expect(JSON.parse(nested.out.join("")).findings.filter((f: { code: string }) => f.code === "missing-input").map((f: { file: string }) => f.file)).toEqual(["/bib/refs.bib"]);
   // A file next to the project is not in it, whatever its size and however the path is written, even through the project's own folder.
-  for (const path of ["../refs", "./../refs", "sub/../../refs", "../paper/big"]) {
+  for (const path of ["../refs", "./../refs", "../paper/big"]) {
     const root = project({ "paper/paper.tex": tex(path), "paper/atex.toml": "", "paper/sub/x.txt": "", "paper/big.bib": path.endsWith("big") ? big : "", "refs.bib": PAPER["refs.bib"] });
     const outside = cli(join(root, "paper"), checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
     await main(["check", "--json"], outside.io);
@@ -233,13 +233,13 @@ test("#80: a bibliography is looked up among the sent files as TeX does, and rea
     ["the key only in the copy of the project", "refs", { "refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, READ],
     ["the first extra that has it", "refs", { ...two, "../shared/b/refs.bib": bib("other"), "../zoo/refs.bib": bib("known") }, ["unknown-cite-key"]],
     ["an unused copy over the limit", "refs", { ...two, "../shared/refs.bib": bib("known"), "../zoo/refs.bib": big }, READ],
-    ["an extra's own folder and one in it", "refs", { "../shared/a/refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, UNREAD, ["refs.bib"], "found ext/shared/a/refs.bib, ext/shared/refs.bib"],
+    ["an extra's own folder and one in it", "refs", { "../shared/a/refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, UNREAD, ["refs.bib"], "(ext/shared/a/refs.bib, ext/shared/refs.bib)"],
     ["one of them by its path", "../ext/shared/refs", { "../shared/a/refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, ["unknown-cite-key"]],
     ["a name that an earlier one moves", "index,refs", { "../shared/a/index.bib": bib("known"), "../shared/a/refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, UNREAD, ["refs.bib"], "such as ../ext/shared/a/refs.bib"],
-    ["a folder name that an extra has twice", "bib/refs", { "../shared/bib/refs.bib": bib("known"), "../shared/old/bib/refs.bib": bib("other") }, UNREAD, ["bib/refs.bib"], "found ext/"],
-    ["two folders of an extra, in an unknown order", "refs", { "../shared/a/refs.bib": bib("other"), "../shared/b/refs.bib": bib("known") }, UNREAD, ["refs.bib"], "found ext/"],
+    ["a folder name that an extra has twice", "bib/refs", { "../shared/bib/refs.bib": bib("known"), "../shared/old/bib/refs.bib": bib("other") }, UNREAD, ["bib/refs.bib"], "(ext/"],
+    ["two folders of an extra, in an unknown order", "refs", { "../shared/a/refs.bib": bib("other"), "../shared/b/refs.bib": bib("known") }, UNREAD, ["refs.bib"], "(ext/"],
     ["one of them by its folder", "a/refs", { "../shared/a/refs.bib": bib("other"), "../shared/b/refs.bib": bib("known") }, ["unknown-cite-key"]],
-    ["a folder and the one in it", "refs", { "../shared/a/refs.bib": bib("other"), "../shared/a/b/refs.bib": bib("known") }, UNREAD, ["refs.bib"], "found ext/"],
+    ["a folder and the one in it", "refs", { "../shared/a/refs.bib": bib("other"), "../shared/a/b/refs.bib": bib("known") }, UNREAD, ["refs.bib"], "(ext/"],
     ["the exact name in a folder before another case at the top", "refs", { "../shared/a/refs.bib": bib("known"), "../shared/Refs.bib": bib("other") }, READ],
     ["a hidden extra", "refs", { ...two, "atex.toml": two["atex.toml"].replace('"a"', '".a"'), "../shared/b/refs.bib": bib("known") }, READ],
     ["a key in both, the shared file first", "link,refs", { "refs.bib": bib("known") + bib("other"), "../shared/refs.bib": bib("other"), LINK: "../shared/refs.bib" }, ["unused-bib-entry"]],
@@ -249,10 +249,11 @@ test("#80: a bibliography is looked up among the sent files as TeX does, and rea
     ["a container path", "/work/ext/shared/refs", { "../shared/refs.bib": bib("known") }, READ],
     ["a container path with a dot", "/./work/ext/shared/refs", { "../shared/refs.bib": bib("known") }, READ],
     ["a container path to nothing", "/work/refs", { "refs.bib": bib("known") }, MISSING],
-    ["up from a folder", "a/../refs", { "refs.bib": bib("known"), "a/x.txt": "" }, READ],
-    ["up from a folder that was not sent", "a/../refs", { "refs.bib": bib("known"), "../shared/refs.bib": bib("known") }, UNREAD, ["a/../refs.bib"], "such as refs.bib"],
-    ["up from a folder that was not sent, to nothing", "a/../refs", { "../shared/x/refs.bib": bib("known") }, MISSING],
-    ["up from a folder that the extra does not have", "../ext/shared/a/../refs", { "../shared/refs.bib": bib("known") }, MISSING],
+    ["into a folder and back", "a/../refs", { "refs.bib": bib("known"), "a/x.txt": "" }, UNREAD, ["a/../refs.bib"], "goes into a folder and back"],
+    ["the same and out of the project", "a/../../refs", { "a/x.txt": "", "../refs.bib": bib("known") }, UNREAD, ["a/../../refs.bib"], "goes into a folder and back"],
+    ["the same to nothing", "../ext/shared/a/./../refs", {}, UNREAD, ["../ext/shared/a/./../refs.bib"], "goes into a folder and back"],
+    ["the same from the root", "/work/../work/src/refs", { "refs.bib": bib("known") }, UNREAD, ["/work/../work/src/refs.bib"], "goes into a folder and back"],
+    ["up and out of the project", "../../refs", { "refs.bib": bib("known"), "../refs.bib": bib("known") }, MISSING],
     ["spare entries in a folder named ext", "ext/refs", { "ext/refs.bib": bib("known") + bib("other") }, ["unused-bib-entry"]],
     ["spare entries behind a link into an extra", "link", { "../shared/refs.bib": bib("known") + bib("other"), LINK: "../shared/refs.bib" }, READ],
     ["another case of a letter outside ASCII", "Études", { "études.bib": bib("known") }, MISSING],
@@ -364,6 +365,16 @@ test("AC3: a chktex that timed out or is missing is reported, never read as no w
     expect(run(exit).findings.filter(f => f.code === "chktex")).toHaveLength(1);
     expect(run(exit).findings[0]!.message).toContain("is unreadable; correct the project's .chktexrc");
   }
+  // Lines written before a timeout, or without a record of the run, are not findings (issue #78).
+  out.set("check/paper.chktex.txt", enc.encode("paper.tex:4:1:2:Non-breaking space (`~') should have been used.\n"));
+  for (const exit of [1, 124, 127]) {
+    expect(run(exit)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
+    expect(run(exit).findings.filter(f => f.code === "chktex").map(f => f.line)).toEqual([null]);
+  }
+  for (const tools of [[], undefined]) {
+    const r = analyze({ ok: true, requireEvidence: true, log: "", files: out, tools, cfg: cfg() });
+    expect(r.findings.filter(f => f.code === "chktex").map(f => f.line)).toEqual([null]);
+  }
   out.set("check/paper.chktex.txt", new Uint8Array());
   expect(run(124)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
   expect(run(124).findings[0]!.message).toContain("timed out");
@@ -373,6 +384,44 @@ test("AC3: a chktex that timed out or is missing is reported, never read as no w
     const r = analyze({ ok: true, requireEvidence: true, log: "", files: out, tools: missing, cfg: cfg({ blocking: ["chktex"] }) });
     expect(r).toMatchObject({ status: "failed" });
     expect(r.incomplete).toContain("check/paper.chktex.txt");
-    expect(r.findings.find(f => f.code === "chktex")!.message).toContain("reported no exit code");
+    expect(r.findings.filter(f => f.code === "chktex").map(f => f.message)).toEqual([expect.stringContaining("reported no exit code")]);
   }
+});
+
+test("#78: marked ChkTeX output is read by its mark, and a project's own format is listed as a gap for every PDF", () => {
+  const space = "Non-breaking space (`~') should have been used.";
+  const run = (text: string, exit: number, marked: boolean | undefined) => {
+    const partial = new Set<string>();
+    const names = ["paper-main", "paper-notes"];
+    const out: Record<string, string> = { "check/paper-main.chktex.txt": text };
+    for (const n of names) Object.assign(out, { [`check/${n}.pdfinfo.txt`]: "Pages: 1\n", [`check/${n}.pdffonts.txt`]: PDFFONTS, [`check/${n}.bbox.html`]: '<page width="1" height="1">', [`aux/${n}.aux`]: "\\relax\n" });
+    const tools = Object.keys(out).map(path => ({ path, exitCode: path.endsWith("chktex.txt") ? exit : 0, ...(path.endsWith("chktex.txt") && marked !== undefined ? { marked } : {}) }));
+    const variants = ["main", "notes"].map(name => ({ name })) as CheckInput["cfg"]["variants"];
+    const r = analyze({ ok: true, requireEvidence: true, log: "", partial, files: files(out), tools, cfg: { ...cfg(), variants } });
+    return { gap: r.incomplete.includes("check/paper-main.chktex.txt"), partial: [...partial], lines: r.findings.filter(f => f.code === "chktex" && f.line !== null).map(f => [f.file, f.line, f.message]) };
+  };
+  const read = { gap: false, partial: [], lines: [["paper.tex", 4, `warning 2: ${space}`]] };
+  const clean = { gap: false, partial: [], lines: [] };
+  const gap = { gap: true, partial: ["paper-main", "paper-notes"], lines: [] };
+  const cases: [string, string, number, boolean | undefined, object][] = [
+    ["atex's format", `atex-chktex:4:1:2:paper.tex\t${space}\n`, 2, true, read],
+    ["a promoted warning", `atex-chktex:4:1:2:paper.tex\t${space}\n`, 3, true, read],
+    // With the mark the text of a rule is free: a later ChkTeX can word it in another way.
+    ["another wording", "atex-chktex:4:1:2:paper.tex\tNew words.\n", 2, true, { ...read, lines: [["paper.tex", 4, "warning 2: New words."]] }],
+    ["nothing to report", "", 0, true, clean],
+    ["two diagnostics run together", `paper.tex:4:1:2:${space}paper.tex:1:14:20:User-specified pattern found: TODO.`, 3, true, gap],
+    ["the severity first", `Warning:paper.tex:4:1:2:${space}\n`, 2, true, gap],
+    ["line and column swapped", `paper.tex:1:4:2:${space}\n`, 2, true, gap],
+    ["atex's own shape without the mark", `paper.tex:4:1:2:${space}\n`, 2, true, gap],
+    ["one line without the mark", `atex-chktex:4:1:2:paper.tex\t${space}\npaper.tex:5:1:2:${space}\n`, 2, true, gap],
+    ["numbers in the file name", `atex-chktex:4:1:2:s:00:01:30:00.tex\t${space}\n`, 2, true, { ...read, lines: [["s:00:01:30:00.tex", 4, `warning 2: ${space}`]] }],
+    ["an empty line of a project's format", "\n", 0, true, gap],
+    ["a file named like the mark, without the mark", `atex-chktex:paper.tex:4:1:2:${space}\n`, 2, undefined, { ...read, lines: [["atex-chktex:paper.tex", 4, `warning 2: ${space}`]] }],
+    ["the mark alone", "atex-chktex:\n", 2, true, gap],
+    ["the output in a file", "", 2, true, gap],
+    ["a timeout after some lines", `atex-chktex:4:1:2:paper.tex\t${space}\n`, 124, true, gap],
+    ["an image without the mark", `paper.tex:4:1:2:${space}\n`, 2, undefined, read],
+    ["an image without the mark, another format", `Warning 2 in paper.tex line 4: ${space}\n`, 2, undefined, gap],
+  ];
+  for (const [name, text, exit, marked, expected] of cases) expect([name, run(text, exit, marked)]).toEqual([name, expected] as never);
 });
