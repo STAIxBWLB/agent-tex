@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.7.0] - 2027-01-02
+
 - Environment image `2026.10`, pinned in `src/image.ts`: `atex-run` with the link names and SyncTeX coordinates of #90. TeX Live is unchanged. After upgrading, run `atex env pull` once; it pulls the image into the first of `docker`, `podman` and `nerdctl` that is running. For another local runtime or an SSH or Apple container executor, pull the image on that runtime (README, "Executors and caches").
 - With hyperref's `destlabel` option, `atex floats` and the float checks find the PDF page and the references of a figure or table by its link. Before, an entry such as "Figure 1" in a list of figures could count as its first reference and give a wrong distance.
 - A figure or table that the text links to is no longer `float-unreferenced`, whatever command made the link, such as `\hyperref[label]{text}`. Links in a list of figures or tables do not count; with an environment image before `2026.9` they do.
