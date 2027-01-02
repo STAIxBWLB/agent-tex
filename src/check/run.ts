@@ -11,7 +11,7 @@ import { bibFiles, bibitemKeys, bibKeys, citeKeys, stripComments } from "../bib.
 import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
 import { readBounded, type Config } from "../config.ts";
 import { CHECK_FINDINGS_MAX, CHECK_MESSAGE_MAX } from "../console/state.ts";
-import { readEntry, scan } from "../snapshot.ts";
+import { readEntry, type Entry } from "../snapshot.ts";
 import { parseLog, type Diagnostic } from "../log/parse.ts";
 import { renderCheck, renderWarning } from "../output.ts";
 import { jobnames, type Result } from "../protocol.ts";
@@ -73,13 +73,38 @@ export interface CheckInput {
   /** Filled by both readers with the sent files that could not be read or are too large. */
   unread?: ReadonlySet<string>;
   /** Venue checks: the project's .tex files (relative paths) and raw bytes of a project file. */
-  texFiles?: () => string[];
+  texFiles?: string[];
   readBytes?: (rel: string) => Uint8Array | string;
 }
 
-/** Project .tex files for the layout scan: exactly the sources the snapshot sends (so .atexignore and [snapshot] exclude apply). */
-export function projectTexFiles(cfg: Config): string[] {
-  return scan(cfg).entries.map(e => e.name).filter(n => n.startsWith("src/") && n.endsWith(".tex")).map(n => n.slice(4));
+/** The project's .tex files among those the build sent (so .atexignore and [snapshot] exclude apply), relative to the root. */
+export function sentTexFiles(sent: Entry[]): string[] {
+  return sent.map(e => e.name).filter(n => n.startsWith("src/") && n.endsWith(".tex")).map(n => n.slice(4));
+}
+
+/**
+ * Reads a sent file by its name in the snapshot: the content that was sent, or null. One replaced during the build is not
+ * what the PDF was made from. `unread` gets the project's name of each sent file that was skipped.
+ */
+export function sentReader(entries: Entry[], unread: Set<string>): (name: string) => string | null {
+  const sent = new Map(entries.map(e => [e.name, e]));
+  return name => {
+    const entry = sent.get(name);
+    if (!entry) return null;
+    try {
+      const data = entry.size <= SOURCE_MAX ? readEntry(entry) : null;
+      if (data && createHash("sha256").update(data).digest("hex") === entry.sha256) return dec.decode(data);
+    } catch { /* named in unread */ }
+    unread.add(label(name));
+    return null;
+  };
+}
+
+/** Says on stderr which sent files the source checks left out. */
+export function warnUnread(unread: Set<string>, tool: string, json: boolean, io: BuildIo): void {
+  if (!unread.size) return;
+  const message = `the source checks skipped ${[...unread].join(", ")}`, next = `make each one a readable file of at most ${SOURCE_MAX} bytes that does not change during the build, then rerun ${tool}`;
+  io.err(json ? `${tool}: ${message}\n  next: ${next}\n` : renderWarning(message, next, io.stderr, tool));
 }
 
 /** Raw bytes of a project file, contained by realpath like projectReader; otherwise why it could not be read. */
@@ -348,10 +373,7 @@ export function analyze(input: CheckInput): CheckReport {
   const venue = conf.venue;
   if (venue && input.read && input.texFiles) {
     const locked = new Set(venue.lockedFiles);
-    let files: string[] = [];
-    try { files = input.texFiles(); }
-    catch (error) { add({ code: "layout-override", file: null, line: null, message: `could not list the project sources (${(error as Error).message}); rerun atex check` }); incomplete.push("layout-override"); for (const n of names) input.partial?.add(n); }
-    for (const file of files) {
+    for (const file of input.texFiles) {
       if (locked.has(file)) continue;
       const tex = input.read(file);
       if (tex !== null) for (const f of layoutOverrides(file, tex)) add(f);
@@ -388,19 +410,8 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       const partial = new Set<string>();
       // Files that the build sent and the source checks skipped, such as one over SOURCE_MAX.
       const unread = new Set<string>();
-      const sent = new Map(ctx.sent.map(e => [e.name, e]));
       const inside = realpathSync(ctx.cfg.root) + sep;
-      const readSent = (name: string) => {
-        const entry = sent.get(name);
-        if (!entry) return null;
-        // The file that was sent, or none: one replaced during the build is not what the PDF was made from.
-        try {
-          const data = entry.size <= SOURCE_MAX ? readEntry(entry) : null;
-          if (data && createHash("sha256").update(data).digest("hex") === entry.sha256) return dec.decode(data);
-        } catch { /* listed below */ }
-        unread.add(label(name));
-        return null;
-      };
+      const readSent = sentReader(ctx.sent, unread);
       const bytes = projectBytes(ctx.cfg.root);
       const raw = (rel: string) => {
         const data = bytes(rel);
@@ -408,7 +419,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
         return data;
       };
       const report = analyze({ partial, unread, sent: new Map(ctx.sent.map(e => [e.name, !e.path.startsWith(inside)])), cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: rel => readSent(`src/${rel}`), readExtra: readSent, requireEvidence: true,
-        texFiles: () => projectTexFiles(ctx.cfg), readBytes: raw });
+        texFiles: sentTexFiles(ctx.sent), readBytes: raw });
       // Kept for the console (issue #13): the report, and the word boxes of the first output for the text under a note.
       const names = jobnames({ v: 1, main: ctx.cfg.main, engine: "pdflatex", variants: ctx.cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false });
       const bbox = ctx.files.get(`check/${names[0]}.bbox.html`);
@@ -441,10 +452,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       } catch (error) {
         return fail({ ...io, tool: "atex check", json }, 3, `checked, but could not keep check.json and bbox.html in ${ctx.last} for the console (${(error as NodeJS.ErrnoException).code})`, `check that ${ctx.cfg.stateDir} is writable, or set XDG_STATE_HOME`);
       }
-      if (unread.size) {
-        const message = `the source checks skipped ${[...unread].join(", ")}`, next = `make each one a readable file of at most ${SOURCE_MAX} bytes that does not change during the build, then rerun atex check`;
-        io.err(json ? `atex check: ${message}\n  next: ${next}\n` : renderWarning(message, next, io.stderr, "atex check"));
-      }
+      warnUnread(unread, "atex check", json, io);
       io.out(json ? `${JSON.stringify(report)}\n` : renderCheck(report, join(ctx.last, "log"), io.stdout ?? {}));
       return report.status === "ok" ? 0 : 1;
     },

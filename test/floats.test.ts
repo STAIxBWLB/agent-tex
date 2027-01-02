@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CHECK } from "../src/check/codes.ts";
 import { DEFAULT_FLOATS, floatFindings } from "../src/check/floats.ts";
@@ -64,7 +64,7 @@ test("float checks report placement findings with labels and keep unreferenced f
     ["aux/paper.aux", aux], ["check/paper.bbox.html", bbox],
     ["links/paper.json", JSON.stringify({ links: [{ page: 1, dest: "figure.1" }], dests: { "figure.1": 2, "table.1": 3 } })],
   ].map(([name, value]) => [name!, new TextEncoder().encode(value!)]));
-  const input = { cfg, ok: true, log: "", files, read: () => src, texFiles: () => ["paper.tex"] };
+  const input = { cfg, ok: true, log: "", files, read: () => src, texFiles: ["paper.tex"] };
   const report = analyze(input);
   for (const [code, label] of [
     ["float-unreferenced", "fig:old"], ["float-far-from-reference", "fig:overview"], ["float-after-body", "fig:old"],
@@ -86,7 +86,7 @@ test("#72: one reference without a page makes the placement partly checked, and 
   const aux = ["one", "two"].map((name, i) => String.raw`\@writefile{lof}{\contentsline {figure}{\numberline {${i + 1}}{\ignorespaces ${name}}}{${i + 4}}{figure.${i + 1}}\protected@file@percent }` + "\n" + String.raw`\newlabel{fig:${name}}{{${i + 1}}{${i + 4}}{${name}}{figure.${i + 1}}{}}`).join("\n");
   const labels = "\\label{fig:one}\n\\label{fig:two}\n";
   const cfg = { root: "/unused", main: "paper.tex", variants: [], check: { ...DEFAULT_CHECK }, floats: { expected: [], maxDistance: 1, minTextChars: 0 } };
-  const run = (refs: string, links: object | null, partial = new Set<string>(), auxText = aux) => analyze({ cfg, partial, ok: true, log: "", read: () => labels + refs, texFiles: () => ["paper.tex"], files: new Map(
+  const run = (refs: string, links: object | null, partial = new Set<string>(), auxText = aux) => analyze({ cfg, partial, ok: true, log: "", read: () => labels + refs, texFiles: ["paper.tex"], files: new Map(
     Object.entries({ "aux/paper.aux": auxText, "check/paper.bbox.html": bbox, ...(links ? { "links/paper.json": JSON.stringify(links) } : {}) }).map(([name, value]) => [name, new TextEncoder().encode(value)])) });
   const far = (r: ReturnType<typeof run>) => r.findings.filter(f => f.code === "float-far-from-reference" && f.message.includes("fig:")).map(f => f.message.includes("fig:one"));
 
@@ -149,6 +149,58 @@ test("expected float absence blocks atex check and leaves the project tree and e
   for (const [file, original] of Object.entries({ "atex.toml": config, "paper.pdf": pdf, "paper.tex": paper })) {
     expect(readFileSync(join(root, file), "utf8")).toBe(original);
   }
+});
+
+test("#84: the float checks use the sources that the build sent, whatever changes during it", async () => {
+  const pdf = "%PDF-1.5 float fixture\n", encode = new TextEncoder();
+  // A figure on page 2 with its label in the main file and a reference in body.tex, which only the named change touches.
+  const doc = "\\documentclass{article}\n\\begin{document}\n\\label{fig:overview}\\input{body}\n\\end{document}\n";
+  const body = "See \\ref{fig:overview}.\n";
+  const raw = {
+    "aux/paper.aux": AUX, "log/paper.log": "", "deps/paper.fls": "INPUT paper.tex\nINPUT body.tex\n", "check/paper.pdfinfo.txt": "Pages: 5\n", "check/paper.chktex.txt": "",
+    "check/paper.pdffonts.txt": "--- --- --- --- --- --- --- ---\n", "check/paper.bbox.html": '<page width="100" height="100"></page>'.repeat(5),
+    "links/paper.json": JSON.stringify({ links: [{ page: 1, dest: "figure.1" }], dests: { "figure.1": 2, "figure.2": 4, "table.1": 3 } }),
+  };
+  const run = async (args: string[], change: (root: string) => void) => {
+    const root = project({ "paper.tex": doc, "body.tex": body, "atex.toml": '[snapshot]\nmaxBytes = 2000\n[check]\nblocking = []\n[venue]\nlockedFiles = []\n' });
+    const runner: Runner = async (_argv, consume) => {
+      await consume(async () => {});
+      change(root);
+      const result = { v: 1, status: "ok", steps: [{ name: "latexmk", exitCode: 0, seconds: 1, upToDate: false }],
+        outputs: [{ variant: "default", path: "out/paper.pdf", sha256: await sha256(encode.encode(pdf)), pages: 5 }],
+        tools: Object.keys(raw).filter(name => /^(check|links)\//.test(name)).map(path => ({ path, exitCode: 0 })), omitted: [] };
+      return { code: 0, stdout: tar(Object.entries({ ...raw, "out/paper.pdf": pdf, "result.json": JSON.stringify(result) }).map(([name, value]) => [name, encode.encode(value)])) };
+    };
+    let out = "", err = "";
+    const io: Io = { cwd: root, env: env(root), cli: "docker", run: runner, out: t => { out += t; }, err: t => { err += t; }, exec: async () => ({ code: 0, stdout: "", stderr: "" }) };
+    return { code: await main([...args, "--json"], io), out: out ? JSON.parse(out) : null, err };
+  };
+  const refs = (r: Awaited<ReturnType<typeof run>>) => r.out.rows[0].refs;
+  const unreferenced = (r: Awaited<ReturnType<typeof run>>) => (r.out?.findings ?? []).filter((f: { code: string }) => f.code === "float-unreferenced").map((f: { message: string }) => f.message.split(" ")[0]);
+  const put = (name: string, text: string) => (root: string) => writeFileSync(join(root, name), text);
+
+  // Over maxBytes after the build: the data file is not a source of the float checks.
+  const grown = put("data.csv", "x".repeat(3000));
+  const report = await run(["check"], grown);
+  expect([report.err, report.code, unreferenced(report)]).toEqual(["", 0, ["fig:old", "tab:results"]]);
+  const table = await run(["floats"], grown);
+  expect([table.code, refs(table), table.err]).toEqual([0, [{ file: "body.tex", line: 1 }], ""]);
+  // render goes on to its own build, which refuses the larger project: the selection itself does not stop.
+  const first = { done: false };
+  const render = await run(["render", "--labels", "fig:overview"], root => { if (!first.done) grown(root); first.done = true; });
+  expect(render.err).toContain("snapshot is over 2000 bytes");
+
+  // A new file that refers to the other floats.
+  const added = put("new.tex", "\\ref{fig:old} \\ref{tab:results} \\vspace{-2em}\n");
+  const clean = await run(["check"], added);
+  expect(unreferenced(clean)).toEqual(["fig:old", "tab:results"]);
+  expect(clean.out.findings.map((f: { code: string }) => f.code)).not.toContain("layout-override");
+  expect((await run(["floats"], added)).out.rows.map((r: { refs: unknown[] }) => r.refs.length)).toEqual([1, 0, 0]);
+
+  // A source that changes: neither its old nor its new text is there to read.
+  const changed = await run(["floats"], put("body.tex", "\\ref{fig:old}\n"));
+  expect([changed.code, changed.out.rows.map((r: { refs: unknown[] }) => r.refs.length)]).toEqual([0, [0, 0, 0]]);
+  expect(changed.err).toContain("atex floats: the source checks skipped body.tex");
 });
 
 test("legacy aux handles the two-field label, the three-field list entry and nested caption groups", () => {
@@ -219,7 +271,7 @@ test("#77 AC1-AC4: plain LaTeX labels are found by their own counter, and an amb
   const check = (aux: string, pages: string[][], source: string) => {
     const files = new Map(Object.entries({ "aux/paper.aux": aux, "check/paper.bbox.html": pagesHtml(pages) }).map(([name, value]) => [name, new TextEncoder().encode(value)]));
     const cfg = { root: "/unused", main: "paper.tex", variants: [], check: { ...DEFAULT_CHECK }, floats: { expected: ["fig:two"], maxDistance: 0, minTextChars: 0 } };
-    const report = analyze({ cfg, ok: true, log: "", files, read: () => source, texFiles: () => ["paper.tex"] });
+    const report = analyze({ cfg, ok: true, log: "", files, read: () => source, texFiles: ["paper.tex"] });
     return [report.incomplete.includes("float-placement"), report.findings.map(f => f.code).filter(c => /float/.test(c))];
   };
   const source = "\\label{fig:two}\\label{tab:two} Figure \\ref{fig:two}, Table \\ref{tab:two}";
