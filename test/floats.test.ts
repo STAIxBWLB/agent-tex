@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CHECK } from "../src/check/codes.ts";
 import { DEFAULT_FLOATS, floatFindings } from "../src/check/floats.ts";
-import { analyze } from "../src/check/run.ts";
+import { analyze, sentReader } from "../src/check/run.ts";
 import { main, type Io } from "../src/cli.ts";
 import type { Runner } from "../src/executor/docker.ts";
 import { sha256, tar } from "../src/protocol.ts";
@@ -189,8 +189,8 @@ test("#84: the float checks use the sources that the build sent, whatever change
     "check/paper.pdffonts.txt": "--- --- --- --- --- --- --- ---\n", "check/paper.bbox.html": '<page width="100" height="100"></page>'.repeat(5),
     "links/paper.json": JSON.stringify({ links: [{ page: 1, dest: "figure.1" }], dests: { "figure.1": 2, "figure.2": 4, "table.1": 3 } }),
   };
-  const run = async (args: string[], change: (root: string) => void, before: (root: string) => void = () => {}, files: Record<string, string> = {}) => {
-    const root = project({ "paper.tex": doc, "body.tex": body, ...files, "atex.toml": '[snapshot]\nmaxBytes = 2000\n[check]\nblocking = []\n[venue]\nlockedFiles = []\n' });
+  const run = async (args: string[], change: (root: string) => void, before: (root: string) => void = () => {}, files: Record<string, string> = {}, locked = "lockedFiles = []\n") => {
+    const root = project({ "paper.tex": doc, "body.tex": body, ...files, "atex.toml": '[snapshot]\nmaxBytes = 2000\n[check]\nblocking = []\n[venue]\n' + locked });
     before(root);
     const runner: Runner = async (_argv, consume) => {
       await consume(async () => {});
@@ -226,6 +226,11 @@ test("#84: the float checks use the sources that the build sent, whatever change
   expect(unreferenced(clean)).toEqual(["fig:old", "tab:results"]);
   expect(clean.out.findings.map((f: { code: string }) => f.code)).not.toContain("layout-override");
   expect((await run(["floats"], added)).out.rows.map((r: { refs: unknown[] }) => r.refs.length)).toEqual([1, 0, 0]);
+
+  // #90: a locked file that the build sent is compared as it was sent, and a later change does not list it as skipped.
+  const lock = async (text: string) => `lockedFiles = ["body.tex"]\nlockedSha256 = { "body.tex" = "${await sha256(encode.encode(text))}" }\n`;
+  const lockedCodes = async (text: string) => (await run(["check"], put("body.tex", "later\n"), undefined, {}, await lock(text))).out.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "locked-file-modified");
+  expect([await lockedCodes(body), await lockedCodes("later\n")]).toEqual([[], ["locked-file-modified"]]);
 
   // A source that changes: neither its old nor its new text is there to read.
   const changed = await run(["floats"], put("body.tex", "\\ref{fig:old}\n"));
@@ -363,4 +368,67 @@ test("#77: without any reference page, the checks of the float's own page still 
   };
   expect(codes("body:end")).toEqual(["float-after-body", "float-after-body"]);
   expect(codes()).toEqual(["float-only-page"]);
+});
+
+test("#90: with destlabel the destinations have the names of the labels", () => {
+  const aux = AUX.replace(/figure\.1\}\{\}\}/, "$&\n\\hyper@newdestlabel{figure.1}{fig:overview}") + "\\providecommand\\hyper@newdestlabel[2]{}\n";
+  const words = (text: string) => `<page width="100" height="100">${text.split(" ").map((w, i) => `<word xMin="${i * 9}" yMin="1" xMax="${i * 9 + 8}" yMax="10">${w}</word>`).join("")}</page>`;
+  const bbox = words("Figure 1 Overview") + words("x") + words("x") + words("x");
+  const rows = (links: unknown, dests: Record<string, number>) => {
+    const map = floatMap({ aux, bbox, links: JSON.stringify({ links, dests }), sources: [["paper.tex", "\\ref*{fig:overview}"]] });
+    return [map.placement, map.rows[0]!.label, map.rows[0]!.pdfPage, map.rows[0]!.firstRefPage];
+  };
+  expect(rows([{ page: 1, dest: "fig:overview", list: true }], { "fig:overview": 4 })).toEqual(["links", "fig:overview", 4, null]);
+  expect(rows([{ page: 1, dest: "fig:overview", list: true }, { page: 3, dest: "fig:overview" }], { "fig:overview": 4 })).toEqual(["links", "fig:overview", 4, 3]);
+  // A list entry without a target gets its anchor from the label.
+  const bare = { aux: aux.replace("}{2}{figure.1}\\contentsline", "}{2}{}\\contentsline"), bbox, sources: [["paper.tex", "\\ref{fig:overview}"]] as [string, string][] };
+  expect(bare.aux).not.toBe(aux);
+  for (const [found, page] of [[[{ page: 3, dest: "fig:overview" }], 3], [[], null]] as const) {
+    expect(floatMap({ ...bare, links: JSON.stringify({ links: found, dests: { "fig:overview": 4 } }) })).toMatchObject({ placement: "links", rows: [{ pdfPage: 4, firstRefPage: page }, {}, {}] });
+  }
+  // A space or a parenthesis at the end is a part of the name.
+  const spaced = floatMap({ aux: aux.replace("{figure.1}{fig:overview}", "{figure.1}{plot }"), bbox, links: JSON.stringify({ links: [{ page: 1, dest: "plot" }, { page: 3, dest: "plot " }], dests: { plot: 2, "plot ": 4 } }), sources: [] });
+  expect([spaced.rows[0]!.label, spaced.rows[0]!.pdfPage, spaced.rows[0]!.firstRefPage]).toEqual(["fig:overview", 4, 3]);
+  const odd = floatMap({ aux: aux.replaceAll("fig:overview", "fig:plot(a)"), bbox, links: JSON.stringify({ links: [{ page: 3, dest: "fig:plot(a)" }, { page: 1, dest: "fig:plot(a" }], dests: { "fig:plot(a)": 4 } }), sources: [] });
+  expect([odd.rows[0]!.pdfPage, odd.rows[0]!.firstRefPage]).toEqual([4, 3]);
+  // Without the link data, the text search does not stand in for it.
+  expect(floatMap({ aux, bbox, links: null, sources: [["paper.tex", "\\ref*{fig:overview}"]] })).toMatchObject({ placement: "unsupported", rows: [{ firstRefPage: null }, {}, {}] });
+  // The image leaves out a destination that is not ASCII; the entry on page 1 is still no reference.
+  expect(rows([], { "Doc-Start": 1 })).toEqual(["links", "fig:overview", 2, null]);
+});
+
+test("#90: a link in the text is a reference, whatever command made it, and one in a list is not", () => {
+  const aux = AUX.split("\n").filter(l => !l.includes("fig:old")).join("\n").replace(/\\contentsline \{figure\}\{\\numberline \{2\}.*$/m, "}");
+  const report = (links: unknown[] | null, bbox: string | null = null) => {
+    const map = floatMap({ aux, bbox, links: links && JSON.stringify({ links, dests: { "figure.1": 2, "table.1": 3 } }), sources: [["paper.tex", "\\hyperref[fig:overview]{the diagram} \\ref{tab:results}"]] });
+    return floatFindings(map, DEFAULT_FLOATS, aux, null).filter(f => f.code === "float-unreferenced").map(f => f.message.split(" ")[0]);
+  };
+  const at = (page: number, list?: true | null) => ({ page, dest: "figure.1", ...(list === undefined ? {} : { list }) });
+  expect(report([at(1)])).toEqual([]);
+  expect(report([at(1, null), at(2)])).toEqual([]);
+  expect(report([at(1, true)])).toEqual(["fig:overview"]);
+  expect(report([at(1, null)])).toEqual(["fig:overview"]);
+  // The text search may have found the entry of a list, so it is no proof.
+  expect(report(null, '<page width="9" height="9"><word xMin="1" yMin="1" xMax="2" yMax="2">Figure</word><word xMin="3" yMin="1" xMax="4" yMax="2">1</word></page>')).toEqual(["fig:overview"]);
+});
+
+test("#90: each sent source is read once, so a later change neither adds a gap nor a second answer", async () => {
+  const root = realpathSync(project({ "a.tex": "first", "b.tex": "first" })), unread = new Set<string>();
+  const entries = await Promise.all(["a.tex", "b.tex"].map(async name => {
+    const path = join(root, name), { size, dev, ino, mtimeMs } = lstatSync(path);
+    return { name: `src/${name}`, path, size, dev, ino, mtimeMs, sha256: await sha256(new TextEncoder().encode("first")) };
+  }));
+  const read = sentReader(entries, unread);
+  writeFileSync(join(root, "b.tex"), "other");
+  expect([read("src/a.tex"), read("src/b.tex"), [...unread]]).toEqual(["first", null, ["b.tex"]]);
+  writeFileSync(join(root, "a.tex"), "other");
+  writeFileSync(join(root, "b.tex"), "first");
+  expect([read("src/a.tex"), read("src/b.tex"), [...unread]]).toEqual(["first", null, ["b.tex"]]);
+});
+
+test("#90: while a source is skipped, a figure without a label is not called unreferenced either", () => {
+  const aux = "\\@writefile{lof}{\\contentsline {figure}{\\numberline {1}{\\ignorespaces No label}}{1}{figure.1}}\n";
+  const map = floatMap({ aux, bbox: null, links: null, sources: [] });
+  const codes = (partial: boolean) => floatFindings(map, DEFAULT_FLOATS, aux, null, undefined, partial).map(f => f.code);
+  expect([map.rows[0]!.label, codes(false), codes(true)]).toEqual([null, ["float-unreferenced"], []]);
 });

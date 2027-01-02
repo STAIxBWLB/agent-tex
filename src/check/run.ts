@@ -16,7 +16,7 @@ import { parseLog, type Diagnostic } from "../log/parse.ts";
 import { renderCheck, renderWarning } from "../output.ts";
 import { jobnames, type Result } from "../protocol.ts";
 import type { CheckCode } from "./codes.ts";
-import { bboxPages, layoutOverrides, lockedFileFindings, pdfVenueFindings } from "./venue.ts";
+import { bboxPages, layoutOverrides, type LockedFile, lockedFileFindings, pdfVenueFindings } from "./venue.ts";
 import { chktexReadable, flsInputs, labelPage, outsidePageBox, parseChktex, parsePdffonts, parsePdfinfo } from "./pdf.ts";
 
 export interface Finding {
@@ -74,7 +74,7 @@ export interface CheckInput {
   unread?: ReadonlySet<string>;
   /** Venue checks: the project's .tex files (relative paths) and raw bytes of a project file. */
   texFiles?: string[];
-  readBytes?: (rel: string) => Uint8Array | string;
+  readBytes?: (rel: string) => LockedFile;
 }
 
 /** The project's .tex files among those the build sent (so .atexignore and [snapshot] exclude apply), relative to the root. */
@@ -84,13 +84,13 @@ export function sentTexFiles(sent: Entry[]): string[] {
 
 /**
  * Reads a sent file by its name in the snapshot: the content that was sent, or null. One replaced during the build is not
- * what the PDF was made from. `unread` gets the project's name of each sent file that was skipped.
+ * what the PDF was made from. `unread` gets the project's name of each sent file that was skipped. Each file is read once,
+ * so that all variants and checks see the same content.
  */
 export function sentReader(entries: Entry[], unread: Set<string>): (name: string) => string | null {
   const sent = new Map(entries.map(e => [e.name, e]));
-  return name => {
-    const entry = sent.get(name);
-    if (!entry) return null;
+  const known = new Map<string, string | null>();
+  const load = (name: string, entry: Entry): string | null => {
     try {
       // The digest decides, so a file that an editor saved again unchanged, as a new file, is still the one that was sent.
       // Its path was resolved when it was sent; a folder in it that has become a link could lead out of the project.
@@ -100,6 +100,12 @@ export function sentReader(entries: Entry[], unread: Set<string>): (name: string
     } catch { /* named in unread */ }
     unread.add(label(name));
     return null;
+  };
+  return name => {
+    const entry = sent.get(name);
+    if (!entry) return null;
+    if (!known.has(name)) known.set(name, load(name, entry));
+    return known.get(name)!;
   };
 }
 
@@ -416,7 +422,11 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       const inside = realpathSync(ctx.cfg.root) + sep;
       const readSent = sentReader(ctx.sent, unread);
       const bytes = projectBytes(ctx.cfg.root);
-      const raw = (rel: string) => {
+      const digests = new Map(ctx.sent.filter(e => e.size <= SOURCE_MAX).map(e => [e.name, e.sha256]));
+      const raw = (rel: string): LockedFile => {
+        // A file that the build sent counts as it was sent. One over the limit stays a gap, as for the other checks.
+        const sha256 = digests.get(`src/${rel}`);
+        if (sha256) return { sha256 };
         const data = bytes(rel);
         if (typeof data === "string" && existsSync(join(ctx.cfg.root, rel))) unread.add(rel);
         return data;

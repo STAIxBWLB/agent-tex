@@ -23,7 +23,9 @@ export function floatFindings(map: FloatMap, config: FloatChecks, aux: string, b
   for (const row of map.rows) {
     const name = row.label ?? `${row.kind} ${row.number}`;
     const where = { file: row.source?.file ?? null, line: row.source?.line ?? null, page: row.pdfPage };
-    if (!partial && (!row.label || !row.refs.length)) findings.push({ code: "float-unreferenced", ...where, message: `${name} has no source reference; add a label or refer to it from the text` });
+    // A link in the text is a reference too, whatever command made it, such as \hyperref[label]{text}.
+    const linked = map.placement === "links" && (row.firstRefPage !== null || row.firstRefUnknown);
+    if (!partial && !linked && (!row.label || !row.refs.length)) findings.push({ code: "float-unreferenced", ...where, message: `${name} has no source reference; add a label or refer to it from the text` });
     if (row.pdfPage !== null && row.firstRefPage !== null && Math.abs(row.pdfPage - row.firstRefPage) > config.maxDistance) {
       findings.push({ code: "float-far-from-reference", ...where, message: `${name} is on PDF page ${row.pdfPage}, first referenced on PDF page ${row.firstRefPage}; move it nearer its reference or adjust [floats] maxDistance` });
     }

@@ -2,7 +2,8 @@
 /** `page` is null when the printed page is not a plain number; `printed` is the page as written. */
 export type AuxFloat = { kind: "figure" | "table"; number: string; caption: string; page: number | null; printed: string; anchor: string | null };
 export type AuxLabel = { name: string; number: string; page: number | null; printed: string; caption: string; anchor: string | null };
-export type ParsedAux = { floats: AuxFloat[]; labels: AuxLabel[] };
+/** `renamed`: the name of a PDF destination by its anchor, where hyperref's destlabel option gave it the name of a label. */
+export type ParsedAux = { floats: AuxFloat[]; labels: AuxLabel[]; renamed: Map<string, string> };
 
 function group(s: string, from: number): { value: string; end: number } | null {
   while (/\s/.test(s[from] ?? "")) from++;
@@ -58,5 +59,10 @@ export function parseAux(input: string): ParsedAux {
     if (fields.length < 2) continue;
     labels.push({ name: name.value, number: fields[0]!.trim(), page: page(fields[1]!), printed: fields[1]!.trim(), caption: plain(fields[2] ?? ""), anchor: fields[3]?.trim() || null });
   }
-  return { floats, labels };
+  const renamed = new Map<string, string>();
+  for (const m of input.matchAll(/\\hyper@newdestlabel\s*(?=\{)/g)) {
+    const [anchor, name] = args(input, m.index! + m[0].length, 2);
+    if (anchor && name) renamed.set(anchor.trim(), name);
+  }
+  return { floats, labels, renamed };
 }

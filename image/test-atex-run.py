@@ -220,8 +220,20 @@ def list_links_ok():
     pages = [1] * 8 + [2]
     unknown = [None] * 9
     marked = [True, True, "ref", "ref", None, None, None, None, "ref"]
+    # As with -synctex=9: a vertical coordinate like the last one is "=", here also in the first box of page 3, after the skipped page 2.
+    # A form before page 3 has the last coordinate, and the sheets before page 3 and in page 1 that end with another number are forms as LuaTeX writes them.
+    short, last = [], None
+    for line in lines[:20] + ["{3", *box(2, 140, 107, 20, 5, 2), "}0"] + lines[20:-5] + ["{2", *box(1, 100, 90, 200, 10, 1), "}2", "{3", *box(2, 140, 107, 20, 5, 2), "}2", "<7", *box(1, 100, 110, 200, 10), ">", "{3", *box(1, 100, 110, 200, 10, 1), "}3"]:
+        parts = line.split(":")
+        if line[0] in "([x":
+            x, y = parts[1].split(",")
+            parts[1] = f"{x},=" if y == last else parts[1]
+            last = y
+        short.append(":".join(parts))
+    assert ",=" in short[-4], short
     cases = {
         "marked": (lines, "INPUT p.lof", 1, marked),
+        "repeated coordinates": (short, "INPUT p.lof", 1, marked),
         "no list": (lines, "INPUT p.tex\nINPUT p.ptc", 1, ["ref"] * 9),
         "a list only written": (lines, "INPUT p.tex\nOUTPUT p.lof", 1, ["ref"] * 9),
         "no recorder file": (lines, None, 1, marked),
@@ -245,7 +257,7 @@ def list_links_ok():
                     f.write("\n".join(content) + "\n")
                 os.utime(os.path.join(work, "p.synctex.gz"), (1000 + age, 1000 + age))
             os.utime(os.path.join(work, "p.aux"), (1000, 1000))
-            links = [{"page": page, "dest": "figure.1"} for page in pages]
+            links = [{"page": page, "dest": "figure.1"} for page in (pages[:-1] + [3] if content is short else pages)]
             with contextlib.redirect_stderr(io.StringIO()), patch.dict(atex_run.OUTPUT_MAX, {"fls": 100}):
                 atex_run.mark_list_links(links, spots, work, "p")
             got = [link.get("list", "ref") for link in links]
