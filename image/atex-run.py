@@ -9,7 +9,7 @@ The /work volume keeps `src/` and the intermediates between builds; sources miss
 stderr: progress (latexmk output).
 Optional job fields (issue #5), refused by older images as unsupported fields:
   check: true   adds check/<name>.{pdfinfo,pdffonts,chktex}.txt, check/<name>.bbox.html, aux/<name>.aux and links/<name>.json after a successful build,
-                and result.json "tools": [{path, exitCode}] (124 timeout, 127 tool missing) so the host never reads a failed tool as clean.
+                and result.json "tools": [{path, exitCode, marked?}] (124 timeout, 127 tool missing; marked: ChkTeX ran with CHKTEX_FORMAT) so the host never reads a failed tool as clean.
   render: {first, last, dpi, sheet, floatSheet?}   adds render/<name>-<page>.png (first variant only) and render/<name>-sheet.png.
   bbl: true      (issue #11) adds bbl/<name>.bbl after a successful build, when the build left one.
   bibtex: false  (issue #11) runs latexmk with -bibtex-: no BibTeX or Biber, a .bbl among the sources is used as is.
@@ -36,6 +36,9 @@ WORK = os.environ.get("ATEX_WORK", "/work")
 SRC = os.path.join(WORK, "src")
 EXT = os.path.join(WORK, "ext")
 MANIFEST = os.path.join(WORK, "sources.json")
+# The ChkTeX format atex asks for; the host knows its lines by the mark at the start (issue #78). A .chktexrc can set another
+# format, which no flag undoes. The numbers come first and a tab ends the file name, since a name can have ":1:2:3:" in it.
+CHKTEX_FORMAT = "atex-chktex:%l:%c:%n:%f\t%m\n"
 ENGINES = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}
 JOB_KEYS = {"v", "main", "engine", "variants", "dateEpoch", "shellEscape", "latexmkrc", "fresh", "check", "render", "beamer", "bbl", "bibtex"}
 COMPARE_KEYS = {"v", "mode"}
@@ -342,11 +345,12 @@ def run_checks(tar, built, cwd, main_tex, env, result, beamer=False):
         if beamer:
             outputs.append((f"check/{name}.text.txt", ["pdftotext", "-q", "-enc", "UTF-8", pdf, "-"]))
         if index == 0:  # the variants share their sources
-            outputs.append((f"check/{name}.chktex.txt", ["chktex", "-q", "-I", "-f", "%f:%l:%c:%n:%m\n", posixpath.basename(main_tex)]))
+            outputs.append((f"check/{name}.chktex.txt", ["chktex", "-q", "-I", "-f", CHKTEX_FORMAT, posixpath.basename(main_tex)]))
         for entry, cmd in outputs:
             path = scratch(entry)
             code = tool(cmd, path, cwd=cwd, env=env)
-            result.setdefault("tools", []).append({"path": entry, "exitCode": code})
+            # Older images print no mark; the host needs to know which lines to expect.
+            result.setdefault("tools", []).append({"path": entry, "exitCode": code, **({"marked": True} if cmd[0] == "chktex" else {})})
             add_file(tar, entry, path, result)
         aux = os.path.join(cwd, f"{name}.aux")
         if os.path.isfile(aux):

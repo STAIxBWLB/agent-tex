@@ -194,7 +194,8 @@ def qpdf_links_ok():
         archive_out.seek(0)
         with tarfile.open(fileobj=archive_out) as archive:
             got = json.load(archive.extractfile("links/paper.json"))
-    ok = got == expected and {"path": "links/paper.json", "exitCode": 0} in result["tools"]
+    ok = got == expected and {"path": "links/paper.json", "exitCode": 0} in result["tools"] \
+        and [tool["path"] for tool in result["tools"] if "marked" in tool] == ["check/paper.chktex.txt"]
     print(f"{'ok  ' if ok else 'FAIL'} qpdf named destinations and GoTo annotations" + ("" if ok else f": {got!r}"))
     return ok
 
