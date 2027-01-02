@@ -1,5 +1,5 @@
 /** Parsed list-of-figures/tables entries and labels from a LaTeX .aux file. */
-export type AuxFloat = { kind: "figure" | "table"; number: string; caption: string; page: number | null; anchor: string | null };
+export type AuxFloat = { kind: "figure" | "table"; number: string; caption: string; page: number | null; /** The page as printed in the list. */ printed: string; anchor: string | null };
 export type AuxLabel = { name: string; number: string; page: number | null; caption: string; anchor: string | null };
 export type ParsedAux = { floats: AuxFloat[]; labels: AuxLabel[] };
 
@@ -45,7 +45,7 @@ export function parseAux(input: string): ParsedAux {
       const num = numberline && group(a[1]!, numberline.index + numberline[0].length)?.value.trim();
       if (!num) continue;
       const kind = a[0] as "figure" | "table";
-      floats.push({ kind, number: num, caption: plain(a[1]!).slice(0, 120), page: page(a[2]!), anchor: a[3]?.trim() || null });
+      floats.push({ kind, number: num, caption: plain(a[1]!).slice(0, 120), page: page(a[2]!), printed: a[2]!.trim(), anchor: a[3]?.trim() || null });
     }
   }
   for (const m of input.matchAll(/\\newlabel\s*\{/g)) {

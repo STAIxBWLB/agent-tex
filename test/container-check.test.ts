@@ -258,7 +258,7 @@ describe.skipIf(!IMAGE)("float mapping and rendering in the container (issue #15
   test("#77: list entries are not references, and plain LaTeX labels are found by their own counter", async () => {
     const lists = await atex(floatPaper("lists"), ["floats"]);
     expect(lists.json.placement).toBe("links");
-    expect(lists.json.rows.map((r: { label: string; firstRefPage: number | null }) => [r.label, r.firstRefPage])).toEqual([["fig:bare", null], ["fig:linked", 1], ["tab:bare", null]]);
+    expect(lists.json.rows.map((r: { label: string; firstRefPage: number | null }) => [r.label, r.firstRefPage])).toEqual([["fig:bare", null], ["fig:linked", 2], ["tab:bare", null]]);
     const root = floatPaper("lists");
     const tex = join(root, "paper.tex");
     writeFileSync(tex, readFileSync(tex, "utf8").replace("\\usepackage{hyperref}\n", "").replaceAll("\\ref*", "\\ref").replace("\\listoftables\n", "\\listoftables\\pagenumbering{roman}\n"));

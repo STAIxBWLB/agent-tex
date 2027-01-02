@@ -9,7 +9,7 @@
 - `atex check` no longer reports a cited bibliography that is too large to read (over 8 MiB) as missing, or its keys as unknown; one finding says that it was not read.
 - A long finding message kept for the console is no longer cut inside a character.
 - `atex floats` and the float checks find the label of a figure or table in a paper without PDF links by its own counter, so a figure and a table with the same number on one page, or a figure on a page with a Roman number, keep their label and references.
-- A printed page number below 1 no longer stands in for the PDF page, and a link from a list of figures or tables no longer counts as the first reference. Both hid a gap or gave a wrong distance; the gap is now listed as `float-placement`.
+- A printed page number below 1 no longer stands in for the PDF page, and a link from `\listoffigures` or `\listoftables` no longer counts as the first reference. Both hid a gap or gave a wrong distance; the gap is now listed as `float-placement`, also when the page of the list names the figure and the link there may be either.
 
 ## [0.5.0] - 2027-01-01
 

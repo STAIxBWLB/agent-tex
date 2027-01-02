@@ -21,9 +21,9 @@ const AUX = String.raw`\relax
 test("parseAux reads figure and table list entries and labels", () => {
   const parsed = parseAux(AUX);
   expect(parsed.floats).toEqual([
-    { kind: "figure", number: "1", caption: "Overview", page: 2, anchor: "figure.1" },
-    { kind: "figure", number: "2", caption: "Old style", page: 4, anchor: null },
-    { kind: "table", number: "1", caption: "Results", page: 3, anchor: "table.1" },
+    { kind: "figure", number: "1", caption: "Overview", page: 2, printed: "2", anchor: "figure.1" },
+    { kind: "figure", number: "2", caption: "Old style", page: 4, printed: "4", anchor: null },
+    { kind: "table", number: "1", caption: "Results", page: 3, printed: "3", anchor: "table.1" },
   ]);
   expect(parsed.labels.map(x => [x.name, x.number, x.page, x.anchor])).toEqual([
     ["fig:overview", "1", 2, "figure.1"], ["fig:old", "2", 4, null], ["tab:results", "1", 3, "table.1"],
@@ -212,6 +212,9 @@ test("#77 AC1-AC4: plain LaTeX labels are found by their own counter, and an amb
     // The counter starts again: the page tells the two apart, and without different pages nothing does.
     ["two figures 1", auxOf([{ kind: "figure", number: "1", page: "1", label: "fig:a", target: "figure.1" }, { kind: "figure", number: "1", page: "3", label: "fig:b", target: "figure.1" }]), ["fig:a", "fig:b"]],
     ["two figures 1 on one page", auxOf([{ kind: "figure", number: "1", page: "1", label: "fig:a", target: "figure.1" }, { kind: "figure", number: "1", page: "1", label: "fig:b", target: "figure.1" }]), [null, null]],
+    // The target has the counters' values, not the printed number.
+    ["an appendix figure with the label, and not the one with its target", auxOf([{ kind: "figure", number: "1.1", page: "1" }, { kind: "figure", number: "A.1", page: "3", label: "fig:cal", target: "figure.1.1" }]), [null, "fig:cal"]],
+    ["a figure before the first chapter, on a page with a Roman number", auxOf([{ kind: "figure", number: "1", page: "iv", label: "fig:a", target: "figure.0.1" }, { kind: "figure", number: "1.1", page: "1", label: "fig:b", target: "figure.1.1" }]), ["fig:a", "fig:b"]],
     ["two figures 1, one label", auxOf([{ kind: "figure", number: "1", page: "1" }, { kind: "figure", number: "1", page: "3", label: "fig:b", target: "figure.1" }]), [null, "fig:b"]],
   ];
   for (const [name, aux, expected] of cases) expect([name, labels(aux)]).toEqual([name, expected]);
@@ -242,20 +245,27 @@ test("#77 AC5: the links of a list of figures or tables are not references", () 
   const at = (page: number, ...dests: string[]) => dests.map(dest => ({ page, dest }));
   // The long entry has one link per line.
   const listLinks = at(1, "figure.1", "figure.1", "figure.2", "table.1");
-  const first = (pages: string[][], links: { page: number; dest: string }[], home = 3, rows = entries) => {
+  const first = (pages: string[][], links: { page: number; dest: string }[], home = 3, rows = entries, source = "\\listoffigures\\listoftables") => {
     const dests = { "figure.1": home, "figure.2": home, "table.1": home };
-    return floatMap({ aux: auxOf(rows), bbox: pagesHtml(pages), links: JSON.stringify({ links, dests }), sources: [] }).rows.map(r => r.firstRefPage);
+    return floatMap({ aux: auxOf(rows), bbox: pagesHtml(pages), links: JSON.stringify({ links, dests }), sources: [["paper.tex", source]] }).rows.map(r => r.firstRefPage);
   };
-  const cases: [string, (number | null)[], string[][], { page: number; dest: string }[], number?, Entry[]?][] = [
+  const cases: [string, (number | null)[], string[][], { page: number; dest: string }[], number?, Entry[]?, string?][] = [
     ["only the list", [null, null, null], [list, ["Text"], floats], listLinks],
-    ["a reference after the list on its page", [null, 1, null], [[...list, "Intro text, Figure 2. See also 1."], ["Text"], floats], [...listLinks, ...at(1, "figure.2")]],
+    ["a reference after the list on its page may be a link or not", [null, null, null], [[...list, "Intro text, Figure 2. See also 1."], ["Text"], floats], [...listLinks, ...at(1, "figure.2")]],
     ["references on a later page", [2, null, 2], [list, ["As 1 and Table 1 show"], floats], [...listLinks, ...at(2, "figure.1", "table.1")]],
     ["the list at the end", [1, null, null], [["Look at 1"], ["Text"], floats, list], [...at(1, "figure.1"), ...at(4, "figure.1", "figure.1", "figure.2", "table.1")]],
     ["no list", [1, null, 1], [["Look at 1 and 1"], ["Text"], floats], at(1, "figure.1", "table.1")],
     ["a list that prints the name", [null, null, null], [["Figure 1 | A caption that is long enough to wrap | 3", "Figure 2 | Second with bold text | 3", "Table 1 | α decay | 3"], ["Text"], floats], listLinks],
-    ["the list, the text and the floats on one page", [null, 1, null], [[...list, "See Figure 2. It is clear.", ...floats]], [...listLinks, ...at(1, "figure.2")], 1],
-    ["a caption word right after the number", [1, null, null], [["List of Figures", "1 | Overview . . . | 3", "Figure 1 shows the overview"], ["Text"], ["Figure 1: Overview"]], at(1, "figure.1", "figure.1"), 3,
+    ["the list, the text and the floats on one page", [null, null, null], [[...list, "See Figure 2. It is clear.", ...floats]], [...listLinks, ...at(1, "figure.2")], 1],
+    ["a name without a link after the list, and a link later", [null, null, null], [[...list, "See Figure 1."], ["As 1 shows"], floats], [...listLinks, ...at(2, "figure.1")]],
+    ["a link before the list", [1, null, null], [["Look at 1"], [...list, "See Figure 1."], ["Text"], floats], [...at(1, "figure.1"), ...at(2, "figure.1", "figure.1", "figure.2", "table.1")], 4],
+    ["a short title in the list, the long caption on its page", [null], [["1 | Overview . . . | 1", "Figure 1: Full system architecture"]], at(1, "figure.1"), 1, [{ ...entries[0]!, page: "1", caption: "Overview" }]],
+    ["a list title of symbols", [null], [["List of Figures", "1 | α . . . | 3"], ["As 1"], floats], at(1, "figure.1"), 3, [{ ...entries[0]!, caption: "$\\alpha $" }]],
+    ["an entry that the page does not show as expected", [null, null, null], [["1 | Another text | 3", ...list.slice(3)], ["As 1"], floats], listLinks],
+    ["no list, a line that starts like an entry", [1, null, null], [["Figure 1. The pipeline ran twice, in", "3"], ["Text"], ["Figure 1: The pipeline"]], at(1, "figure.1"), 3, [{ ...entries[0]!, caption: "The pipeline" }, entries[1]!, entries[2]!], "% \\listoffigures"],
+    ["a list, and a line with one word of the caption", [2, null, null], [["1 | The pipeline | 3"], ["Figure 1. The experiment ran", "3"], ["Figure 1: The pipeline"]], at(2, "figure.1"), 3, [{ ...entries[0]!, caption: "The pipeline" }, entries[1]!, entries[2]!]],
+    ["a caption word right after the number", [null, null, null], [["List of Figures", "1 | Overview . . . | 3", "Figure 1 shows the overview"], ["Text"], ["Figure 1: Overview"]], at(1, "figure.1", "figure.1"), 3,
       [{ ...entries[0]!, caption: "Overview" }, entries[1]!, entries[2]!]],
   ];
-  for (const [name, expected, pages, links, home, rows] of cases) expect([name, first(pages, links, home, rows)]).toEqual([name, expected]);
+  for (const [name, expected, pages, links, home, rows, source] of cases) expect([name, first(pages, links, home, rows, source)]).toEqual([name, expected]);
 });

@@ -1,6 +1,6 @@
 export type SourceLocation = { file: string; line: number };
 export type FloatRef = SourceLocation;
-export type SourceScan = { labels: Map<string, SourceLocation>; refs: Map<string, FloatRef[]> };
+export type SourceScan = { labels: Map<string, SourceLocation>; refs: Map<string, FloatRef[]>; /** Which lists of floats the sources print. */ lists: { figure: boolean; table: boolean } };
 
 /** Remove TeX comments while preserving newlines and source offsets. */
 function withoutComments(source: string): string {
@@ -26,9 +26,11 @@ function readArg(s: string, start: number): { value: string; end: number } | nul
 
 /** Find label declarations and references in snapshot TeX sources. */
 export function scanSourceRefs(sources: Iterable<[string, string]>): SourceScan {
-  const labels = new Map<string, SourceLocation>(), refs = new Map<string, FloatRef[]>();
+  const labels = new Map<string, SourceLocation>(), refs = new Map<string, FloatRef[]>(), lists = { figure: false, table: false };
   for (const [file, text] of sources) {
     const source = withoutComments(text);
+    lists.figure ||= /\\listoffigures(?![A-Za-z@])/.test(source);
+    lists.table ||= /\\listoftables(?![A-Za-z@])/.test(source);
     let line = 1;
     let scanned = 0;
     for (const m of source.matchAll(/(?<!\\)(?:\\\\)*\\(label|ref|cref|Cref|autoref|subref)\*?\s*/g)) {
@@ -52,5 +54,5 @@ export function scanSourceRefs(sources: Iterable<[string, string]>): SourceScan 
       }
     }
   }
-  return { labels, refs };
+  return { labels, refs, lists };
 }
