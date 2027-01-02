@@ -16,6 +16,7 @@
 - The float checks no longer count a `\ref` or `\label` in a comment that follows a literal `\%` on the same line, and read the contents of `\verb` as text: a `%` there no longer hides the rest of its line, and a `\ref` there is no reference.
 - `float-after-body` and `float-only-page` are reported also when atex finds no page that refers to a figure or table; before, both were skipped then.
 - A printed page number below 1 no longer stands in for the PDF page. It gave a wrong distance; the gap is now listed as `float-placement`.
+- `atex check` and `atex floats` list and read the project's `.tex` files as the build sent them. A project that grew over `[snapshot] maxBytes` during the build got a PDF but no report, and a file added meanwhile was read as if it were in the PDF. `atex floats` now skips a source that changed during the build and names it on stderr, as `atex check` does. While a source is skipped, `atex check` reports no figure or table as `float-unreferenced`.
 
 ## [0.5.0] - 2027-01-01
 

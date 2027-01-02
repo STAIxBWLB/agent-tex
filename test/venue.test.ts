@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { analyze, projectBytes, projectReader, projectTexFiles, type CheckInput } from "../src/check/run.ts";
+import { analyze, projectBytes, projectReader, sentTexFiles, type CheckInput } from "../src/check/run.ts";
 import { bboxPages, layoutOverrides, pdfVenueFindings } from "../src/check/venue.ts";
 import { main, type Io } from "../src/cli.ts";
 import { loadConfig } from "../src/config.ts";
+import { scan } from "../src/snapshot.ts";
 import { findTemplate, listTemplates } from "../src/templates.ts";
 import { env, project } from "./helpers.ts";
 
@@ -39,7 +40,7 @@ function venueReport(root: string, files: Record<string, string>) {
   const cfg = loadConfig({ cwd: root, env: env(root) });
   const input: CheckInput = {
     cfg, ok: true, log: "", files: new Map(Object.entries(files).map(([k, v]) => [k, enc.encode(v)])),
-    read: projectReader(root), texFiles: () => projectTexFiles(cfg), readBytes: projectBytes(root),
+    read: projectReader(root), texFiles: sentTexFiles(scan(cfg).entries), readBytes: projectBytes(root),
   };
   return analyze(input);
 }

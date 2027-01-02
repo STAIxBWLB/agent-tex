@@ -225,8 +225,7 @@ Never sent, whatever the rules say: `.git`, `.env*`, `*.pem`, `*.key`, `*.p12`, 
 - `deps/...`: the recorder file, which lists the files the build read, was missing or over its size limit. Run `atex check` again; if it repeats, reduce the number of files the document reads.
 - `nav/...`: the deck wrote no usable Beamer navigation file, so pages have no frame numbers. Let Beamer write its `.nav` file.
 - `float-placement`: the PDF gives no page for some or all figures and tables, or for the references to them, so their distance was not checked. Load `hyperref` so that references are links, or write each reference in full ("Figure 1 and Figure 2", not "Figure 1 and 2"). A reference in a `.tex` file that the PDF does not use counts too. `atex floats --json` shows each one for the first PDF; to see another variant, put it first under `[[variants]]` and build again.
-- `layout-override`: the project's sources could not be listed. Run `atex check` again.
-- A file of the project, or a bibliography in a `[snapshot]` extra folder (`ext/...`): it was unreadable or over 8 MiB, or it changed during the build. Make it a readable file below that size, or split it, and run the check again. While a cited bibliography is not read, citation keys are not compared with the bibliography; one finding says so. The same holds when only the container can tell which file the build reads: several folders of an extra have the name, or the path goes into a folder and back (`x/../refs`). Name the file by its path from the main file's folder, such as `../ext/<as>/refs`.
+- A file of the project, or a bibliography in a `[snapshot]` extra folder (`ext/...`): it was unreadable or over 8 MiB, or it changed during the build. Make it a readable file below that size, or split it, and run the check again. While a `.tex` file is not read, no figure or table is reported as `float-unreferenced`. While a cited bibliography is not read, citation keys are not compared with the bibliography; one finding says so. The same holds when only the container can tell which file the build reads: several folders of an extra have the name, or the path goes into a folder and back (`x/../refs`). Name the file by its path from the main file's folder, such as `../ext/<as>/refs`.
 
 ### Executors and caches
 
@@ -268,7 +267,7 @@ pids = 512
 
 ## Float placement
 
-`atex floats --json` maps figures and tables to their printed and PDF pages, source labels, source references and first reference page. It uses PDF links when available and otherwise searches the extracted page text. The report gives the method as `links`, `text` or `unsupported`. When placement is unsupported, `atex check` identifies it in `incomplete` and can still report unreferenced floats, missing expected labels, floats after the end of the body and pages with little text.
+`atex floats --json` maps figures and tables to their printed and PDF pages, source labels, source references and first reference page. Labels and references are searched in the project's `.tex` files, not in those of a `[snapshot]` extra. It uses PDF links when available and otherwise searches the extracted page text. The report gives the method as `links`, `text` or `unsupported`. When placement is unsupported, `atex check` identifies it in `incomplete` and can still report unreferenced floats, missing expected labels, floats after the end of the body and pages with little text.
 
 ```toml
 [floats]

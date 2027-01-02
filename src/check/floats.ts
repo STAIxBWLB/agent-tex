@@ -9,7 +9,8 @@ export const DEFAULT_FLOATS: FloatChecks = { expected: [], maxDistance: 1, minTe
 
 type FloatFinding = Omit<Finding, "severity" | "variant">;
 
-export function floatFindings(map: FloatMap, config: FloatChecks, aux: string, bbox: string | null, bodyEndLabel?: string): FloatFinding[] {
+/** `partial`: a source was not read, so a float without a reference may have one there. */
+export function floatFindings(map: FloatMap, config: FloatChecks, aux: string, bbox: string | null, bodyEndLabel?: string, partial = false): FloatFinding[] {
   const findings: FloatFinding[] = [];
   const end = bodyEndLabel ? labelPage(aux, bodyEndLabel) : null;
   const bodyPdfEnd = end ?? Infinity;
@@ -22,7 +23,7 @@ export function floatFindings(map: FloatMap, config: FloatChecks, aux: string, b
   for (const row of map.rows) {
     const name = row.label ?? `${row.kind} ${row.number}`;
     const where = { file: row.source?.file ?? null, line: row.source?.line ?? null, page: row.pdfPage };
-    if (!row.label || !row.refs.length) findings.push({ code: "float-unreferenced", ...where, message: `${name} has no source reference; add a label or refer to it from the text` });
+    if (!partial && (!row.label || !row.refs.length)) findings.push({ code: "float-unreferenced", ...where, message: `${name} has no source reference; add a label or refer to it from the text` });
     if (row.pdfPage !== null && row.firstRefPage !== null && Math.abs(row.pdfPage - row.firstRefPage) > config.maxDistance) {
       findings.push({ code: "float-far-from-reference", ...where, message: `${name} is on PDF page ${row.pdfPage}, first referenced on PDF page ${row.firstRefPage}; move it nearer its reference or adjust [floats] maxDistance` });
     }

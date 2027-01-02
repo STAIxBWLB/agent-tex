@@ -13,8 +13,8 @@ export function floatEvidence(files: Map<string, Uint8Array>, name: string, tool
   return { aux: floatArtifact(files, `aux/${name}.aux`), bbox: artifact(`check/${name}.bbox.html`), links: artifact(`links/${name}.json`) };
 }
 
-export function* floatSources(files: () => string[], read: (path: string) => string | null): Iterable<[string, string]> {
-  for (const file of files()) {
+export function* floatSources(files: string[], read: (path: string) => string | null): Iterable<[string, string]> {
+  for (const file of files) {
     const source = read(file);
     if (source !== null) yield [file, source];
   }

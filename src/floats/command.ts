@@ -1,18 +1,20 @@
 import { join, resolve } from "node:path";
 import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
 import { ConfigError, loadConfig } from "../config.ts";
-import { projectReader, projectTexFiles } from "../check/run.ts";
+import { sentReader, sentTexFiles, warnUnread } from "../check/run.ts";
 import { renderFloats } from "../output.ts";
 import { floatMap, type FloatMap } from "./map.ts";
 
 import { floatEvidence, floatSources } from "./evidence.ts";
 
-export function builtFloatMap(ctx: AfterBuild): FloatMap | null {
+/** `unread` gets the sent sources that changed during the build or are too large, whose references the map lacks. */
+export function builtFloatMap(ctx: AfterBuild, unread = new Set<string>()): FloatMap | null {
   const name = ctx.result.outputs[0]?.path.slice(4, -4);
   if (!name) return null;
   const { aux, bbox, links } = floatEvidence(ctx.files, name, ctx.result.tools);
   if (aux === null) return null;
-  return floatMap({ aux, bbox, links, sources: floatSources(() => projectTexFiles(ctx.cfg), projectReader(ctx.cfg.root)) });
+  const read = sentReader(ctx.sent, unread);
+  return floatMap({ aux, bbox, links, sources: floatSources(sentTexFiles(ctx.sent), file => read(`src/${file}`)) });
 }
 
 export function paperPreflight(options: { cwd: string; main?: string; env?: Record<string, string | undefined> }, io: BuildIo): number {
@@ -47,8 +49,10 @@ export async function floatsCommand(args: string[], json: boolean, io: BuildIo &
     after: ctx => {
       if (!ctx.ok) return fail(tio, 1, "the build failed; no float map was produced", `atex log, then fix the first error (the full log is ${join(ctx.last, "log")})`);
       if (ctx.cfg.slides) return fail(tio, 2, "float maps are unavailable for Beamer", "use atex render --frames for a Beamer project");
-      const map = builtFloatMap(ctx);
+      const unread = new Set<string>();
+      const map = builtFloatMap(ctx, unread);
       if (!map) return fail(tio, 3, "the build returned no auxiliary file for the float map", "rerun atex floats; if it repeats, run atex env check");
+      warnUnread(unread, "atex floats", json, tio);
       tio.out(json ? `${JSON.stringify({ v: 1, ...map })}\n` : renderFloats(map, tio.stdout));
       return 0;
     },
