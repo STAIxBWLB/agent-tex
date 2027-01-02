@@ -107,8 +107,8 @@ const label = (name: string) => name.startsWith("src/") ? name.slice(4) : name;
 
 /**
  * The sent files that a bibliography path can mean in the container, by TeX's lookup there. A path that starts with a dot
- * names one place. Any other is also searched in the extras and all their folders: BibTeX takes a copy there before the
- * project's, Biber after it, so all of them count. Without an exact match, the case of the file name does not matter.
+ * names one place. Any other is searched in the extras and all their folders when the project has no such file: latexmk puts
+ * the main file's folder first. Without an exact match, the case of the file name does not matter.
  */
 function sentBibliographies(path: string, mainDir: string, sent: ReadonlySet<string>): string[] {
   if (isAbsolute(path)) return [];
@@ -116,9 +116,9 @@ function sentBibliographies(path: string, mainDir: string, sent: ReadonlySet<str
   const local = join("src", mainDir, path), wanted = join(path);
   const names = [...sent];
   const own = sent.has(local) ? [local] : names.filter(n => fold(n) === fold(local)).slice(0, 1);
-  if (/^\.{1,2}\//.test(path)) return own;
+  if (own.length || /^\.{1,2}\//.test(path)) return own;
   // `ext/<as>` itself is the search root, so the alias is no part of the path.
-  return [...new Set([...own, ...names.filter(n => n.startsWith("ext/") && fold(n.replace(/^ext\/[^/]+/, "")).endsWith(fold(`/${wanted}`)))])];
+  return names.filter(n => n.startsWith("ext/") && fold(n.replace(/^ext\/[^/]+/, "")).endsWith(fold(`/${wanted}`)));
 }
 
 export function projectReader(root: string): (rel: string) => string | null {

@@ -56,7 +56,7 @@ describe.skipIf(!IMAGE)("atex check, render and compare in the container", () =>
     const home = project({
       "paper/paper.tex": "\\documentclass{article}\n\\begin{document}\nA~\\cite{one}, b~\\cite{two}, c~\\cite{three}.\n\\bibliographystyle{plain}\\bibliography{both,sub/./Deep}\n\\end{document}\n",
       "paper/atex.toml": '[snapshot]\nextra = [{ path = "../shared", as = "shared" }]\n',
-      "paper/both.bib": entry("local"), "shared/both.bib": entry("one") + entry("two"), "shared/a/sub/deep.bib": entry("three") + entry("spare"),
+      "paper/both.bib": entry("one") + entry("two") + entry("local"), "shared/both.bib": entry("one"), "shared/a/sub/deep.bib": entry("three") + entry("spare"),
     });
     const { code, json } = await atex(join(home, "paper"), ["check"]);
     expect([code, json.findings.filter((f: { code: string }) => /cit|bib|input/.test(f.code)).map((f: { message: string }) => f.message)]).toEqual([0, ["bibliography entry local is never cited"]]);
