@@ -411,7 +411,8 @@ def synctex_file(cwd, name):
 def synctex_boxes(path, wanted):
     """The horizontal boxes of the wanted pages: {page: [(left, top, right, bottom, file, files of the text in it)]}, in PDF
     points from the top left of the page; the file is None when SyncTeX does not name it. Raises ValueError for anything but SyncTeX version 1 at the usual magnification."""
-    files, found, page, stack = {}, {}, None, []
+    files, found, page, stack, inside = {}, {}, None, [], False
+    last = ""  # with -synctex=9, "=" repeats the last written vertical coordinate of any record, also of the page before
     header = {"Magnification": 1000, "Unit": 1, "X Offset": 0, "Y Offset": 0}
     size = 0
     with gzip.open(path, "rb") as f:
@@ -422,29 +423,35 @@ def synctex_boxes(path, wanted):
             line = raw.decode("utf-8", "replace").rstrip("\n")
             kind = line[:1]
             if kind == "{":
-                page, stack = int(line[1:]), []
+                page, stack, inside = int(line[1:]), [], True
                 if page not in wanted:
                     page = None
             elif kind == "}":
-                page = None
-            elif page is None:
+                page, inside = None, False
+            elif not inside:
                 key, _, rest = line.partition(":")
                 if key == "Input":
                     tag, _, file = rest.partition(":")
                     files[int(tag)] = file
                 elif key in header:
                     header[key] = int(rest)
-            elif kind in "([":
-                origin, at, dims = line[1:].split(":")
-                x, y = (int(v) for v in at.split(","))
-                width, height, depth = (int(v) for v in dims.split(","))
+            elif kind and kind in "([xkg$hvrf":
+                origin, at, *dims = line[1:].split(":")
+                x, y = at.split(",")
+                last = y = last if y == "=" else y
+                if page is None:
+                    continue
+                if kind not in "([":
+                    if stack and kind != "f":  # the number of a form is no file
+                        stack[-1][6].add(int(origin.split(",")[0]))
+                    continue
+                x, y = int(x), int(y)
+                width, height, depth = (int(v) for v in dims[0].split(","))
                 stack.append((kind, x, y - height, x + width, y + depth, int(origin.split(",")[0]), set()))
-            elif kind in ")]":
+            elif kind and kind in ")]" and page is not None:
                 box = stack.pop()
                 if kind == ")":
                     found.setdefault(page, []).append(box[1:])
-            elif kind in "xkg$hvr" and stack:
-                stack[-1][6].add(int(line[1:].split(",")[0]))
     if header["Magnification"] != 1000:
         raise ValueError("the document is magnified")
     scale = header["Unit"] * 72 / 72.27 / 65536

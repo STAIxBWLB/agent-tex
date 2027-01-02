@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CHECK } from "../src/check/codes.ts";
 import { DEFAULT_FLOATS, floatFindings } from "../src/check/floats.ts";
-import { analyze } from "../src/check/run.ts";
+import { analyze, sentReader } from "../src/check/run.ts";
 import { main, type Io } from "../src/cli.ts";
 import type { Runner } from "../src/executor/docker.ts";
 import { sha256, tar } from "../src/protocol.ts";
@@ -363,4 +363,44 @@ test("#77: without any reference page, the checks of the float's own page still 
   };
   expect(codes("body:end")).toEqual(["float-after-body", "float-after-body"]);
   expect(codes()).toEqual(["float-only-page"]);
+});
+
+test("#90: with destlabel the destinations have the names of the labels", () => {
+  const aux = AUX.replace(/figure\.1\}\{\}\}/, "$&\n\\hyper@newdestlabel{figure.1}{fig:overview}") + "\\providecommand\\hyper@newdestlabel[2]{}\n";
+  const words = (text: string) => `<page width="100" height="100">${text.split(" ").map((w, i) => `<word xMin="${i * 9}" yMin="1" xMax="${i * 9 + 8}" yMax="10">${w}</word>`).join("")}</page>`;
+  const bbox = words("Figure 1 Overview") + words("x") + words("x") + words("x");
+  const rows = (links: unknown, dests: Record<string, number>) => {
+    const map = floatMap({ aux, bbox, links: JSON.stringify({ links, dests }), sources: [["paper.tex", "\\ref*{fig:overview}"]] });
+    return [map.placement, map.rows[0]!.label, map.rows[0]!.pdfPage, map.rows[0]!.firstRefPage];
+  };
+  expect(rows([{ page: 1, dest: "fig:overview", list: true }], { "fig:overview": 4 })).toEqual(["links", "fig:overview", 4, null]);
+  expect(rows([{ page: 1, dest: "fig:overview", list: true }, { page: 3, dest: "fig:overview" }], { "fig:overview": 4 })).toEqual(["links", "fig:overview", 4, 3]);
+  // The image leaves out a destination that is not ASCII; the entry on page 1 is still no reference.
+  expect(rows([], { "Doc-Start": 1 })).toEqual(["links", "fig:overview", 2, null]);
+});
+
+test("#90: \\hyperref counts as a reference with a label, not with a URL", () => {
+  const scan = scanSourceRefs([["a.tex", ["\\hyperref[fig:a]{the \\ref{fig:b}}", "\\hyperref [ fig:a, b ] {text}", "\\hyperref{fig:url}{fig:c}{fig:d}{text}", "% \\hyperref[fig:e]{x}", "\\hyperref[]{x} \\hyperrefx[fig:f]{x}"].join("\n")]]);
+  expect([...scan.refs]).toEqual([["fig:a", [{ file: "a.tex", line: 1 }]], ["fig:b", [{ file: "a.tex", line: 1 }]], ["fig:a, b", [{ file: "a.tex", line: 2 }]]]);
+});
+
+test("#90: each sent source is read once, so a later change neither adds a gap nor a second answer", async () => {
+  const root = realpathSync(project({ "a.tex": "first", "b.tex": "first" })), unread = new Set<string>();
+  const entries = await Promise.all(["a.tex", "b.tex"].map(async name => {
+    const path = join(root, name), { size, dev, ino, mtimeMs } = lstatSync(path);
+    return { name: `src/${name}`, path, size, dev, ino, mtimeMs, sha256: await sha256(new TextEncoder().encode("first")) };
+  }));
+  const read = sentReader(entries, unread);
+  writeFileSync(join(root, "b.tex"), "other");
+  expect([read("src/a.tex"), read("src/b.tex"), [...unread]]).toEqual(["first", null, ["b.tex"]]);
+  writeFileSync(join(root, "a.tex"), "other");
+  writeFileSync(join(root, "b.tex"), "first");
+  expect([read("src/a.tex"), read("src/b.tex"), [...unread]]).toEqual(["first", null, ["b.tex"]]);
+});
+
+test("#90: while a source is skipped, a figure without a label is not called unreferenced either", () => {
+  const aux = "\\@writefile{lof}{\\contentsline {figure}{\\numberline {1}{\\ignorespaces No label}}{1}{figure.1}}\n";
+  const map = floatMap({ aux, bbox: null, links: null, sources: [] });
+  const codes = (partial: boolean) => floatFindings(map, DEFAULT_FLOATS, aux, null, undefined, partial).map(f => f.code);
+  expect([map.rows[0]!.label, codes(false), codes(true)]).toEqual([null, ["float-unreferenced"], []]);
 });

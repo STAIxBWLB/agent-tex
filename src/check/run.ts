@@ -84,13 +84,13 @@ export function sentTexFiles(sent: Entry[]): string[] {
 
 /**
  * Reads a sent file by its name in the snapshot: the content that was sent, or null. One replaced during the build is not
- * what the PDF was made from. `unread` gets the project's name of each sent file that was skipped.
+ * what the PDF was made from. `unread` gets the project's name of each sent file that was skipped. Each file is read once,
+ * so that all variants and checks see the same content.
  */
 export function sentReader(entries: Entry[], unread: Set<string>): (name: string) => string | null {
   const sent = new Map(entries.map(e => [e.name, e]));
-  return name => {
-    const entry = sent.get(name);
-    if (!entry) return null;
+  const known = new Map<string, string | null>();
+  const load = (name: string, entry: Entry): string | null => {
     try {
       // The digest decides, so a file that an editor saved again unchanged, as a new file, is still the one that was sent.
       // Its path was resolved when it was sent; a folder in it that has become a link could lead out of the project.
@@ -100,6 +100,12 @@ export function sentReader(entries: Entry[], unread: Set<string>): (name: string
     } catch { /* named in unread */ }
     unread.add(label(name));
     return null;
+  };
+  return name => {
+    const entry = sent.get(name);
+    if (!entry) return null;
+    if (!known.has(name)) known.set(name, load(name, entry));
+    return known.get(name)!;
   };
 }
 

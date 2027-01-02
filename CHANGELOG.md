@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- With hyperref's `destlabel` option, `atex floats` and the float checks find the PDF page and the references of a figure or table by its link. Before, an entry such as "Figure 1" in a list of figures could count as its first reference and give a wrong distance.
+- `\hyperref[label]{text}` counts as a reference to a figure or table, so one that is cited only this way is no longer `float-unreferenced`.
+- `atex check` reads each source that the build sent once. With several variants, a file that changed during the check could be listed as skipped next to findings that came from its content.
+- The links of a list of figures or tables are told apart also when a project's `latexmkrc` runs TeX with `-synctex=9`; before, no figure or table had a reference page then. This needs environment image `2026.10`.
+
 ## [0.6.0] - 2027-01-02
 
 - `atex setup <agent> --apply` that is blocked by a refused entry now shows the other entries as planned (`would add`, `would replace`) and says that nothing was written; before, they looked done. `--json` has `blocked: true` in that case. Exit codes are unchanged.

@@ -28,9 +28,15 @@ export function scanSourceRefs(sources: Iterable<[string, string]>): SourceScan 
     const source = withoutComments(text);
     let line = 1;
     let scanned = 0;
-    for (const m of source.matchAll(/(?<!\\)(?:\\\\)*\\(label|ref|cref|Cref|autoref|subref)\*?\s*/g)) {
+    for (const m of source.matchAll(/(?<!\\)(?:\\\\)*\\(label|ref|cref|Cref|autoref|subref|hyperref)\*?\s*/g)) {
       for (; scanned < m.index!; scanned++) if (source[scanned] === "\n") line++;
       let at = m.index! + m[0].length;
+      if (m[1] === "hyperref") {
+        // \hyperref[label]{text}; the form with four groups in braces is a link to a URL.
+        const key = source[at] === "[" ? source.slice(at + 1).split("]", 1)[0]!.trim() : "";
+        if (key) refs.set(key, [...refs.get(key) ?? [], { file, line }]);
+        continue;
+      }
       if (m[1] !== "label" && source[at] === "[") {
         const close = source.indexOf("]", at + 1);
         if (close >= 0) at = close + 1;

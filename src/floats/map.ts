@@ -58,7 +58,8 @@ export function floatMap(input: FloatMapInput): FloatMap {
   const scanned = scanSourceRefs(input.sources);
   const links = parseLinks(input.links);
   const parsedPages = input.bbox === null ? [] : bboxPages(input.bbox);
-  const usableLinkAnchor = links !== null && parsed.floats.some(f => f.anchor !== null && destinationPage(links, f.anchor) !== null);
+  // A renamed destination shows that the PDF has links, also when its own is missing: the text search would count a list entry as a reference.
+  const usableLinkAnchor = links !== null && parsed.floats.some(f => f.anchor !== null && (parsed.renamed.has(f.anchor) || destinationPage(links, f.anchor) !== null));
   const pages = parsedPages.length > 0 ? parsedPages : null;
   const placement: FloatMap["placement"] = usableLinkAnchor ? "links" : pages ? "text" : "unsupported";
   const rows: FloatRow[] = parsed.floats.map(f => {
@@ -66,6 +67,7 @@ export function floatMap(input: FloatMapInput): FloatMap {
     const source = label ? scanned.labels.get(label) ?? null : null;
     const refs = label ? scanned.refs.get(label) ?? [] : [];
     const anchor = f.anchor ?? parsed.labels.find(l => l.name === label)?.anchor ?? null;
+    const dest = anchor && (parsed.renamed.get(anchor) ?? anchor);
     const refPages: number[] = [];
     if (placement !== "links" && pages) {
       const pattern = f.kind === "figure" ? new RegExp(`\\b(?:figure|fig\\.)\\s*${escapeRegExp(f.number)}\\b`, "i") : new RegExp(`\\btable\\s*${escapeRegExp(f.number)}\\b`, "i");
@@ -80,9 +82,9 @@ export function floatMap(input: FloatMapInput): FloatMap {
     }
     // A printed page outside the PDF, or below 1, says nothing about the PDF page.
     const printed = f.page !== null && f.page >= 1 && !(pages && f.page > pages.length) ? f.page : null;
-    const first = placement === "links" && links ? firstLinkedPage(links, anchor) : refPages[0] ?? null;
+    const first = placement === "links" && links ? firstLinkedPage(links, dest) : refPages[0] ?? null;
     return { kind: f.kind, number: f.number, label, caption: f.caption, page: f.page,
-      pdfPage: anchor && links ? destinationPage(links, anchor) ?? printed : printed,
+      pdfPage: dest && links ? destinationPage(links, dest) ?? printed : printed,
       refs, firstRefPage: first === "unknown" ? null : first, ...(first === "unknown" ? { firstRefUnknown: true as const } : {}), source };
   });
   return { rows, placement: placement === "text" && rows.some(row => row.refs.length) && !rows.some(row => row.firstRefPage !== null) ? "unsupported" : placement };

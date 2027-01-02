@@ -306,8 +306,9 @@ describe.skipIf(!IMAGE)("float mapping and rendering in the container (issue #15
     expect(await rows()).toEqual([["fig:one", null], ["fig:two", null], ["tab:one", null]]);
   }, LONG);
 
-  for (const engine of ["pdflatex", "xelatex", "lualatex"]) test(`#77: the links of a list of figures are no references (${engine})`, async () => {
-    const root = floatPaper("listed");
+  for (const engine of ["pdflatex", "xelatex", "lualatex"]) for (const options of ["linktoc=all", "linktoc=all,destlabel"]) test(`#77 #90: the links of a list of figures are no references (${engine}, ${options})`, async () => {
+    const root = floatPaper("listed"), tex = join(root, "paper.tex");
+    writeFileSync(tex, readFileSync(tex, "utf8").replace("[linktoc=all]", `[${options}]`));
     writeFileSync(join(root, "atex.toml"), `engine = "${engine}"\n`);
     // fig:one has only a \\ref*, fig:two a link on page 2, and the lists on page 1 link to all.
     const map = await atex(root, ["floats"]);
