@@ -1,6 +1,7 @@
 /** Parsed list-of-figures/tables entries and labels from a LaTeX .aux file. */
-export type AuxFloat = { kind: "figure" | "table"; number: string; caption: string; page: number | null; anchor: string | null };
-export type AuxLabel = { name: string; number: string; page: number | null; caption: string; anchor: string | null };
+/** `page` is null when the printed page is not a plain number; `printed` is the page as written. */
+export type AuxFloat = { kind: "figure" | "table"; number: string; caption: string; page: number | null; printed: string; anchor: string | null };
+export type AuxLabel = { name: string; number: string; page: number | null; printed: string; caption: string; anchor: string | null };
 export type ParsedAux = { floats: AuxFloat[]; labels: AuxLabel[] };
 
 function group(s: string, from: number): { value: string; end: number } | null {
@@ -45,7 +46,7 @@ export function parseAux(input: string): ParsedAux {
       const num = numberline && group(a[1]!, numberline.index + numberline[0].length)?.value.trim();
       if (!num) continue;
       const kind = a[0] as "figure" | "table";
-      floats.push({ kind, number: num, caption: plain(a[1]!).slice(0, 120), page: page(a[2]!), anchor: a[3]?.trim() || null });
+      floats.push({ kind, number: num, caption: plain(a[1]!).slice(0, 120), page: page(a[2]!), printed: a[2]!.trim(), anchor: a[3]?.trim() || null });
     }
   }
   for (const m of input.matchAll(/\\newlabel\s*\{/g)) {
@@ -55,7 +56,7 @@ export function parseAux(input: string): ParsedAux {
     if (body === undefined) continue;
     const fields = args(body, 0, 5);
     if (fields.length < 2) continue;
-    labels.push({ name: name.value, number: fields[0]!.trim(), page: page(fields[1]!), caption: plain(fields[2] ?? ""), anchor: fields[3]?.trim() || null });
+    labels.push({ name: name.value, number: fields[0]!.trim(), page: page(fields[1]!), printed: fields[1]!.trim(), caption: plain(fields[2] ?? ""), anchor: fields[3]?.trim() || null });
   }
   return { floats, labels };
 }

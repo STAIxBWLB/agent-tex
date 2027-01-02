@@ -11,6 +11,10 @@
 - `atex check` recognizes a ChkTeX output format set by the project by a mark that the environment image puts before each line in atex's own format. A project format without a newline could hide an error, and one with other values in front gave findings with a wrong file or line. With an image that has no mark yet, the previous check by the shape and text of each line stays.
 - Lines that ChkTeX wrote before it timed out are no longer reported as findings. One finding says that the run did not finish, and it is listed under `incomplete`.
 - A long finding message kept for the console is no longer cut inside a character.
+- `atex floats` and the float checks find the label of a figure or table in a paper without PDF links by its own counter, so a figure and a table with the same number on one page, or a figure on a page with a Roman number, keep their label and references.
+- The float checks no longer count a `\ref` or `\label` in a comment that follows a literal `\%` on the same line, and read the contents of `\verb` as text: a `%` there no longer hides the rest of its line, and a `\ref` there is no reference.
+- `float-after-body` and `float-only-page` are reported also when atex finds no page that refers to a figure or table; before, both were skipped then.
+- A printed page number below 1 no longer stands in for the PDF page. It gave a wrong distance; the gap is now listed as `float-placement`.
 
 ## [0.5.0] - 2027-01-01
 

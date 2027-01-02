@@ -2,13 +2,10 @@ export type SourceLocation = { file: string; line: number };
 export type FloatRef = SourceLocation;
 export type SourceScan = { labels: Map<string, SourceLocation>; refs: Map<string, FloatRef[]> };
 
-/** Remove TeX comments while preserving newlines and source offsets. */
+/** Remove TeX comments and the literal text of \verb and \string while preserving newlines and source offsets. */
 function withoutComments(source: string): string {
-  return source.replace(/%[^\n\r]*/g, (comment, offset, whole) => {
-    let slashes = 0;
-    for (let i = offset - 1; i >= 0 && whole[i] === "\\"; i--) slashes++;
-    return slashes % 2 ? comment : " ".repeat(comment.length);
-  });
+  // Any other escaped character, such as a literal \%, is kept and does not start a comment. TeX skips spaces after \verb and \verb*; a star after a space is a delimiter.
+  return source.replace(/\\verb(?:\*|(?![A-Za-z*]))[ \t]*(\S)[^\n\r]*?\1|\\string[ \t]*\\(?:[A-Za-z]+|[^\n\r])|\\[\s\S]|%[^\n\r]*/g, match => match.length === 2 && match[0] === "\\" ? match : " ".repeat(match.length));
 }
 function readArg(s: string, start: number): { value: string; end: number } | null {
   while (/\s/.test(s[start] ?? "")) start++;

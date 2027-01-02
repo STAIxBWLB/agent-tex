@@ -1,5 +1,5 @@
 import { bboxPages } from "../check/venue.ts";
-import { parseAux } from "./aux.ts";
+import { type AuxFloat, type AuxLabel, parseAux, type ParsedAux } from "./aux.ts";
 import { scanSourceRefs, type SourceLocation } from "./refs.ts";
 
 export type FloatRow = {
@@ -33,6 +33,19 @@ function refPagesForLinks(links: PdfLinks, anchor: string | null): number[] {
   return links.links.filter(l => normalizedDest(l.dest) === targetName).map(l => l.page);
 }
 
+/** The label of a float whose list entry has no target, as plain LaTeX writes it. An ambiguous one is left out, never guessed. */
+function plainLabel(f: AuxFloat, { floats, labels }: ParsedAux): string | null {
+  // The printed page is compared as written, so a Roman number works too.
+  // ponytail: a footnote or eqnarray has its own number but the target of the last caption, so an unlabelled figure can take
+  // its label when number and page agree. The .aux file does not tell them apart; that needs evidence from the build.
+  const here = (x: AuxFloat | AuxLabel) => x.number === f.number && x.printed === f.printed;
+  // A section or table can have the same number on the same page; the target of its label names its own counter.
+  const near = labels.filter(l => here(l) && (!l.anchor || l.anchor.startsWith(`${f.kind}.`)));
+  if (near.length !== 1) return null;
+  // Without a target, the label can belong to a float of the other kind too.
+  return floats.filter(other => here(other) && (!near[0]!.anchor || other.kind === f.kind)).length === 1 ? near[0]!.name : null;
+}
+
 /** Build the paper float index from the captured aux file, PDF evidence and exact snapshot sources. */
 export function floatMap(input: FloatMapInput): FloatMap {
   const parsed = parseAux(input.aux);
@@ -43,16 +56,10 @@ export function floatMap(input: FloatMapInput): FloatMap {
   const pages = parsedPages.length > 0 ? parsedPages : null;
   const placement: FloatMap["placement"] = usableLinkAnchor ? "links" : pages ? "text" : "unsupported";
   const rows: FloatRow[] = parsed.floats.map(f => {
-    let label = f.anchor ? parsed.labels.find(l => l.anchor === f.anchor)?.name ?? null : null;
-    if (!f.anchor && f.page !== null && parsed.floats.filter(other => other.number === f.number && other.page === f.page).length === 1) {
-      // A section or table can have the same number on the same page; its label names its own counter.
-      const candidates = parsed.labels.filter(l => l.number === f.number && l.page === f.page && (!l.anchor || l.anchor.startsWith(`${f.kind}.`)));
-      if (candidates.length === 1) label = candidates[0]!.name;
-    }
-    const labelAux = label ? parsed.labels.find(l => l.name === label) : undefined;
+    const label = f.anchor ? parsed.labels.find(l => l.anchor === f.anchor)?.name ?? null : plainLabel(f, parsed);
     const source = label ? scanned.labels.get(label) ?? null : null;
     const refs = label ? scanned.refs.get(label) ?? [] : [];
-    const anchor = f.anchor ?? labelAux?.anchor ?? null;
+    const anchor = f.anchor ?? parsed.labels.find(l => l.name === label)?.anchor ?? null;
     let refPages: number[] = [];
     if (placement === "links" && links) refPages = refPagesForLinks(links, anchor);
     else if (pages) {
@@ -66,8 +73,10 @@ export function floatMap(input: FloatMapInput): FloatMap {
         }
       });
     }
+    // A printed page outside the PDF, or below 1, says nothing about the PDF page.
+    const printed = f.page !== null && f.page >= 1 && !(pages && f.page > pages.length) ? f.page : null;
     return { kind: f.kind, number: f.number, label, caption: f.caption, page: f.page,
-      pdfPage: anchor && links ? destinationPage(links, anchor) ?? (f.page !== null && pages && f.page > pages.length ? null : f.page) : (f.page !== null && pages && f.page > pages.length ? null : f.page),
+      pdfPage: anchor && links ? destinationPage(links, anchor) ?? printed : printed,
       refs, firstRefPage: refPages.reduce<number | null>((min, page) => min === null ? page : Math.min(min, page), null), source };
   });
   return { rows, placement: placement === "text" && rows.some(row => row.refs.length) && !rows.some(row => row.firstRefPage !== null) ? "unsupported" : placement };

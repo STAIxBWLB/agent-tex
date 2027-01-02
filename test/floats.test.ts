@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CHECK } from "../src/check/codes.ts";
+import { DEFAULT_FLOATS, floatFindings } from "../src/check/floats.ts";
 import { analyze } from "../src/check/run.ts";
 import { main, type Io } from "../src/cli.ts";
 import type { Runner } from "../src/executor/docker.ts";
@@ -9,6 +10,7 @@ import { sha256, tar } from "../src/protocol.ts";
 import { DOC, env, project } from "./helpers.ts";
 import { parseAux } from "../src/floats/aux.ts";
 import { floatMap } from "../src/floats/map.ts";
+import { scanSourceRefs } from "../src/floats/refs.ts";
 
 const AUX = String.raw`\relax
 \@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces Overview}}{2}{figure.1}\contentsline {figure}{\numberline {2}{\ignorespaces Old style}}{4}{}}
@@ -21,9 +23,9 @@ const AUX = String.raw`\relax
 test("parseAux reads figure and table list entries and labels", () => {
   const parsed = parseAux(AUX);
   expect(parsed.floats).toEqual([
-    { kind: "figure", number: "1", caption: "Overview", page: 2, anchor: "figure.1" },
-    { kind: "figure", number: "2", caption: "Old style", page: 4, anchor: null },
-    { kind: "table", number: "1", caption: "Results", page: 3, anchor: "table.1" },
+    { kind: "figure", number: "1", caption: "Overview", page: 2, printed: "2", anchor: "figure.1" },
+    { kind: "figure", number: "2", caption: "Old style", page: 4, printed: "4", anchor: null },
+    { kind: "table", number: "1", caption: "Results", page: 3, printed: "3", anchor: "table.1" },
   ]);
   expect(parsed.labels.map(x => [x.name, x.number, x.page, x.anchor])).toEqual([
     ["fig:overview", "1", 2, "figure.1"], ["fig:old", "2", 4, null], ["tab:results", "1", 3, "table.1"],
@@ -175,4 +177,87 @@ test("float commands reject Beamer before running a container or writing a PDF",
   }
   expect(attempted).toBe(false);
   expect(readdirSync(root)).toEqual(["slides.tex"]);
+});
+
+/** Pages of text lines as pdftotext -bbox gives them. */
+const pagesHtml = (pages: string[][]) => pages.map(lines => `<page width="600" height="800">${lines.map((line, y) => line.split(" ").map((word, x) =>
+  `<word xMin="${50 * x}" yMin="${20 * y + 1}" xMax="${50 * x + 45}" yMax="${20 * y + 11}">${word}</word>`).join("")).join("")}</page>`).join("");
+type Entry = { kind: "figure" | "table"; number: string; page: string; label?: string; target?: string };
+/** A list entry without a target, as without hyperref, and a label per float with its target. */
+const auxOf = (entries: Entry[], more = "") => entries.map(e => String.raw`\@writefile{${e.kind === "figure" ? "lof" : "lot"}}{\contentsline {${e.kind}}{\numberline {${e.number}}{\ignorespaces Caption}}{${e.page}}{}\protected@file@percent }`
+  + (e.label ? "\n" + String.raw`\newlabel{${e.label}}{{${e.number}}{${e.page}}{}{${e.target ?? ""}}{}}` : "")).join("\n") + `\n${more}`;
+
+test("#77 AC1-AC4: plain LaTeX labels are found by their own counter, and an ambiguous one is never guessed", () => {
+  const both = (target: boolean, page = "1"): Entry[] => [
+    { kind: "figure", number: "2", page, label: "fig:two", ...(target ? { target: "figure.2" } : {}) },
+    { kind: "table", number: "2", page, label: "tab:two", ...(target ? { target: "table.2" } : {}) },
+  ];
+  const labels = (aux: string) => floatMap({ aux, bbox: null, links: null, sources: [] }).rows.map(r => r.label);
+  const cases: [string, string, (string | null)[]][] = [
+    ["Figure 2 and Table 2 on one page", auxOf(both(true)), ["fig:two", "tab:two"]],
+    ["the same on a page with a Roman number", auxOf(both(true, "iv")), ["fig:two", "tab:two"]],
+    ["section 2 on the page too", auxOf(both(true), String.raw`\newlabel{sec:two}{{2}{1}{}{section.2}{}}`), ["fig:two", "tab:two"]],
+    ["a footnote on a later page, with the target of the figure", auxOf([{ kind: "figure", number: "2", page: "1" }], String.raw`\newlabel{note:two}{{2}{2}{}{figure.2}{}}`), [null]],
+    ["numbers by chapter", auxOf([{ kind: "figure", number: "1.1", page: "1", label: "fig:a", target: "figure.1.1" }, { kind: "table", number: "1.1", page: "1", label: "tab:a", target: "table.1.1" }]), ["fig:a", "tab:a"]],
+    ["no targets, two floats with the number and page", auxOf(both(false)), [null, null]],
+    ["no target, and only one of two floats has a label", auxOf([both(false)[0]!, { kind: "table", number: "2", page: "1" }]), [null, null]],
+    ["no target and a Roman page", auxOf([both(false, "iv")[0]!]), ["fig:two"]],
+    ["no target, alone with its number and page", auxOf([both(false)[0]!]), ["fig:two"]],
+    ["only a section has the number", auxOf([{ kind: "figure", number: "2", page: "1" }], String.raw`\newlabel{sec:two}{{2}{1}{}{section.2}{}}`), [null]],
+    ["two labels for one figure", auxOf([both(true)[0]!], String.raw`\newlabel{fig:other}{{2}{1}{}{figure.2}{}}`), [null]],
+    // The counter starts again: the page tells the two apart, and without different pages nothing does.
+    ["two figures 1", auxOf([{ kind: "figure", number: "1", page: "1", label: "fig:a", target: "figure.1" }, { kind: "figure", number: "1", page: "3", label: "fig:b", target: "figure.1" }]), ["fig:a", "fig:b"]],
+    ["two figures 1 on one page", auxOf([{ kind: "figure", number: "1", page: "1", label: "fig:a", target: "figure.1" }, { kind: "figure", number: "1", page: "1", label: "fig:b", target: "figure.1" }]), [null, null]],
+    // The target has the counters' values, not the printed number.
+    ["an appendix figure with the label, and not the one with its target", auxOf([{ kind: "figure", number: "1.1", page: "1" }, { kind: "figure", number: "A.1", page: "3", label: "fig:cal", target: "figure.1.1" }]), [null, "fig:cal"]],
+    ["a figure before the first chapter, on a page with a Roman number", auxOf([{ kind: "figure", number: "1", page: "iv", label: "fig:a", target: "figure.0.1" }, { kind: "figure", number: "1.1", page: "1", label: "fig:b", target: "figure.1.1" }]), ["fig:a", "fig:b"]],
+    ["two figures 1, one label", auxOf([{ kind: "figure", number: "1", page: "1" }, { kind: "figure", number: "1", page: "3", label: "fig:b", target: "figure.1" }]), [null, "fig:b"]],
+  ];
+  for (const [name, aux, expected] of cases) expect([name, labels(aux)]).toEqual([name, expected]);
+
+  // Through the check: the references are found, and a float whose PDF page is not known is listed as a gap.
+  const check = (aux: string, pages: string[][], source: string) => {
+    const files = new Map(Object.entries({ "aux/paper.aux": aux, "check/paper.bbox.html": pagesHtml(pages) }).map(([name, value]) => [name, new TextEncoder().encode(value)]));
+    const cfg = { root: "/unused", main: "paper.tex", variants: [], check: { ...DEFAULT_CHECK }, floats: { expected: ["fig:two"], maxDistance: 0, minTextChars: 0 } };
+    const report = analyze({ cfg, ok: true, log: "", files, read: () => source, texFiles: () => ["paper.tex"] });
+    return [report.incomplete.includes("float-placement"), report.findings.map(f => f.code).filter(c => /float/.test(c))];
+  };
+  const source = "\\label{fig:two}\\label{tab:two} Figure \\ref{fig:two}, Table \\ref{tab:two}";
+  const body = ["Figure 2 and Table 2 show it", "Figure 2: Caption", "Table 2: Caption"];
+  expect(check(auxOf(both(true)), [body], source)).toEqual([false, []]);
+  expect(check(auxOf(both(true)), [["Table 2 and Figures 1 and 2 show it", "Figure 2: Caption", "Table 2: Caption"]], source)).toEqual([true, []]);
+  expect(check(auxOf(both(true, "iv")), [body], source)).toEqual([true, []]);
+  for (const page of ["0", "-1", "9"]) expect([page, check(auxOf(both(true, page)), [body], source)]).toEqual([page, [true, []]]);
+});
+
+test("#77: a comment after an escaped percent is still a comment", () => {
+  const refs = (source: string) => (scanSourceRefs([["paper.tex", source]]).refs.get("x") ?? []).map(r => r.line);
+  const cases: [string, number[]][] = [
+    [String.raw`5\% of it. % See \ref{x}.`, []], [String.raw`5\% of it, see \ref{x}.`, [1]], [String.raw`a\\% \ref{x}`, []], [String.raw`a\\\% \ref{x}`, [1]],
+    [String.raw`5\% is \verb|95% CI| in \ref{x}`, [1]], [String.raw`\verb*+%+ \ref{x} % \ref{x}`, [1]], [String.raw`\verbatiminput{a} % \ref{x}`, []],
+    [String.raw`5\% is \verb |95% CI| in \ref{x}`, [1]], [String.raw`\verb* |%| \ref{x}`, [1]], [String.raw`\verb@%@ \ref{x}`, [1]],
+    [String.raw`5\% is \verb**95% CI* in \ref{x}`, [1]], [String.raw`\verb**\ref{x}*`, []], [String.raw`\verb *%* \ref{x}`, [1]], [String.raw`\verb *|* \ref{x} | % \ref{x}`, [1]],
+    [String.raw`\texttt{\string\verb}, see \ref{x}`, [1]], [String.raw`\texttt{\string\verb}. % See \emph{a} in \ref{x}`, []], [String.raw`\string\ref{x}`, []], [String.raw`\string\\% \ref{x}`, []],
+    [String.raw`\verb|% See \ref{x}.|`, []], [String.raw`\verb|\ref{x}| and \ref{x}`, [1]], [String.raw`a\\verb|% \ref{x}|`, []],
+    [String.raw`5\% and 6\% % \ref{x}` + "\n\\ref{x}", [2]],
+  ];
+  for (const [source, lines] of cases) expect([source, refs(source)]).toEqual([source, lines]);
+});
+
+test("#77: without any reference page, the checks of the float's own page still run", () => {
+  const aux = String.raw`\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces Result}}{2}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Data}}{2}{}}
+\newlabel{result}{{1}{2}{}{figure.1}{}}
+\newlabel{data}{{1}{2}{}{table.1}{}}
+\newlabel{body:end}{{}{1}{}{}{}}
+`;
+  const bbox = '<page width="100" height="100"></page>'.repeat(2);
+  const sources = [["paper.tex", String.raw`Siehe Abb.~\ref{result} und Tab.~\ref{data}.`]] as [string, string][];
+  const codes = (end?: string) => {
+    const map = floatMap({ aux, bbox, links: null, sources });
+    expect([map.placement, map.rows.map(r => r.label)]).toEqual(["unsupported", ["result", "data"]]);
+    return floatFindings(map, DEFAULT_FLOATS, aux, bbox, end).map(f => f.code);
+  };
+  expect(codes("body:end")).toEqual(["float-after-body", "float-after-body"]);
+  expect(codes()).toEqual(["float-only-page"]);
 });
