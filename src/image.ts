@@ -3,7 +3,7 @@
 export const IMAGE = {
   repo: "ghcr.io/staixbwlb/agent-tex",
   tag: "2026.9",
-  digest: "",
+  digest: "sha256:a122b915398c1f1986cb3e0c4eed243e5f8ec8b8512e9f2770b658d449fd53d6",
 } as const;
 
 export type ImagePin = { repo: string; tag: string; digest: string };
