@@ -8,9 +8,9 @@ function withoutComments(source: string): string {
   // A percent sign in a URL is no comment.
   return source.replace(/\\begin(?:\s|%[^\n\r]*)*\{(verbatim\*?)\}[\s\S]*?\\end\{\1\}|\\(?:url|nolinkurl|path|href\s*(?:\[[^\]\n\r]*\])?)\s*\{[^{}\n\r]*\}|\\(?:url|nolinkurl|path)\s*([|!"])[^\n\r]*?\2|\\verb(?:\*|(?![A-Za-z*]))[ \t]*(\S)[^\n\r]*?\3|\\string[ \t]*\\(?:[A-Za-z]+|[^\n\r])|\\[\s\S]|%[^\n\r]*/g, match => match.length === 2 && match[0] === "\\" ? match : match.replace(/[^\n\r]/g, match[0] === "%" ? "\0" : " "));
 }
-/** A label as TeX reads it: a comment takes its line break and the indentation after it along, and other blanks are one space, also at the ends. */
+/** A label as TeX reads it: a comment takes its line break and the indentation after it along, and other blanks are one space, also at the ends. A Unicode space is a character like any other. */
 function labelText(value: string): string {
-  return value.replace(/\0+(?:\r\n?|\n)?[ \t]*/g, "").replace(/\s+/g, " ");
+  return value.replace(/\0+(?:\r\n?|\n)?[ \t]*/g, "").replace(/[ \t\r\n]+/g, " ");
 }
 function readArg(s: string, start: number): { value: string; end: number } | null {
   while (/[\s\0]/.test(s[start] ?? "")) start++;

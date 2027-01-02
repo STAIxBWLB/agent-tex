@@ -455,6 +455,9 @@ test("#94: labels are read as TeX reads them", () => {
   expect([[...more.labels.keys()], [...more.refs.keys()]]).toEqual([["bar", "bang", "quote", "split", "plot ", " lead"], ["plot ", "lead"]]);
   expect([...labels].map(([name, at]) => [name, at.line])).toEqual([["star", 5], ["url", 6], ["href", 6], ["path", 6], ["line break", 7], ["comment", 8], ["two spaces", 9], ["a,b", 9], ["after", 9]]);
   expect([...refs].map(([name, at]) => [name, at.map(r => r.line)])).toEqual([["a,b", [11, 11]], ["comment", [11]], ["after", [11, 13]], ["line break", [13]], ["star", [15]]]);
+  // A Unicode space stays as it is, as in the .aux file.
+  const wide = scanSourceRefs([["paper.tex", "\\label{fig:5　GHz  x} \\ref{fig:5　GHz\n x}"]]);
+  expect([[...wide.labels.keys()], [...wide.refs.keys()]]).toEqual([["fig:5　GHz x"], ["fig:5　GHz x"]]);
   // A comment does not start a verbatim block, and one that does not end hides nothing.
   expect([...scanSourceRefs([["paper.tex", "% \\begin{verbatim}\n\\ref{x}\n\\end{verbatim}\n\\begin{verbatim}\n\\ref{y}"]]).refs.keys()]).toEqual(["x", "y"]);
 });
