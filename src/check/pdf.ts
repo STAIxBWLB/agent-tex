@@ -90,10 +90,19 @@ export interface ChktexWarning { file: string; line: number; column: number; num
 // Rules kept from chktex's defaults: the rest flag house style (dash lengths, spacing after commands) more than errors.
 export const CHKTEX_RULES = new Set([2, 3, 9, 10, 11, 15, 16, 17, 18, 19, 25, 26, 27, 32, 33, 34, 35, 37, 38, 39, 40, 42, 45, 46]);
 
+const CHKTEX_LINE = /^(.+?):(\d+):(\d+):(\d+):(.*)$/;
+
+/** Whether the output is in the format atex asks for. A -V in the project's .chktexrc wins over atex's -f. */
+export function chktexReadable(text: string, exit: number | undefined): boolean {
+  const first = text.split("\n").find(l => l.trim());
+  // Exit 2 and 3 mean that ChkTeX printed at least one warning or error.
+  return first === undefined ? exit !== 2 && exit !== 3 : CHKTEX_LINE.test(first);
+}
+
 export function parseChktex(text: string, limit = 500): ChktexWarning[] {
   const out: ChktexWarning[] = [];
   for (const line of text.split("\n")) {
-    const m = /^(.+?):(\d+):(\d+):(\d+):(.*)$/.exec(line);
+    const m = CHKTEX_LINE.exec(line);
     if (!m || !CHKTEX_RULES.has(Number(m[4]))) continue;
     out.push({ file: m[1]!.replace(/^\.\//, ""), line: Number(m[2]), column: Number(m[3]), number: Number(m[4]), message: m[5]!.trim() });
     if (out.length >= limit) break;

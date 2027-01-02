@@ -220,7 +220,7 @@ Never sent, whatever the rules say: `.git`, `.env*`, `*.pem`, `*.key`, `*.p12`, 
 `atex check --json` lists under `incomplete` what the checks could not use, and the console's Build panel shows the same list:
 
 - `check/...`, `aux/...`: a tool output was missing or its tool failed. Run `atex check` again; if it repeats, run `atex env check`. An `aux/...` file is also left out over 16 MiB; reduce the number of labels and references then.
-- `check/....chktex.txt`: when the message says that the tool exited 1, ChkTeX could not run; correct the project's `.chktexrc`.
+- `check/....chktex.txt`: when the message says that the tool exited 1, ChkTeX could not run; when it says that the file is unreadable, a `-V` option in `.chktexrc` changes the output format. Correct the project's `.chktexrc` in both cases.
 - `log/...`: the build's log was missing or over its size limit. Run `atex check` again; if it repeats, reduce what the document writes to its log. After a failed compile, fix that error first; a long error log is often its result.
 - `deps/...`: the recorder file, which lists the files the build read, was missing or over its size limit. Run `atex check` again; if it repeats, reduce the number of files the document reads.
 - `nav/...`: the deck wrote no usable Beamer navigation file, so pages have no frame numbers. Let Beamer write its `.nav` file.

@@ -84,15 +84,20 @@ test("#72: one reference without a page makes the placement partly checked, and 
   const aux = ["one", "two"].map((name, i) => String.raw`\@writefile{lof}{\contentsline {figure}{\numberline {${i + 1}}{\ignorespaces ${name}}}{${i + 4}}{figure.${i + 1}}\protected@file@percent }` + "\n" + String.raw`\newlabel{fig:${name}}{{${i + 1}}{${i + 4}}{${name}}{figure.${i + 1}}{}}`).join("\n");
   const labels = "\\label{fig:one}\n\\label{fig:two}\n";
   const cfg = { root: "/unused", main: "paper.tex", variants: [], check: { ...DEFAULT_CHECK }, floats: { expected: [], maxDistance: 1, minTextChars: 0 } };
-  const run = (refs: string, links: object | null) => analyze({ cfg, ok: true, log: "", read: () => labels + refs, texFiles: () => ["paper.tex"], files: new Map(
+  const run = (refs: string, links: object | null, partial = new Set<string>()) => analyze({ cfg, partial, ok: true, log: "", read: () => labels + refs, texFiles: () => ["paper.tex"], files: new Map(
     Object.entries({ "aux/paper.aux": aux, "check/paper.bbox.html": bbox, ...(links ? { "links/paper.json": JSON.stringify(links) } : {}) }).map(([name, value]) => [name, new TextEncoder().encode(value)])) });
   const far = (r: ReturnType<typeof run>) => r.findings.filter(f => f.code === "float-far-from-reference" && f.message.includes("fig:")).map(f => f.message.includes("fig:one"));
 
-  const both = run("Figure \\ref{fig:one} and \\ref{fig:two}", null);
+  // The console reads `partial` to name the PDF that was only partly checked.
+  const gap = new Set<string>();
+  const both = run("Figure \\ref{fig:one} and \\ref{fig:two}", null, gap);
+  expect([...gap]).toEqual(["paper"]);
   expect(both.incomplete).toContain("float-placement");
   expect(far(both)).toEqual([true]);
   // A figure that nothing refers to has no distance to check.
-  const unreferenced = run("Figure \\ref{fig:one}", null);
+  const none = new Set<string>();
+  const unreferenced = run("Figure \\ref{fig:one}", null, none);
+  expect(none.size).toBe(0);
   expect(unreferenced.incomplete).not.toContain("float-placement");
   expect(unreferenced.findings.map(f => f.code)).toContain("float-unreferenced");
   // The same with links: a reference that makes no link has no page.

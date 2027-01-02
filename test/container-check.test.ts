@@ -1,9 +1,10 @@
 // Container tests for P4 (issue #5): opt-in, they run only with ATEX_TEST_IMAGE (CI sets atex:test after building it).
 import { describe, expect, test } from "bun:test";
-import { chmodSync, cpSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, copyFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build, projectId } from "../src/build.ts";
 import { main, type Io } from "../src/cli.ts";
+import { chktexReadable } from "../src/check/pdf.ts";
 import { createPlugin } from "../src/console/plugin.ts";
 import { exec } from "../src/env.ts";
 import { sha256 } from "../src/protocol.ts";
@@ -96,19 +97,23 @@ describe.skipIf(!IMAGE)("ChkTeX exit codes in the image (issue #72)", () => {
       "warning.tex": "\\documentclass{article}\n\\begin{document}\nSee \\ref{a}.\n\\end{document}\n",
       "broken/clean.tex": "Text.\n",
       "broken/.chktexrc": "CmdLine {\n",
+      "format/warning.tex": "See \\ref{a}.\n",
+      "format/.chktexrc": "CmdLine { -e2 -V1 }\n",
     });
     // The temporary folder is private to the host user, and the image runs as its own user; an unreadable input exits 0.
-    chmodSync(root, 0o755);
+    for (const entry of [".", ...readdirSync(root, { recursive: true })]) chmodSync(join(root, String(entry)), 0o755);
     const run = async (dir: string, ...args: string[]) => {
-      const p = Bun.spawn([CLI, "run", "--rm", "--network", "none", "-v", `${root}:/w:ro`, "-w", dir, "--entrypoint", "chktex", IMAGE!, "-q", "-I", "-f", "%f:%l:%c:%n:%m\n", ...args], { stdout: "pipe", stderr: "pipe" });
+      const p = Bun.spawn([CLI, "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--cpus", "1", "--memory", "512m", "--pids-limit", "64", "-v", `${root}:/w:ro`, "-w", dir, "--entrypoint", "chktex", IMAGE!, "-q", "-I", "-f", "%f:%l:%c:%n:%m\n", ...args], { stdout: "pipe", stderr: "pipe" });
       const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
-      return { code, output: out.trim() !== "" };
+      return { code, output: out.trim() !== "", readable: chktexReadable(out, code) };
     };
-    expect(await run("/w", "clean.tex")).toEqual({ code: 0, output: false });
-    expect(await run("/w", "absent.tex")).toEqual({ code: 0, output: false });
-    expect(await run("/w", "warning.tex")).toEqual({ code: 2, output: true });
-    expect(await run("/w", "-e2", "warning.tex")).toEqual({ code: 3, output: true });
-    expect(await run("/w/broken", "clean.tex")).toEqual({ code: 1, output: false });
+    expect(await run("/w", "clean.tex")).toEqual({ code: 0, output: false, readable: true });
+    expect(await run("/w", "absent.tex")).toEqual({ code: 0, output: false, readable: true });
+    expect(await run("/w", "warning.tex")).toEqual({ code: 2, output: true, readable: true });
+    expect(await run("/w", "-e2", "warning.tex")).toEqual({ code: 3, output: true, readable: true });
+    // A -V in the project's .chktexrc wins over the format atex asks for.
+    expect(await run("/w/format", "warning.tex")).toEqual({ code: 3, output: true, readable: false });
+    expect(await run("/w/broken", "clean.tex")).toEqual({ code: 1, output: false, readable: true });
   }, 120_000);
 });
 

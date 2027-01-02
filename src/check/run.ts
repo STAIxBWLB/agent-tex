@@ -17,7 +17,7 @@ import { renderCheck, renderWarning } from "../output.ts";
 import { jobnames } from "../protocol.ts";
 import type { CheckCode } from "./codes.ts";
 import { bboxPages, layoutOverrides, lockedFileFindings, pdfVenueFindings } from "./venue.ts";
-import { flsInputs, labelPage, outsidePageBox, parseChktex, parsePdffonts, parsePdfinfo } from "./pdf.ts";
+import { chktexReadable, flsInputs, labelPage, outsidePageBox, parseChktex, parsePdffonts, parsePdfinfo } from "./pdf.ts";
 
 export interface Finding {
   code: CheckCode;
@@ -154,12 +154,12 @@ export function analyze(input: CheckInput): CheckReport {
     // ChkTeX exits 2 after warnings and 3 after errors it found; 1 means it could not run. Every other tool must exit 0.
     const chktex = entry.endsWith(".chktex.txt");
     const toolFailed = !tool ? false : exit === undefined ? true : chktex ? ![0, 2, 3].includes(exit) : exit !== 0;
-    if (t !== null && valid(t) && !toolFailed) return;
+    if (t !== null && !toolFailed && valid(t) && (!chktex || chktexReadable(t, exit))) return;
     if (!incomplete.includes(entry)) incomplete.push(entry);
     // ChkTeX reads the sources all variants share, and runs once.
     for (const name of chktex ? names : [n]) input.partial?.add(name);
     const why = t === null ? "missing from the container output" : toolFailed ? `from a tool that ${exit === 124 ? "timed out" : exit === 127 ? "is not in the image" : exit === undefined ? "reported no exit code" : `exited ${exit}`}` : "unreadable";
-    const next = chktex && exit === 1 ? "correct the project's .chktexrc, which is the usual cause, then rerun atex check" : NEXT;
+    const next = chktex && (exit === 1 || (t !== null && !toolFailed)) ? "correct the project's .chktexrc, which is the usual cause, then rerun atex check" : NEXT;
     for (const code of codes) add({ code, file: null, line: null, variant, message: `could not check: ${entry} is ${why}; ${next}` });
   };
   for (const n of names) {
