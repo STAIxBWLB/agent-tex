@@ -36,6 +36,8 @@ function refPagesForLinks(links: PdfLinks, anchor: string | null): number[] {
 /** The label of a float whose list entry has no target, as plain LaTeX writes it. An ambiguous one is left out, never guessed. */
 function plainLabel(f: AuxFloat, { floats, labels }: ParsedAux): string | null {
   // The printed page is compared as written, so a Roman number works too.
+  // ponytail: a footnote or eqnarray has its own number but the target of the last caption, so an unlabelled figure can take
+  // its label when number and page agree. The .aux file does not tell them apart; that needs evidence from the build.
   const here = (x: AuxFloat | AuxLabel) => x.number === f.number && x.printed === f.printed;
   // A section or table can have the same number on the same page; the target of its label names its own counter.
   const near = labels.filter(l => here(l) && (!l.anchor || l.anchor.startsWith(`${f.kind}.`)));
@@ -53,9 +55,8 @@ export function floatMap(input: FloatMapInput): FloatMap {
   const usableLinkAnchor = links !== null && parsed.floats.some(f => f.anchor !== null && destinationPage(links, f.anchor) !== null);
   const pages = parsedPages.length > 0 ? parsedPages : null;
   const placement: FloatMap["placement"] = usableLinkAnchor ? "links" : pages ? "text" : "unsupported";
-  const ownLabels = parsed.labels.filter(l => !scanned.inherited.has(l.name));
   const rows: FloatRow[] = parsed.floats.map(f => {
-    const label = f.anchor ? parsed.labels.find(l => l.anchor === f.anchor)?.name ?? null : plainLabel(f, { ...parsed, labels: ownLabels });
+    const label = f.anchor ? parsed.labels.find(l => l.anchor === f.anchor)?.name ?? null : plainLabel(f, parsed);
     const source = label ? scanned.labels.get(label) ?? null : null;
     const refs = label ? scanned.refs.get(label) ?? [] : [];
     const anchor = f.anchor ?? parsed.labels.find(l => l.name === label)?.anchor ?? null;

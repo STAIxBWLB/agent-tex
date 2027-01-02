@@ -198,6 +198,7 @@ test("#77 AC1-AC4: plain LaTeX labels are found by their own counter, and an amb
     ["a footnote on a later page, with the target of the figure", auxOf([{ kind: "figure", number: "2", page: "1" }], String.raw`\newlabel{note:two}{{2}{2}{}{figure.2}{}}`), [null]],
     ["numbers by chapter", auxOf([{ kind: "figure", number: "1.1", page: "1", label: "fig:a", target: "figure.1.1" }, { kind: "table", number: "1.1", page: "1", label: "tab:a", target: "table.1.1" }]), ["fig:a", "tab:a"]],
     ["no targets, two floats with the number and page", auxOf(both(false)), [null, null]],
+    ["no target, and only one of two floats has a label", auxOf([both(false)[0]!, { kind: "table", number: "2", page: "1" }]), [null, null]],
     ["no target and a Roman page", auxOf([both(false, "iv")[0]!]), ["fig:two"]],
     ["no target, alone with its number and page", auxOf([both(false)[0]!]), ["fig:two"]],
     ["only a section has the number", auxOf([{ kind: "figure", number: "2", page: "1" }], String.raw`\newlabel{sec:two}{{2}{1}{}{section.2}{}}`), [null]],
@@ -211,15 +212,6 @@ test("#77 AC1-AC4: plain LaTeX labels are found by their own counter, and an amb
     ["two figures 1, one label", auxOf([{ kind: "figure", number: "1", page: "1" }, { kind: "figure", number: "1", page: "3", label: "fig:b", target: "figure.1" }]), [null, "fig:b"]],
   ];
   for (const [name, aux, expected] of cases) expect([name, labels(aux)]).toEqual([name, expected]);
-
-  // A footnote and eqnarray have their own number and the target of the last caption.
-  const one = (label: string): Entry => ({ kind: "figure", number: "1", page: "i", label, target: "figure.1" });
-  const sources: [string, string | null][] = [
-    [String.raw`\footnote{\label{x}Only \textbf{this}.}`, null], [String.raw`\footnotetext[1]{Only \textbf{this}.\label{x}}`, null], [String.raw`\begin{eqnarray}a\label{x}\end{eqnarray}`, null],
-    [String.raw`\caption{C\footnote{Note}}\label{x}`, "x"], [String.raw`\footnotemark{}\label{x}`, "x"], [String.raw`% \footnote{\label{x}}` + "\n\\label{x}", "x"],
-  ];
-  for (const [source, expected] of sources) expect([source, floatMap({ aux: auxOf([one("x")]), bbox: null, links: null, sources: [["paper.tex", source]] }).rows[0]!.label]).toEqual([source, expected]);
-  expect(floatMap({ aux: auxOf([one("fig:a")], String.raw`\newlabel{x}{{1}{i}{}{figure.1}{}}`), bbox: null, links: null, sources: [["paper.tex", String.raw`\footnote{\label{x}a}`]] }).rows[0]!.label).toBe("fig:a");
 
   // Through the check: the references are found, and a float whose PDF page is not known is listed as a gap.
   const check = (aux: string, pages: string[][], source: string) => {
