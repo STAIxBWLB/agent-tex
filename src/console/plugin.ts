@@ -91,22 +91,32 @@ function digests(list: unknown): Map<string, string> | null {
   return found.size ? found : null;
 }
 
+/** PDF digests by the name that `key` gives; null for a malformed digest or a name used twice, which identify nothing. */
+function named(list: unknown[], key: "path" | "name", lone: boolean): Map<string, string | null> {
+  const found = new Map<string, string | null>();
+  for (const pdf of list as ({ path?: unknown; name?: unknown; sha256?: unknown } | null)[]) {
+    const value = pdf?.[key];
+    if (typeof value !== "string" || !value) continue;
+    const name = lone ? "" : basename(value);
+    found.set(name, !found.has(name) && isDigest(pdf!.sha256) ? pdf!.sha256 : null);
+  }
+  return found;
+}
+
 /**
  * Whether the receipt names the PDFs of the last build. A build writes result.json before it replaces the PDFs, so after
  * a failed replacement the project still holds the PDFs, and the receipt, of an earlier build.
- * Only the PDFs are compared here; checkCurrent compares the source trees.
+ * One PDF that differs is enough for false; true needs every PDF on both sides. checkCurrent compares the source trees.
  * Several PDFs keep the names the container gave them, each its own; a single one may have any name (--out), but needs one.
  */
 function published(view: ProjectView): boolean | null {
-  const list: unknown = view.receipt?.outputs;
-  if (!Array.isArray(list)) return null;
-  const outputs: { path?: unknown; sha256: string }[] = view.result!.outputs;
-  const name = (value: unknown) => typeof value !== "string" || !value ? null : outputs.length === 1 ? "" : basename(value);
-  const have = new Map(list.map(output => [name(output?.name), output?.sha256 as unknown]));
-  if (list.length !== outputs.length || have.size !== list.length || ![...have.values()].every(isDigest)) return null;
-  const names = new Set(outputs.map(output => name(output.path)));
-  if (names.size !== outputs.length || names.has(null) || ![...names].every(path => have.has(path))) return null;
-  return outputs.every(output => have.get(name(output.path)) === output.sha256);
+  const outputs: unknown = view.result?.outputs, list: unknown = view.receipt?.outputs;
+  if (!Array.isArray(outputs) || !Array.isArray(list)) return null;
+  const lone = outputs.length === 1 && list.length === 1;
+  const built = named(outputs, "path", lone), have = named(list, "name", lone);
+  for (const [name, sha256] of built) if (sha256 && have.get(name) && have.get(name) !== sha256) return false;
+  return built.size > 0 && built.size === outputs.length && have.size === list.length && built.size === have.size
+    && [...built].every(([name, sha256]) => sha256 && have.get(name) === sha256) ? true : null;
 }
 
 /** Whether a report from before issue #61, which names no digest but the first, covered only this build's single PDF. */
@@ -121,7 +131,7 @@ function legacySingle(check: NonNullable<ProjectView["check"]>, output: { varian
 
 /**
  * Whether the check report belongs to the last build: it checked every PDF of that build (or is that failed build's report).
- * null when neither a match nor a difference can be established, such as a report of several PDFs from before issue #61.
+ * One known difference is enough for false, and true needs everything to match; otherwise it is null, such as for a report of several PDFs from before issue #61.
  */
 function checkCurrent(view: ProjectView): boolean | null {
   const { check, result } = view;
@@ -131,22 +141,21 @@ function checkCurrent(view: ProjectView): boolean | null {
   // The check, the last build and the PDFs in place belong together only when all three name one source tree.
   const trees = [check.sourceTreeSha256, result.sourceTreeSha256, view.receipt?.sourceTreeSha256];
   const sameTree = new Set(trees.filter(isDigest)).size > 1 ? false : trees.every(isDigest) || null;
-  const now = digests(result.outputs);
-  if (check.checked === undefined && now?.size === 1 && legacySingle(check, result.outputs[0]!, view.receipt)) {
-    // A receipt of several PDFs is from an earlier build, whatever its first one is.
-    // A definite difference from the receipt means the last build's PDF was not put in place.
-    const current = published(view);
-    if (current === false || sameTree === false || view.receipt?.outputs?.length !== 1 || check.pdfSha256 == null
-      || check.pdfSha256 !== currentPdf(view) || now.get(result.outputs[0]!.variant) !== check.pdfSha256) return false;
-    return current && sameTree;
-  }
   if (check.status === "build-failed" || sameTree === false) return false;
-  const then = Array.isArray(check.checked) && check.checked.every(pdf => typeof pdf?.complete === "boolean") ? digests(check.checked) : null;
-  if (!now) return null;
-  // Before the report's own list: an old report has none, and another PDF in place is a difference all the same.
   const same = published(view);
   if (same === false) return false;
-  if (!then) return null;
+  const now = digests(result.outputs);
+  if (!now) return null;
+  const then = Array.isArray(check.checked) && check.checked.every(pdf => typeof pdf?.complete === "boolean") ? digests(check.checked) : null;
+  if (!then) {
+    // Such a report names only its first PDF. When the last build did not make that one, the report is from another build.
+    const first = isDigest(check.pdfSha256) ? check.pdfSha256 : null;
+    if (first && ![...now.values()].includes(first)) return false;
+    if (check.checked !== undefined || now.size !== 1 || !legacySingle(check, result.outputs[0]!, view.receipt)) return null;
+    // A receipt of several PDFs is from an earlier build, whatever its first one is.
+    if ((view.receipt?.outputs?.length ?? 0) > 1) return false;
+    return first && same && sameTree ? true : null;
+  }
   for (const [variant, sha256] of now) if (then.has(variant) && then.get(variant) !== sha256) return false;
   return same && sameTree && now.size === then.size && [...now.keys()].every(variant => then.has(variant)) ? true : null;
 }

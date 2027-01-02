@@ -5,8 +5,8 @@ import { DEFAULT_FLOATS, floatFindings, type FloatChecks } from "./floats.ts";
 import { slideFindings } from "./slides.ts";
 // atex check (issue #5): a build with the check step, then host-side findings from the log, the raw PDF tool outputs and the sources.
 import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys, stripComments } from "../bib.ts";
 import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
 import { readBounded, type Config } from "../config.ts";
@@ -110,9 +110,9 @@ export function projectReader(root: string): (rel: string) => string | null {
   };
 }
 
-/** Whether an existing path leads to a file inside the project, links followed. */
+/** Whether a path leads to a regular file inside the project, links followed. */
 function inProject(root: string, rel: string): boolean {
-  try { return realpathSync(join(root, rel)).startsWith(realpathSync(root) + sep); } catch { return false; }
+  try { const path = realpathSync(join(root, rel)); return path.startsWith(realpathSync(root) + sep) && statSync(path).isFile(); } catch { return false; }
 }
 
 export function analyze(input: CheckInput): CheckReport {
@@ -272,11 +272,12 @@ export function analyze(input: CheckInput): CheckReport {
       const tex = input.read(file);
       if (tex === null) continue;
       for (const c of citeKeys(tex)) cites.push({ ...c, file });
-      for (const b of bibFiles(tex)) bibs.add(rel(b));
+      for (const b of bibFiles(tex)) bibs.add(isAbsolute(b) ? b : rel(b));
       for (const k of bibitemKeys(tex)) keys.set(k, { file, line: lineOf(tex, `\\bibitem`, k) });
     }
     for (const file of bibs) {
-      const bib = input.read(file);
+      // An absolute path names nothing in the project, even when the same path exists below its root.
+      const bib = isAbsolute(file) ? null : input.read(file);
       if (bib === null && input.unread?.has(file)) {
         add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} was not read, so citations were not compared with it; make it a readable file of at most ${SOURCE_MAX} bytes` });
         continue;
@@ -336,7 +337,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       const partial = new Set<string>();
       // A project file that is there but could not be read, such as one over SOURCE_MAX: the source checks skipped it.
       const unread = new Set<string>();
-      // Of these, the ones inside the project. A bibliography outside it keeps its findings as missing.
+      // Of these, the regular files inside the project. Any other bibliography keeps its findings as missing.
       const own = new Set<string>();
       const reader = projectReader(ctx.cfg.root);
       const source = (rel: string) => {

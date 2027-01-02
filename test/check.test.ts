@@ -169,6 +169,18 @@ test("#73: a cited bibliography over the read limit is reported as not read, nev
   const twice = await check({ "paper.tex": tex("refs,./refs"), "refs.bib": big });
   expect(twice.bib.map(f => f.slice(0, 2))).toEqual([["unused-bib-entry", "refs.bib"]]);
   expect(twice.incomplete.filter(f => f.endsWith("refs.bib"))).toEqual(["refs.bib"]);
+  // A link is an entry of its own in the snapshot, so it is reported under its own name.
+  const linked = project({ "paper.tex": tex("refs,copy"), "refs.bib": big });
+  symlinkSync(join(linked, "refs.bib"), join(linked, "copy.bib"));
+  const both = cli(linked, checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
+  await main(["check", "--json"], both.io);
+  expect(JSON.parse(both.out.join("")).incomplete.filter((f: string) => f.endsWith(".bib"))).toEqual(["refs.bib", "copy.bib"]);
+  // Neither an absolute path nor a folder is a bibliography that was not read, whatever is in the project under that name.
+  const resource = (path: string) => `\\documentclass{article}\\begin{document}\\cite{nowhere}\\addbibresource{${path}}\\end{document}\n`;
+  for (const [path, files] of [["/bib/refs.bib", { "bib/refs.bib": big }], ["refs", { "refs/refs.bib": "" }]] as const) {
+    const none = await check({ "paper.tex": resource(path), ...files });
+    expect(none.bib.map(f => f.slice(0, 2))).toEqual([["missing-input", path], ["unknown-cite-key", "paper.tex"]]);
+  }
   // A file next to the project is not in it, whatever its size and however the path is written.
   for (const path of ["../refs", "./../refs", "sub/../../refs", "link"]) {
     const root = project({ "paper/paper.tex": tex(path), "paper/atex.toml": path === "link" ? `[snapshot]\nextra = [{ path = "../shared", as = "shared" }]\n` : "", "paper/sub/x.txt": "", "refs.bib": PAPER["refs.bib"], "shared/refs.bib": PAPER["refs.bib"] });

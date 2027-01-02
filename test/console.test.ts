@@ -773,6 +773,10 @@ test("#73: an unknown tree digest hides neither another PDF nor two known trees 
     ["old report, receipt of another tree", { "check.json": d => { delete d.checked; }, "receipt.json": d => { d.sourceTreeSha256 = other; } }, false],
     ["old report, other PDF", { "check.json": d => { delete d.checked; }, "receipt.json": d => { d.outputs[1].sha256 = other; } }, false],
     ["result without a tree, receipt of another tree", { "result.json": d => { d.sourceTreeSha256 = ""; }, "receipt.json": d => { d.sourceTreeSha256 = other; } }, false],
+    ["receipt without a tree, other PDF and one more", { "receipt.json": d => { d.sourceTreeSha256 = ""; d.outputs[0].sha256 = other; d.outputs.push({ name: "paper-handout.pdf", sha256: other }); } }, false],
+    ["receipt with one more PDF", { "receipt.json": d => { d.outputs.push({ name: "paper-handout.pdf", sha256: other }); } }, null],
+    ["old report of a PDF that is gone", { "check.json": d => { delete d.checked; d.pdfSha256 = other; } }, false],
+    ["old report of a PDF that is gone, without a tree", { "check.json": d => { delete d.checked; d.sourceTreeSha256 = ""; d.pdfSha256 = other; } }, false],
     ["old report, no difference", { "check.json": d => { delete d.checked; } }, null],
   ];
   const s = await twoOutputs();
@@ -831,6 +835,7 @@ test("#61 AC2: a single-output report from before the checked list keeps its mea
     expect(await current({ ...legacy, sourceTreeSha256, pdfSha256: "0".repeat(64) })).toBe(false);
   }
   expect(await current({ ...legacy, sourceTreeSha256: "0".repeat(64) })).toBe(false);
+  expect(await current({ ...legacy, pdfSha256: undefined })).toBe(null);
   expect(await build({ ...legacy, incomplete: ["nav/paper.nav"] })).toMatchObject({ checkCurrent: true, checkNotice: `Some checks could not run. ${why("nav/paper.nav")}` });
   // A receipt with another digest is from an earlier build: the last one's PDF was not put in place.
   const receipt = join(path, "..", "receipt.json"), kept = readFileSync(receipt, "utf8"), other = JSON.parse(kept);
@@ -838,6 +843,8 @@ test("#61 AC2: a single-output report from before the checked list keeps its mea
   writeFileSync(receipt, JSON.stringify(other));
   expect(await current(legacy)).toBe(false);
   writeFileSync(receipt, JSON.stringify({ ...JSON.parse(kept), sourceTreeSha256: "" }));
+  expect(await current(legacy)).toBe(null);
+  rmSync(receipt);
   expect(await current(legacy)).toBe(null);
   writeFileSync(receipt, kept);
   // The same when that receipt is damaged and the last build's own digest is the only one left to differ.
