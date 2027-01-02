@@ -218,10 +218,15 @@ test("#71: a blocked apply shows its planned rows as pending and says nothing wa
   rmSync(join(h.root, ".codex/skills/tex"), { recursive: true });
   mkdirSync(join(h.root, ".codex/skills/tex"));
   writeFileSync(join(h.root, ".codex/skills/tex/SKILL.md"), "mine\n");
-  const settled = await human("all", "--apply");
+  const settled = await human("codex", "--apply");
   expect(settled.code).toBe(2);
-  expect(rows(settled.text)).toEqual(["✓ claude: unchanged", "✓ claude skill: unchanged", "✓ codex: unchanged", "✗ codex skill: refused"]);
+  expect(rows(settled.text)).toEqual(["✓ codex: unchanged", "✗ codex skill: refused"]);
   expect(settled.text.split(NOTHING)).toHaveLength(2);
+  // The report says so too, and only then.
+  expect((await h.run("codex", "--apply")).report).toMatchObject({ applied: false, blocked: true });
+  const inPlace = (await h.run("claude", "--apply")).report;
+  expect(inPlace).toMatchObject({ applied: false });
+  expect(inPlace).not.toHaveProperty("blocked");
   expect((await human("claude", "--undo")).code).toBe(0);
 
   // A compiled build that wrote the entry and refused only the link.
