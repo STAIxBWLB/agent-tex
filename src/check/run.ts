@@ -422,9 +422,9 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       const inside = realpathSync(ctx.cfg.root) + sep;
       const readSent = sentReader(ctx.sent, unread);
       const bytes = projectBytes(ctx.cfg.root);
-      const digests = new Map(ctx.sent.filter(e => e.size <= SOURCE_MAX).map(e => [e.name, e.sha256]));
+      const digests = new Map(ctx.sent.map(e => [e.name, e.sha256]));
       const raw = (rel: string): LockedFile => {
-        // A file that the build sent counts as it was sent. One over the limit stays a gap, as for the other checks.
+        // A file that the build sent counts as it was sent, whatever its size: its digest is known.
         const sha256 = digests.get(`src/${rel}`);
         if (sha256) return { sha256 };
         const data = bytes(rel);

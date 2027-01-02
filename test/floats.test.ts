@@ -189,8 +189,8 @@ test("#84: the float checks use the sources that the build sent, whatever change
     "check/paper.pdffonts.txt": "--- --- --- --- --- --- --- ---\n", "check/paper.bbox.html": '<page width="100" height="100"></page>'.repeat(5),
     "links/paper.json": JSON.stringify({ links: [{ page: 1, dest: "figure.1" }], dests: { "figure.1": 2, "figure.2": 4, "table.1": 3 } }),
   };
-  const run = async (args: string[], change: (root: string) => void, before: (root: string) => void = () => {}, files: Record<string, string> = {}, locked = "lockedFiles = []\n") => {
-    const root = project({ "paper.tex": doc, "body.tex": body, ...files, "atex.toml": '[snapshot]\nmaxBytes = 2000\n[check]\nblocking = []\n[venue]\n' + locked });
+  const run = async (args: string[], change: (root: string) => void, before: (root: string) => void = () => {}, files: Record<string, string> = {}, locked = "lockedFiles = []\n", maxBytes = 2000) => {
+    const root = project({ "paper.tex": doc, "body.tex": body, ...files, "atex.toml": `[snapshot]\nmaxBytes = ${maxBytes}\n[check]\nblocking = []\n[venue]\n${locked}` });
     before(root);
     const runner: Runner = async (_argv, consume) => {
       await consume(async () => {});
@@ -231,6 +231,13 @@ test("#84: the float checks use the sources that the build sent, whatever change
   const lock = async (text: string) => `lockedFiles = ["body.tex"]\nlockedSha256 = { "body.tex" = "${await sha256(encode.encode(text))}" }\n`;
   const lockedCodes = async (text: string) => (await run(["check"], put("body.tex", "later\n"), undefined, {}, await lock(text))).out.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "locked-file-modified");
   expect([await lockedCodes(body), await lockedCodes("later\n")]).toEqual([[], ["locked-file-modified"]]);
+  // #94: the same over the read limit, where only a source is listed as skipped.
+  const large = "%".repeat((8 << 20) + 1), copy = "template\n";
+  for (const [name, gaps] of [["style.sty", []], ["part.tex", ["part.tex"]]] as const) for (const [sent, codes] of [[large, ["locked-file-modified"]], [copy, []]] as const) {
+    const toml = `lockedFiles = ["${name}"]\nlockedSha256 = { "${name}" = "${await sha256(encode.encode(copy))}" }\n`;
+    const r = await run(["check"], put(name, copy), undefined, { [name]: sent }, toml, 20 << 20);
+    expect([name, sent.length, r.out.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "locked-file-modified"), r.out.incomplete.filter((x: string) => x === name)]).toEqual([name, sent.length, codes, sent === large ? [...gaps] : []]);
+  }
 
   // A source that changes: neither its old nor its new text is there to read.
   const changed = await run(["floats"], put("body.tex", "\\ref{fig:old}\n"));
@@ -393,8 +400,50 @@ test("#90: with destlabel the destinations have the names of the labels", () => 
   expect([odd.rows[0]!.pdfPage, odd.rows[0]!.firstRefPage]).toEqual([4, 3]);
   // Without the link data, the text search does not stand in for it.
   expect(floatMap({ aux, bbox, links: null, sources: [["paper.tex", "\\ref*{fig:overview}"]] })).toMatchObject({ placement: "unsupported", rows: [{ firstRefPage: null }, {}, {}] });
-  // The image leaves out a destination that is not ASCII; the entry on page 1 is still no reference.
+  // The image leaves out a destination that it cannot read; the entry on page 1 is still no reference.
   expect(rows([], { "Doc-Start": 1 })).toEqual(["links", "fig:overview", 2, null]);
+});
+
+test("#94: a renamed destination that the link data lacks is a gap, and its figure is not called unreferenced", () => {
+  const aux = AUX.replace(/figure\.1\}\{\}\}/, "$&\n\\hyper@newdestlabel{figure.1}{fig:overview}");
+  expect(aux).not.toBe(AUX);
+  const check = (source: string, links: unknown[], dests: Record<string, number>) => {
+    const files = new Map(Object.entries({ "aux/paper.aux": aux, "links/paper.json": JSON.stringify({ links, dests }) }).map(([name, value]) => [name, new TextEncoder().encode(value)]));
+    const cfg = { root: "/unused", main: "paper.tex", variants: [], check: { ...DEFAULT_CHECK }, floats: DEFAULT_FLOATS };
+    const report = analyze({ cfg, ok: true, log: "", files, read: () => source, texFiles: ["paper.tex"] });
+    return [report.incomplete.includes("float-placement"), report.findings.some(f => f.code === "float-unreferenced" && f.message.startsWith("fig:overview"))];
+  };
+  const others = { "figure.2": 4, "table.1": 3 };
+  for (const source of ["\\hyperref[fig:overview]{it}", "\\ref{fig:overview}", "none"]) expect([source, check(source, [], others)]).toEqual([source, [true, false]]);
+  // With the destination there, the absence of a link is an answer.
+  expect(check("none", [], { ...others, "fig:overview": 2 })).toEqual([false, true]);
+  // A known link is one, whether or not its destination is there.
+  expect(check("none", [{ page: 2, dest: "fig:overview" }], others)).toEqual([false, false]);
+});
+
+test("#94: labels are read as TeX reads them", () => {
+  // The names are those that pdfLaTeX writes to the .aux file for this source.
+  const source = String.raw`\begin{verbatim}
+\label{v} \ref{v}
+\end{verbatim}
+\begin{verbatim*} % \label{v} \end{verbatim}
+\end{verbatim*}\label{star}
+\url{https://a.b/c%20d} \label{url} \href{https://a.b/%7Ex}{t} \label{href} \href [pdfnewwindow]{a%b}{t} \nolinkurl{a%b} \path{a%b} \label{path} % \url{x} \label{v}
+\label{line
+   break} \label{com%ment
+   ment} \label{two  spaces} \label{a,b} \label%
+  {after}
+\ref{a,b} \autoref{a,b} \cref{com%
+  ment, after}
+\Cref{after,
+  line
+  break} \ref%
+  {star}`;
+  const { labels, refs } = scanSourceRefs([["paper.tex", source]]);
+  expect([...labels].map(([name, at]) => [name, at.line])).toEqual([["star", 5], ["url", 6], ["href", 6], ["path", 6], ["line break", 7], ["comment", 8], ["two spaces", 9], ["a,b", 9], ["after", 9]]);
+  expect([...refs].map(([name, at]) => [name, at.map(r => r.line)])).toEqual([["a,b", [11, 11]], ["comment", [11]], ["after", [11, 13]], ["line break", [13]], ["star", [15]]]);
+  // A comment does not start a verbatim block, and one that does not end hides nothing.
+  expect([...scanSourceRefs([["paper.tex", "% \\begin{verbatim}\n\\ref{x}\n\\end{verbatim}\n\\begin{verbatim}\n\\ref{y}"]]).refs.keys()]).toEqual(["x", "y"]);
 });
 
 test("#90: a link in the text is a reference, whatever command made it, and one in a list is not", () => {

@@ -687,7 +687,7 @@ test("#61 AC3: a source over the read limit leaves every PDF partly checked, and
   expect(await s.cli("check")).toBe(0);
   expect(await s.notice()).toBe(`Some checks could not run on: main, notes. ${why("chapter.tex")}`);
   expect(s.state.err).toContain("the source checks skipped chapter.tex");
-  // A locked file whose hash could not be computed is skipped too; one that differs was checked.
+  // A locked file that the build sent is compared whatever its size; one that it did not send is skipped over the limit.
   writeFileSync(join(s.root, "chapter.tex"), "Text.\n");
   const toml = readFileSync(join(s.root, "atex.toml"), "utf8");
   writeFileSync(join(s.root, "atex.toml"), `${toml}lockedFiles = ["style.sty"]\n[venue.lockedSha256]\n"style.sty" = "${"0".repeat(64)}"\n`);
@@ -695,6 +695,9 @@ test("#61 AC3: a source over the read limit leaves every PDF partly checked, and
   await s.cli("check");
   expect(await s.notice()).toBeUndefined();
   writeFileSync(join(s.root, "style.sty"), "%".repeat((8 << 20) + 1));
+  await s.cli("check");
+  expect(await s.notice()).toBeUndefined();
+  writeFileSync(join(s.root, ".atexignore"), "style.sty\n");
   await s.cli("check");
   expect(await s.notice()).toBe(`Some checks could not run on: main, notes. ${why("style.sty")}`);
   expect(s.state.err).toContain("the source checks skipped style.sty");
