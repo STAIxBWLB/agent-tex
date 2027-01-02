@@ -777,6 +777,7 @@ test("#73: an unknown tree digest hides neither another PDF nor two known trees 
     ["receipt with one more PDF", { "receipt.json": d => { d.outputs.push({ name: "paper-handout.pdf", sha256: other }); } }, null],
     ["old report of a PDF that is gone", { "check.json": d => { delete d.checked; d.pdfSha256 = other; } }, false],
     ["old report of a PDF that is gone, without a tree", { "check.json": d => { delete d.checked; d.sourceTreeSha256 = ""; d.pdfSha256 = other; } }, false],
+    ["one damaged entry, another PDF under the other", { "check.json": d => { delete d.checked[0].complete; d.checked[1].sha256 = other; } }, false],
     ["old report, no difference", { "check.json": d => { delete d.checked; } }, null],
   ];
   const s = await twoOutputs();
@@ -788,6 +789,13 @@ test("#73: an unknown tree digest hides neither another PDF nor two known trees 
     for (const [file, data] of kept) writeFileSync(s.last(file), data);
   }
   expect(await s.current()).toBe(true);
+  // Without the last build's result, the check and the receipt can still show a difference, but never a match.
+  rmSync(s.last("result.json"));
+  expect(await s.current()).toBe(null);
+  s.edit("receipt.json", data => { data.sourceTreeSha256 = other; });
+  expect(await s.current()).toBe(false);
+  s.edit("check.json", data => { data.status = "build-failed"; });
+  expect(await s.current()).toBe(null);
 });
 
 test("#61 AC2: a report of two PDFs from before the checked list stays unknown when only one is built now", async () => {

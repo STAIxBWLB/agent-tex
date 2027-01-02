@@ -91,17 +91,18 @@ function digests(list: unknown): Map<string, string> | null {
   return found.size ? found : null;
 }
 
-/** PDF digests by the name that `key` gives; null for a malformed digest or a name used twice, which identify nothing. */
-function named(list: unknown[], key: "path" | "name", lone: boolean): Map<string, string | null> {
+/** PDF digests by the name that `name` gives; null for a malformed digest or a name used twice, which identify nothing. */
+function named(list: unknown, name: (pdf: { path?: unknown; name?: unknown; variant?: unknown }) => unknown): Map<string, string | null> {
   const found = new Map<string, string | null>();
-  for (const pdf of list as ({ path?: unknown; name?: unknown; sha256?: unknown } | null)[]) {
-    const value = pdf?.[key];
-    if (typeof value !== "string" || !value) continue;
-    const name = lone ? "" : basename(value);
-    found.set(name, !found.has(name) && isDigest(pdf!.sha256) ? pdf!.sha256 : null);
+  for (const pdf of Array.isArray(list) ? list : []) {
+    const key = pdf ? name(pdf) : null;
+    if (typeof key === "string") found.set(key, !found.has(key) && isDigest(pdf.sha256) ? pdf.sha256 : null);
   }
   return found;
 }
+
+/** Whether two such lists give one name different digests. Entries that identify nothing are passed over. */
+const differ = (a: Map<string, string | null>, b: Map<string, string | null>) => [...a].some(([name, sha256]) => sha256 && b.get(name) && b.get(name) !== sha256);
 
 /**
  * Whether the receipt names the PDFs of the last build. A build writes result.json before it replaces the PDFs, so after
@@ -113,8 +114,9 @@ function published(view: ProjectView): boolean | null {
   const outputs: unknown = view.result?.outputs, list: unknown = view.receipt?.outputs;
   if (!Array.isArray(outputs) || !Array.isArray(list)) return null;
   const lone = outputs.length === 1 && list.length === 1;
-  const built = named(outputs, "path", lone), have = named(list, "name", lone);
-  for (const [name, sha256] of built) if (sha256 && have.get(name) && have.get(name) !== sha256) return false;
+  const file = (value: unknown) => typeof value !== "string" || !value ? null : lone ? "" : basename(value);
+  const built = named(outputs, pdf => file(pdf.path)), have = named(list, pdf => file(pdf.name));
+  if (differ(built, have)) return false;
   return built.size > 0 && built.size === outputs.length && have.size === list.length && built.size === have.size
     && [...built].every(([name, sha256]) => sha256 && have.get(name) === sha256) ? true : null;
 }
@@ -136,14 +138,15 @@ function legacySingle(check: NonNullable<ProjectView["check"]>, output: { varian
 function checkCurrent(view: ProjectView): boolean | null {
   const { check, result } = view;
   if (!check) return false;
-  if (!result) return null;
-  if (result.status !== "ok") return result.buildId != null && check.buildId === result.buildId;
+  if (result && result.status !== "ok") return result.buildId != null && check.buildId === result.buildId;
   // The check, the last build and the PDFs in place belong together only when all three name one source tree.
-  const trees = [check.sourceTreeSha256, result.sourceTreeSha256, view.receipt?.sourceTreeSha256];
+  const trees = [check.sourceTreeSha256, result?.sourceTreeSha256, view.receipt?.sourceTreeSha256];
   const sameTree = new Set(trees.filter(isDigest)).size > 1 ? false : trees.every(isDigest) || null;
+  // Without the last build's result, a failed check may still be that build's.
+  if (!result) return check.status !== "build-failed" && sameTree === false ? false : null;
   if (check.status === "build-failed" || sameTree === false) return false;
   const same = published(view);
-  if (same === false) return false;
+  if (same === false || differ(named(result.outputs, pdf => pdf.variant), named(check.checked, pdf => pdf.variant))) return false;
   const now = digests(result.outputs);
   if (!now) return null;
   const then = Array.isArray(check.checked) && check.checked.every(pdf => typeof pdf?.complete === "boolean") ? digests(check.checked) : null;
@@ -156,7 +159,6 @@ function checkCurrent(view: ProjectView): boolean | null {
     if ((view.receipt?.outputs?.length ?? 0) > 1) return false;
     return first && same && sameTree ? true : null;
   }
-  for (const [variant, sha256] of now) if (then.has(variant) && then.get(variant) !== sha256) return false;
   return same && sameTree && now.size === then.size && [...now.keys()].every(variant => then.has(variant)) ? true : null;
 }
 

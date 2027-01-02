@@ -110,9 +110,9 @@ export function projectReader(root: string): (rel: string) => string | null {
   };
 }
 
-/** Whether a path leads to a regular file inside the project, links followed. */
-function inProject(root: string, rel: string): boolean {
-  try { const path = realpathSync(join(root, rel)); return path.startsWith(realpathSync(root) + sep) && statSync(path).isFile(); } catch { return false; }
+/** The real path of a regular file, links followed; null when there is none. */
+function realFile(path: string): string | null {
+  try { const real = realpathSync(path); return statSync(real).isFile() ? real : null; } catch { return null; }
 }
 
 export function analyze(input: CheckInput): CheckReport {
@@ -272,12 +272,12 @@ export function analyze(input: CheckInput): CheckReport {
       const tex = input.read(file);
       if (tex === null) continue;
       for (const c of citeKeys(tex)) cites.push({ ...c, file });
-      for (const b of bibFiles(tex)) bibs.add(isAbsolute(b) ? b : rel(b));
+      for (const b of bibFiles(tex)) bibs.add(isAbsolute(b) ? join(b) : rel(b));
       for (const k of bibitemKeys(tex)) keys.set(k, { file, line: lineOf(tex, `\\bibitem`, k) });
     }
     for (const file of bibs) {
-      // An absolute path names nothing in the project, even when the same path exists below its root.
-      const bib = isAbsolute(file) ? null : input.read(file);
+      // Decided on the path as written: the container has no such file, even when the host finds one by that path.
+      const bib = isAbsolute(file) || file.startsWith("../") ? null : input.read(file);
       if (bib === null && input.unread?.has(file)) {
         add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} was not read, so citations were not compared with it; make it a readable file of at most ${SOURCE_MAX} bytes` });
         continue;
@@ -337,12 +337,13 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       const partial = new Set<string>();
       // A project file that is there but could not be read, such as one over SOURCE_MAX: the source checks skipped it.
       const unread = new Set<string>();
-      // Of these, the regular files inside the project. Any other bibliography keeps its findings as missing.
+      // Of these, the ones really inside the project. A bibliography linked from elsewhere keeps its findings as missing.
       const own = new Set<string>();
       const reader = projectReader(ctx.cfg.root);
       const source = (rel: string) => {
         const text = reader(rel);
-        if (text === null && existsSync(join(ctx.cfg.root, rel))) { unread.add(rel); if (inProject(ctx.cfg.root, rel)) own.add(rel); }
+        const path = text === null ? realFile(join(ctx.cfg.root, rel)) : null;
+        if (path) { unread.add(rel); if (path.startsWith(realpathSync(ctx.cfg.root) + sep)) own.add(rel); }
         return text;
       };
       const bytes = projectBytes(ctx.cfg.root);

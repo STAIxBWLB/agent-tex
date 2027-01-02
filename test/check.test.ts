@@ -180,14 +180,20 @@ test("#73: a cited bibliography over the read limit is reported as not read, nev
   for (const [path, files] of [["/bib/refs.bib", { "bib/refs.bib": big }], ["refs", { "refs/refs.bib": "" }]] as const) {
     const none = await check({ "paper.tex": resource(path), ...files });
     expect(none.bib.map(f => f.slice(0, 2))).toEqual([["missing-input", path], ["unknown-cite-key", "paper.tex"]]);
+    expect([none.incomplete.filter(f => f.startsWith(path)), none.err]).toEqual([[], expect.not.stringContaining("skipped")]);
   }
-  // A file next to the project is not in it, whatever its size and however the path is written.
-  for (const path of ["../refs", "./../refs", "sub/../../refs", "link"]) {
-    const root = project({ "paper/paper.tex": tex(path), "paper/atex.toml": path === "link" ? `[snapshot]\nextra = [{ path = "../shared", as = "shared" }]\n` : "", "paper/sub/x.txt": "", "refs.bib": PAPER["refs.bib"], "shared/refs.bib": PAPER["refs.bib"] });
+  // Two spellings of one absolute path are one path too, also for a main file in a folder.
+  const nested = cli(project({ "ch/paper.tex": "\\documentclass{article}\\begin{document}\\addbibresource{/bib/refs.bib}\\addbibresource{/bib/./refs.bib}\\end{document}\n", "atex.toml": 'main = "ch/paper.tex"\n' }), checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
+  await main(["check", "--json"], nested.io);
+  expect(JSON.parse(nested.out.join("")).findings.filter((f: { code: string }) => f.code === "missing-input").map((f: { file: string }) => f.file)).toEqual(["/bib/refs.bib"]);
+  // A file next to the project is not in it, whatever its size and however the path is written, even through the project's own folder.
+  for (const path of ["../refs", "./../refs", "sub/../../refs", "../paper/big", "link"]) {
+    const root = project({ "paper/paper.tex": tex(path), "paper/atex.toml": path === "link" ? `[snapshot]\nextra = [{ path = "../shared", as = "shared" }]\n` : "", "paper/sub/x.txt": "", "paper/big.bib": path.endsWith("big") ? big : "", "refs.bib": PAPER["refs.bib"], "shared/refs.bib": PAPER["refs.bib"] });
     if (path === "link") symlinkSync(join(root, "shared", "refs.bib"), join(root, "paper", "link.bib"));
     const outside = cli(join(root, "paper"), checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
     await main(["check", "--json"], outside.io);
     expect([path, JSON.parse(outside.out.join("")).findings.map((f: { code: string }) => f.code)]).toEqual([path, expect.arrayContaining(["missing-input", "unknown-cite-key"])]);
+    if (path !== "link") expect(outside.err.join("")).not.toContain("skipped");
   }
 });
 
