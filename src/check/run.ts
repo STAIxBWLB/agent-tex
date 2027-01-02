@@ -93,8 +93,9 @@ export function sentReader(entries: Entry[], unread: Set<string>): (name: string
     if (!entry) return null;
     try {
       // The digest decides, so a file that an editor saved again unchanged, as a new file, is still the one that was sent.
+      // Its path was resolved when it was sent; a folder in it that has become a link could lead out of the project.
       const { dev, ino } = lstatSync(entry.path);
-      const data = entry.size <= SOURCE_MAX ? readEntry({ ...entry, dev, ino }) : null;
+      const data = entry.size <= SOURCE_MAX && realpathSync(entry.path) === entry.path ? readEntry({ ...entry, dev, ino }) : null;
       if (data && createHash("sha256").update(data).digest("hex") === entry.sha256) return dec.decode(data);
     } catch { /* named in unread */ }
     unread.add(label(name));

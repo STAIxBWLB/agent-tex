@@ -161,8 +161,8 @@ test("#84: the float checks use the sources that the build sent, whatever change
     "check/paper.pdffonts.txt": "--- --- --- --- --- --- --- ---\n", "check/paper.bbox.html": '<page width="100" height="100"></page>'.repeat(5),
     "links/paper.json": JSON.stringify({ links: [{ page: 1, dest: "figure.1" }], dests: { "figure.1": 2, "figure.2": 4, "table.1": 3 } }),
   };
-  const run = async (args: string[], change: (root: string) => void, before: (root: string) => void = () => {}) => {
-    const root = project({ "paper.tex": doc, "body.tex": body, "atex.toml": '[snapshot]\nmaxBytes = 2000\n[check]\nblocking = []\n[venue]\nlockedFiles = []\n' });
+  const run = async (args: string[], change: (root: string) => void, before: (root: string) => void = () => {}, files: Record<string, string> = {}) => {
+    const root = project({ "paper.tex": doc, "body.tex": body, ...files, "atex.toml": '[snapshot]\nmaxBytes = 2000\n[check]\nblocking = []\n[venue]\nlockedFiles = []\n' });
     before(root);
     const runner: Runner = async (_argv, consume) => {
       await consume(async () => {});
@@ -209,6 +209,13 @@ test("#84: the float checks use the sources that the build sent, whatever change
   const relinked = await run(["floats"], root => { rmSync(join(root, "body.tex")); put("body.tex", "no reference\n")(root); },
     root => { renameSync(join(root, "body.tex"), join(root, "body.inc")); symlinkSync("body.inc", join(root, "body.tex")); });
   expect([refs(relinked), relinked.err]).toEqual([[{ file: "body.tex", line: 1 }], ""]);
+  // The same bytes, but by way of a folder that now leads out of the project.
+  const shared = project({ "part.tex": "See \\ref{fig:old}.\n" });
+  const moved = (root: string) => { rmSync(join(root, "parts"), { recursive: true }); symlinkSync(shared, join(root, "parts")); };
+  const part = { "parts/part.tex": "See \\ref{fig:old}.\n" };
+  expect((await run(["floats"], () => {}, undefined, part)).out.rows[1].refs).toEqual([{ file: "parts/part.tex", line: 1 }]);
+  const outside = await run(["floats"], moved, undefined, part);
+  expect([outside.out.rows[1].refs, outside.err.includes("skipped parts/part.tex")]).toEqual([[], true]);
   // The reference may be in the skipped file, so its absence is no finding.
   const unsure = await run(["check"], put("body.tex", "Now \\ref{fig:overview}.\n"));
   expect([unsure.code, unreferenced(unsure), unsure.out.incomplete]).toEqual([0, [], ["body.tex"]]);
