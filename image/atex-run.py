@@ -411,8 +411,8 @@ def synctex_file(cwd, name):
 def synctex_boxes(path, wanted):
     """The horizontal boxes of the wanted pages: {page: [(left, top, right, bottom, file, files of the text in it)]}, in PDF
     points from the top left of the page; the file is None when SyncTeX does not name it. Raises ValueError for anything but SyncTeX version 1 at the usual magnification."""
-    files, found, page, stack, inside = {}, {}, None, [], False
-    outer = []  # a form can lie between two sheets or, as another sheet or not, inside one
+    files, found, page, stack, boxes, inside = {}, {}, None, [], [], False
+    outer = []  # a form can lie between two sheets or inside one
     last = ""  # with -synctex=9, "=" repeats the last written vertical coordinate of any record, also of the page before
     header = {"Magnification": 1000, "Unit": 1, "X Offset": 0, "Y Offset": 0}
     size = 0
@@ -424,12 +424,15 @@ def synctex_boxes(path, wanted):
             line = raw.decode("utf-8", "replace").rstrip("\n")
             kind = line[:1]
             if kind and kind in "{<":
-                outer.append((page, stack, inside))
-                page, stack, inside = int(line[1:]) if kind == "{" else None, [], True
+                outer.append((page, stack, boxes, inside))
+                page, stack, boxes, inside = int(line[1:]) if kind == "{" else None, [], [], True
                 if page not in wanted:
                     page = None
             elif kind and kind in "}>":
-                page, stack, inside = outer.pop()
+                # LuaTeX writes a form as a sheet too, with the number of the next page at its start and of the last one at its end.
+                if page is not None and line[1:] == str(page):
+                    found.setdefault(page, []).extend(boxes)
+                page, stack, boxes, inside = outer.pop()
             elif not inside:
                 key, _, rest = line.partition(":")
                 if key == "Input":
@@ -453,13 +456,13 @@ def synctex_boxes(path, wanted):
             elif kind and kind in ")]" and page is not None:
                 box = stack.pop()
                 if kind == ")":
-                    found.setdefault(page, []).append(box[1:])
+                    boxes.append(box[1:])
     if header["Magnification"] != 1000:
         raise ValueError("the document is magnified")
     scale = header["Unit"] * 72 / 72.27 / 65536
     dx, dy = header["X Offset"], header["Y Offset"]
     return {n: [((l + dx) * scale, (t + dy) * scale, (r + dx) * scale, (b + dy) * scale, files.get(tag), {files[x] for x in text if x in files})
-                for l, t, r, b, tag, text in boxes] for n, boxes in found.items()}
+                for l, t, r, b, tag, text in sheet] for n, sheet in found.items()}
 
 
 def mark_list_links(links, spots, cwd, name):

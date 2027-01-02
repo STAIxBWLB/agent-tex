@@ -62,7 +62,7 @@ export function parseAux(input: string): ParsedAux {
   const renamed = new Map<string, string>();
   for (const m of input.matchAll(/\\hyper@newdestlabel\s*(?=\{)/g)) {
     const [anchor, name] = args(input, m.index! + m[0].length, 2);
-    if (anchor && name) renamed.set(anchor.trim(), name.trim());
+    if (anchor && name) renamed.set(anchor.trim(), name);
   }
   return { floats, labels, renamed };
 }

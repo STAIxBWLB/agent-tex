@@ -380,7 +380,15 @@ test("#90: with destlabel the destinations have the names of the labels", () => 
   };
   expect(rows([{ page: 1, dest: "fig:overview", list: true }], { "fig:overview": 4 })).toEqual(["links", "fig:overview", 4, null]);
   expect(rows([{ page: 1, dest: "fig:overview", list: true }, { page: 3, dest: "fig:overview" }], { "fig:overview": 4 })).toEqual(["links", "fig:overview", 4, 3]);
-  // A parenthesis at the end is a part of the name.
+  // A list entry without a target gets its anchor from the label.
+  const bare = { aux: aux.replace("}{2}{figure.1}\\contentsline", "}{2}{}\\contentsline"), bbox, sources: [["paper.tex", "\\ref{fig:overview}"]] as [string, string][] };
+  expect(bare.aux).not.toBe(aux);
+  for (const [found, page] of [[[{ page: 3, dest: "fig:overview" }], 3], [[], null]] as const) {
+    expect(floatMap({ ...bare, links: JSON.stringify({ links: found, dests: { "fig:overview": 4 } }) })).toMatchObject({ placement: "links", rows: [{ pdfPage: 4, firstRefPage: page }, {}, {}] });
+  }
+  // A space or a parenthesis at the end is a part of the name.
+  const spaced = floatMap({ aux: aux.replace("{figure.1}{fig:overview}", "{figure.1}{plot }"), bbox, links: JSON.stringify({ links: [{ page: 1, dest: "plot" }, { page: 3, dest: "plot " }], dests: { plot: 2, "plot ": 4 } }), sources: [] });
+  expect([spaced.rows[0]!.label, spaced.rows[0]!.pdfPage, spaced.rows[0]!.firstRefPage]).toEqual(["fig:overview", 4, 3]);
   const odd = floatMap({ aux: aux.replaceAll("fig:overview", "fig:plot(a)"), bbox, links: JSON.stringify({ links: [{ page: 3, dest: "fig:plot(a)" }, { page: 1, dest: "fig:plot(a" }], dests: { "fig:plot(a)": 4 } }), sources: [] });
   expect([odd.rows[0]!.pdfPage, odd.rows[0]!.firstRefPage]).toEqual([4, 3]);
   // Without the link data, the text search does not stand in for it.
@@ -392,6 +400,12 @@ test("#90: with destlabel the destinations have the names of the labels", () => 
 test("#90: \\hyperref counts as a reference with a label, not with a URL", () => {
   const scan = scanSourceRefs([["a.tex", ["\\hyperref[fig:a]{the \\ref{fig:b}}", "\\hyperref [ fig:a, b ] {text} \\hyperref[{fig:a}]{text}", "\\hyperref{fig:url}{fig:c}{fig:d}{text}", "% \\hyperref[fig:e]{x}", "\\hyperref[]{x} \\hyperrefx[fig:f]{x}"].join("\n")]]);
   expect([...scan.refs]).toEqual([["fig:a", [{ file: "a.tex", line: 1 }, { file: "a.tex", line: 2 }]], ["fig:b", [{ file: "a.tex", line: 1 }]], ["fig:a, b", [{ file: "a.tex", line: 2 }]]]);
+});
+
+test("#90: a comment in a label joins the lines around it", () => {
+  const scan = scanSourceRefs([["a.tex", "\\hyperref[fig:system-% a comment\n  architecture]{x}\n\\cref{fig:a,% b\r\n  fig:b-%\n\tc} \\label{tab:% x\none} \\ref% y\n{fig:d e}"]]);
+  expect([...scan.refs].map(([name, at]) => [name, at[0]!.line])).toEqual([["fig:system-architecture", 1], ["fig:a", 3], ["fig:b-c", 3], ["fig:d e", 6]]);
+  expect([...scan.labels.keys()]).toEqual(["tab:one"]);
 });
 
 test("#90: each sent source is read once, so a later change neither adds a gap nor a second answer", async () => {

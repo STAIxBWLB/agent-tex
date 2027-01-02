@@ -56,15 +56,17 @@ export function floatMap(input: FloatMapInput): FloatMap {
   const links = parseLinks(input.links);
   const parsedPages = input.bbox === null ? [] : bboxPages(input.bbox);
   // A renamed destination shows that the PDF has links. The text search never stands in for them, whatever is missing: it would count a list entry as a reference.
-  const renamed = parsed.floats.some(f => f.anchor !== null && parsed.renamed.has(f.anchor));
-  const usableLinkAnchor = links !== null && (renamed || parsed.floats.some(f => f.anchor !== null && destinationPage(links, f.anchor) !== null));
+  const floats = parsed.floats.map(f => {
+    const label = f.anchor ? parsed.labels.find(l => l.anchor === f.anchor)?.name ?? null : plainLabel(f, parsed);
+    return { f, label, anchor: f.anchor ?? parsed.labels.find(l => l.name === label)?.anchor ?? null };
+  });
+  const renamed = floats.some(({ anchor }) => anchor !== null && parsed.renamed.has(anchor));
+  const usableLinkAnchor = links !== null && (renamed || floats.some(({ anchor }) => anchor !== null && destinationPage(links, anchor) !== null));
   const pages = parsedPages.length > 0 ? parsedPages : null;
   const placement: FloatMap["placement"] = usableLinkAnchor ? "links" : pages && !renamed ? "text" : "unsupported";
-  const rows: FloatRow[] = parsed.floats.map(f => {
-    const label = f.anchor ? parsed.labels.find(l => l.anchor === f.anchor)?.name ?? null : plainLabel(f, parsed);
+  const rows: FloatRow[] = floats.map(({ f, label, anchor }) => {
     const source = label ? scanned.labels.get(label) ?? null : null;
     const refs = label ? scanned.refs.get(label) ?? [] : [];
-    const anchor = f.anchor ?? parsed.labels.find(l => l.name === label)?.anchor ?? null;
     const dest = anchor && (parsed.renamed.get(anchor) ?? anchor);
     const refPages: number[] = [];
     if (placement === "text" && pages) {
