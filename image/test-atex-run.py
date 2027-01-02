@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -222,8 +223,9 @@ def list_links_ok():
     cases = {
         "marked": (lines, "INPUT p.lof", 1, marked),
         "no list": (lines, "INPUT p.tex\nINPUT p.ptc", 1, ["ref"] * 9),
-        "a list only written": (lines, "OUTPUT p.lof", 1, ["ref"] * 9),
+        "a list only written": (lines, "INPUT p.tex\nOUTPUT p.lof", 1, ["ref"] * 9),
         "no recorder file": (lines, None, 1, marked),
+        "an empty recorder file": (lines, "", 1, marked),
         "a recorder file over the limit": (lines, "INPUT p.tex\n" * 20, 1, marked),
         "older than the .aux file": (lines, "INPUT ./p.lof", -1, unknown),
         "no file": (None, "INPUT p.lof", 1, unknown),
@@ -252,6 +254,49 @@ def list_links_ok():
             print(f"FAIL list links, {label}: {got!r}")
     if ok:
         print("ok   links of a list of figures, by the file of the text around them")
+    return ok
+
+
+def forced_run_ok():
+    """An old cache without a SyncTeX file gets one forced latexmk run, unless its recorder file rules out a list (issue #77)."""
+    job = {"v": 1, "main": "a.tex", "check": True}
+    cases = {
+        "a list": (job, "INPUT a.lof", True, [True, False]),
+        "a list and a latexmkrc": ({**job, "latexmkrc": True}, "INPUT a.lof", True, [True, False]),
+        "no recorder file": (job, None, True, [True, False]),
+        "no list": (job, "INPUT a.tex", True, [False, False]),
+        "no check": ({**job, "check": False}, "INPUT a.lof", True, [False, False]),
+        "no PDF yet": (job, "INPUT a.lof", False, [False, False]),
+    }
+    ok = True
+    for label, (wanted, fls, pdf, want) in cases.items():
+        with tempfile.TemporaryDirectory() as work:
+            use(work)
+            os.makedirs(atex_run.SRC)
+            for name, text in (("a.fls", fls), ("a.pdf", "%PDF" if pdf else None)):
+                if text is not None:
+                    with open(os.path.join(atex_run.SRC, name), "w") as f:
+                        f.write(text)
+            got = []
+
+            def latexmk(cmd, **_kwargs):
+                got.append("-g" in cmd)
+                return subprocess.CompletedProcess(cmd, 1)  # the run itself is not the subject
+
+            for _ in want:
+                out = io.TextIOWrapper(io.BytesIO())
+                with patch.object(atex_run.subprocess, "run", latexmk), patch.object(sys, "stdout", out), patch.object(sys, "stderr", sys.__stderr__):
+                    stdin = sys.stdin
+                    sys.stdin = io.TextIOWrapper(io.BytesIO(tar((".atex/job.json", json.dumps(wanted).encode(), "file"), ("src/a.tex", b"x", "file"))))
+                    try:
+                        atex_run.main()
+                    finally:
+                        sys.stdin = stdin
+        if got != want:
+            ok = False
+            print(f"FAIL forced run, {label}: {got!r}")
+    if ok:
+        print("ok   one forced run in an old cache")
     return ok
 
 
@@ -294,6 +339,7 @@ def main():
     failures += not beamer_sheet_ok()
     failures += not qpdf_links_ok()
     failures += not list_links_ok()
+    failures += not forced_run_ok()
     failures += not float_sheet_ok()
     atex_run.INPUT_ENTRIES_MAX = 2
     code, err = run(tar((".atex/job.json", JOB, "file"), ("src/a.tex", b"x", "file"), ("src/b.tex", b"x", "file")))

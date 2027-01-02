@@ -392,9 +392,10 @@ def reads_list(cwd, name):
             data = f.read(OUTPUT_MAX["fls"] + 1)
     except OSError:
         return None
-    if any(line.startswith("INPUT ") and LIST_FILE.search(line) for line in data.decode("utf-8", "replace").splitlines()):
+    inputs = [line for line in data.decode("utf-8", "replace").splitlines() if line.startswith("INPUT ")]
+    if any(LIST_FILE.search(line) for line in inputs):
         return True
-    return None if len(data) > OUTPUT_MAX["fls"] else False
+    return False if inputs and len(data) <= OUTPUT_MAX["fls"] else None
 
 
 def synctex_file(cwd, name):
@@ -788,7 +789,7 @@ def main():
         if synctex_file(cwd, name):
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tried)
-        elif job.get("check") and before is not None and reads_list(cwd, name) and not os.path.lexists(tried):
+        elif job.get("check") and before is not None and reads_list(cwd, name) is not False and not os.path.lexists(tried):
             os.close(os.open(tried, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
             cmd.append("-g")
         cmd.append(posixpath.basename(main_tex))
