@@ -520,6 +520,11 @@ def qpdf_links(data, spots=None):
     def text_name(raw):
         if isinstance(raw, str) and raw.startswith("u:"):
             return raw[2:]
+        if isinstance(raw, str) and raw.startswith("b:"):  # a label that is not ASCII: TeX writes its UTF-8 bytes
+            try:
+                return bytes.fromhex(raw[2:]).decode("utf-8")
+            except ValueError:
+                return None
         return None
 
     def media_box(node):
