@@ -209,6 +209,11 @@ test("#84: the float checks use the sources that the build sent, whatever change
   const relinked = await run(["floats"], root => { rmSync(join(root, "body.tex")); put("body.tex", "no reference\n")(root); },
     root => { renameSync(join(root, "body.tex"), join(root, "body.inc")); symlinkSync("body.inc", join(root, "body.tex")); });
   expect([refs(relinked), relinked.err]).toEqual([[{ file: "body.tex", line: 1 }], ""]);
+  // The same for a link to a folder that now points to another one.
+  const old = { "archive/old/part.tex": "See \\ref{fig:old}.\n", "archive/new/part.tex": "no reference\n" };
+  const turned = await run(["floats"], root => { rmSync(join(root, "parts")); symlinkSync("archive/new", join(root, "parts")); },
+    root => symlinkSync("archive/old", join(root, "parts")), old);
+  expect([turned.out.rows[1].refs.map((r: { file: string }) => r.file), turned.err]).toEqual([["archive/old/part.tex", "parts/part.tex"], ""]);
   // The same bytes, but by way of a folder that now leads out of the project.
   const shared = project({ "part.tex": "See \\ref{fig:old}.\n" });
   const moved = (root: string) => { rmSync(join(root, "parts"), { recursive: true }); symlinkSync(shared, join(root, "parts")); };
