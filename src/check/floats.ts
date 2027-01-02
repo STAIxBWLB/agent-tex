@@ -23,7 +23,6 @@ export function floatFindings(map: FloatMap, config: FloatChecks, aux: string, b
     const name = row.label ?? `${row.kind} ${row.number}`;
     const where = { file: row.source?.file ?? null, line: row.source?.line ?? null, page: row.pdfPage };
     if (!row.label || !row.refs.length) findings.push({ code: "float-unreferenced", ...where, message: `${name} has no source reference; add a label or refer to it from the text` });
-    if (map.placement === "unsupported") continue;
     if (row.pdfPage !== null && row.firstRefPage !== null && Math.abs(row.pdfPage - row.firstRefPage) > config.maxDistance) {
       findings.push({ code: "float-far-from-reference", ...where, message: `${name} is on PDF page ${row.pdfPage}, first referenced on PDF page ${row.firstRefPage}; move it nearer its reference or adjust [floats] maxDistance` });
     }

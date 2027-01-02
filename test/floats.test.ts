@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CHECK } from "../src/check/codes.ts";
+import { DEFAULT_FLOATS, floatFindings } from "../src/check/floats.ts";
 import { analyze } from "../src/check/run.ts";
 import { main, type Io } from "../src/cli.ts";
 import type { Runner } from "../src/executor/docker.ts";
@@ -233,7 +234,26 @@ test("#77: a comment after an escaped percent is still a comment", () => {
   const refs = (source: string) => (scanSourceRefs([["paper.tex", source]]).refs.get("x") ?? []).map(r => r.line);
   const cases: [string, number[]][] = [
     [String.raw`5\% of it. % See \ref{x}.`, []], [String.raw`5\% of it, see \ref{x}.`, [1]], [String.raw`a\\% \ref{x}`, []], [String.raw`a\\\% \ref{x}`, [1]],
+    [String.raw`5\% is \verb|95% CI| in \ref{x}`, [1]], [String.raw`\verb*+%+ \ref{x} % \ref{x}`, [1]], [String.raw`\verbatiminput{a} % \ref{x}`, []],
     [String.raw`5\% and 6\% % \ref{x}` + "\n\\ref{x}", [2]],
   ];
   for (const [source, lines] of cases) expect([source, refs(source)]).toEqual([source, lines]);
+});
+
+test("#77: without any reference page, the checks of the float's own page still run", () => {
+  const aux = String.raw`\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces Result}}{2}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Data}}{2}{}}
+\newlabel{result}{{1}{2}{}{figure.1}{}}
+\newlabel{data}{{1}{2}{}{table.1}{}}
+\newlabel{body:end}{{}{1}{}{}{}}
+`;
+  const bbox = '<page width="100" height="100"></page>'.repeat(2);
+  const sources = [["paper.tex", String.raw`Siehe Abb.~\ref{result} und Tab.~\ref{data}.`]] as [string, string][];
+  const codes = (end?: string) => {
+    const map = floatMap({ aux, bbox, links: null, sources });
+    expect([map.placement, map.rows.map(r => r.label)]).toEqual(["unsupported", ["result", "data"]]);
+    return floatFindings(map, DEFAULT_FLOATS, aux, bbox, end).map(f => f.code);
+  };
+  expect(codes("body:end")).toEqual(["float-after-body", "float-after-body"]);
+  expect(codes()).toEqual(["float-only-page"]);
 });
