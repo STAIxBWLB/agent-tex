@@ -220,7 +220,7 @@ Never sent, whatever the rules say: `.git`, `.env*`, `*.pem`, `*.key`, `*.p12`, 
 `atex check --json` lists under `incomplete` what the checks could not use, and the console's Build panel shows the same list:
 
 - `check/...`, `aux/...`: a tool output was missing or its tool failed. Run `atex check` again; if it repeats, run `atex env check`. A file over its size limit is also left out. For a `.txt` file the limit is 16 MiB: reduce the number of pages or fonts in the PDF, or for `check/....chktex.txt` correct the source lines that ChkTeX warns about most. For `check/....bbox.html`, the text boxes, it is 64 MiB: reduce the amount of text in the PDF. For an `aux/...` file it is 16 MiB: reduce the number of labels and references.
-- `check/....chktex.txt`: when the message says that the tool exited 1, ChkTeX could not run; when it says that the file is unreadable, `.chktexrc` changes the output format (`-V`) or sends the output to a file (`-o`). Correct the project's `.chktexrc` in each case: remove `-V` and `-o` from its `CmdLine`, since atex sets the format itself.
+- `check/....chktex.txt`: when the message says that the tool exited 1, ChkTeX could not run; when it says that the file is unreadable, `.chktexrc` changes the output format (`-V`) or sends the output to a file (`-o`). Correct the project's `.chktexrc` in each case: remove `-V` and `-o` from its `CmdLine`, since atex sets the format itself. Image 2026.8 or later puts a mark before each line in atex's format, and output with an unmarked line is listed here. With an older image atex goes by the shape and text of the lines, and some project formats pass.
 - `log/...`: the build's log was missing or over its size limit. Run `atex check` again; if it repeats, reduce what the document writes to its log. After a failed compile, fix that error first; a long error log is often its result.
 - `deps/...`: the recorder file, which lists the files the build read, was missing or over its size limit. Run `atex check` again; if it repeats, reduce the number of files the document reads.
 - `nav/...`: the deck wrote no usable Beamer navigation file, so pages have no frame numbers. Let Beamer write its `.nav` file.
@@ -268,7 +268,7 @@ pids = 512
 
 ## Float placement
 
-`atex floats --json` maps figures and tables to their printed and PDF pages, source labels, source references and first reference page. It uses PDF links when available and otherwise searches the extracted page text. The report gives the method as `links`, `text` or `unsupported`. When placement is unsupported, `atex check` identifies it in `incomplete` and can still report unreferenced floats and missing expected labels.
+`atex floats --json` maps figures and tables to their printed and PDF pages, source labels, source references and first reference page. It uses PDF links when available and otherwise searches the extracted page text. The report gives the method as `links`, `text` or `unsupported`. When placement is unsupported, `atex check` identifies it in `incomplete` and can still report unreferenced floats, missing expected labels, floats after the end of the body and pages with little text.
 
 ```toml
 [floats]
