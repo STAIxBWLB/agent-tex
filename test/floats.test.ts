@@ -21,9 +21,9 @@ const AUX = String.raw`\relax
 test("parseAux reads figure and table list entries and labels", () => {
   const parsed = parseAux(AUX);
   expect(parsed.floats).toEqual([
-    { kind: "figure", number: "1", caption: "Overview", page: 2, anchor: "figure.1" },
-    { kind: "figure", number: "2", caption: "Old style", page: 4, anchor: null },
-    { kind: "table", number: "1", caption: "Results", page: 3, anchor: "table.1" },
+    { kind: "figure", number: "1", caption: "Overview", page: 2, printed: "2", anchor: "figure.1" },
+    { kind: "figure", number: "2", caption: "Old style", page: 4, printed: "4", anchor: null },
+    { kind: "table", number: "1", caption: "Results", page: 3, printed: "3", anchor: "table.1" },
   ]);
   expect(parsed.labels.map(x => [x.name, x.number, x.page, x.anchor])).toEqual([
     ["fig:overview", "1", 2, "figure.1"], ["fig:old", "2", 4, null], ["tab:results", "1", 3, "table.1"],
@@ -195,10 +195,10 @@ test("#77 AC1-AC4: plain LaTeX labels are found by their own counter, and an amb
     ["Figure 2 and Table 2 on one page", auxOf(both(true)), ["fig:two", "tab:two"]],
     ["the same on a page with a Roman number", auxOf(both(true, "iv")), ["fig:two", "tab:two"]],
     ["section 2 on the page too", auxOf(both(true), String.raw`\newlabel{sec:two}{{2}{1}{}{section.2}{}}`), ["fig:two", "tab:two"]],
-    ["a label on a later page than its figure", auxOf([{ kind: "figure", number: "2", page: "1" }], String.raw`\newlabel{fig:two}{{2}{2}{}{figure.2}{}}`), ["fig:two"]],
+    ["a footnote on a later page, with the target of the figure", auxOf([{ kind: "figure", number: "2", page: "1" }], String.raw`\newlabel{note:two}{{2}{2}{}{figure.2}{}}`), [null]],
     ["numbers by chapter", auxOf([{ kind: "figure", number: "1.1", page: "1", label: "fig:a", target: "figure.1.1" }, { kind: "table", number: "1.1", page: "1", label: "tab:a", target: "table.1.1" }]), ["fig:a", "tab:a"]],
     ["no targets, two floats with the number and page", auxOf(both(false)), [null, null]],
-    ["no target and a Roman page", auxOf([both(false, "iv")[0]!]), [null]],
+    ["no target and a Roman page", auxOf([both(false, "iv")[0]!]), ["fig:two"]],
     ["no target, alone with its number and page", auxOf([both(false)[0]!]), ["fig:two"]],
     ["only a section has the number", auxOf([{ kind: "figure", number: "2", page: "1" }], String.raw`\newlabel{sec:two}{{2}{1}{}{section.2}{}}`), [null]],
     ["two labels for one figure", auxOf([both(true)[0]!], String.raw`\newlabel{fig:other}{{2}{1}{}{figure.2}{}}`), [null]],

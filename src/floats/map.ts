@@ -35,12 +35,10 @@ function refPagesForLinks(links: PdfLinks, anchor: string | null): number[] {
 
 /** The label of a float whose list entry has no target, as plain LaTeX writes it. An ambiguous one is left out, never guessed. */
 function plainLabel(f: AuxFloat, { floats, labels }: ParsedAux): string | null {
-  // The target names the counter and the label has the printed number, so the page does not matter. The target's own number
-  // can differ from the printed one: figure.0.1 is Figure 1 before the first chapter, and figure.1.1 can be Figure A.1.
-  const named = labels.filter(l => l.number === f.number && l.anchor?.startsWith(`${f.kind}.`));
-  if (named.length === 1 && floats.filter(other => other.kind === f.kind && other.number === f.number).length === 1) return named[0]!.name;
-  if (f.page === null) return null;
-  const here = (x: AuxFloat | AuxLabel) => x.number === f.number && x.page === f.page;
+  // The printed page is compared as written, so a Roman number works too. A label on another page can be that of a footnote,
+  // which has its own number but the target of the last caption.
+  const here = (x: AuxFloat | AuxLabel) => x.number === f.number && x.printed === f.printed;
+  // A section or table can have the same number on the same page; the target of its label names its own counter.
   const near = labels.filter(l => here(l) && (!l.anchor || l.anchor.startsWith(`${f.kind}.`)));
   if (near.length !== 1) return null;
   // Without a target, the label can belong to a float of the other kind too.
