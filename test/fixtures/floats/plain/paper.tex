@@ -1,12 +1,13 @@
 \documentclass{article}
 \begin{document}
-Figure~\ref{fig:one}, Figure~\ref{fig:two} and Table~\ref{tab:one}.
+Figure~\ref{fig:one} and Table~\ref{tab:one}.
 \begin{figure}[h]
 \caption{First}\label{fig:one}
 \end{figure}
 \begin{figure}[h]
-\caption{Second}\label{fig:two}
+\caption{No label}
 \end{figure}
+Text.\footnotetext[2]{\label{note:two}A note, see~\ref{note:two}.}
 \begin{table}[h]
 \caption{Table}\label{tab:one}
 \end{table}

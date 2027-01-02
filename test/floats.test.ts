@@ -212,6 +212,15 @@ test("#77 AC1-AC4: plain LaTeX labels are found by their own counter, and an amb
   ];
   for (const [name, aux, expected] of cases) expect([name, labels(aux)]).toEqual([name, expected]);
 
+  // A footnote and eqnarray have their own number and the target of the last caption.
+  const one = (label: string): Entry => ({ kind: "figure", number: "1", page: "i", label, target: "figure.1" });
+  const sources: [string, string | null][] = [
+    [String.raw`\footnote{\label{x}Only \textbf{this}.}`, null], [String.raw`\footnotetext[1]{Only \textbf{this}.\label{x}}`, null], [String.raw`\begin{eqnarray}a\label{x}\end{eqnarray}`, null],
+    [String.raw`\caption{C\footnote{Note}}\label{x}`, "x"], [String.raw`\footnotemark{}\label{x}`, "x"], [String.raw`% \footnote{\label{x}}` + "\n\\label{x}", "x"],
+  ];
+  for (const [source, expected] of sources) expect([source, floatMap({ aux: auxOf([one("x")]), bbox: null, links: null, sources: [["paper.tex", source]] }).rows[0]!.label]).toEqual([source, expected]);
+  expect(floatMap({ aux: auxOf([one("fig:a")], String.raw`\newlabel{x}{{1}{i}{}{figure.1}{}}`), bbox: null, links: null, sources: [["paper.tex", String.raw`\footnote{\label{x}a}`]] }).rows[0]!.label).toBe("fig:a");
+
   // Through the check: the references are found, and a float whose PDF page is not known is listed as a gap.
   const check = (aux: string, pages: string[][], source: string) => {
     const files = new Map(Object.entries({ "aux/paper.aux": aux, "check/paper.bbox.html": pagesHtml(pages) }).map(([name, value]) => [name, new TextEncoder().encode(value)]));

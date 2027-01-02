@@ -1,6 +1,6 @@
 export type SourceLocation = { file: string; line: number };
 export type FloatRef = SourceLocation;
-export type SourceScan = { labels: Map<string, SourceLocation>; refs: Map<string, FloatRef[]> };
+export type SourceScan = { labels: Map<string, SourceLocation>; refs: Map<string, FloatRef[]>; /** Labels of footnotes and eqnarray: plain LaTeX gives them their own number but the target of what came before. */ inherited: Set<string> };
 
 /** Remove TeX comments while preserving newlines and source offsets. */
 function withoutComments(source: string): string {
@@ -26,9 +26,13 @@ function readArg(s: string, start: number): { value: string; end: number } | nul
 
 /** Find label declarations and references in snapshot TeX sources. */
 export function scanSourceRefs(sources: Iterable<[string, string]>): SourceScan {
-  const labels = new Map<string, SourceLocation>(), refs = new Map<string, FloatRef[]>();
+  const labels = new Map<string, SourceLocation>(), refs = new Map<string, FloatRef[]>(), inherited = new Set<string>();
   for (const [file, text] of sources) {
     const source = withoutComments(text);
+    for (const m of source.matchAll(/(?<!\\)(?:\\\\)*\\(?:(?:footnote|footnotetext|thanks)\s*(?:\[[^\]]*\]\s*)?(?=\{)|begin\{eqnarray\}([\s\S]*?)\\end\{eqnarray\})/g)) {
+      const inside = m[1] ?? readArg(source, m.index! + m[0].length)?.value ?? "";
+      for (const label of inside.matchAll(/\\label\s*(?=\{)/g)) inherited.add(readArg(inside, label.index! + label[0].length)?.value.trim() ?? "");
+    }
     let line = 1;
     let scanned = 0;
     for (const m of source.matchAll(/(?<!\\)(?:\\\\)*\\(label|ref|cref|Cref|autoref|subref)\*?\s*/g)) {
@@ -52,5 +56,5 @@ export function scanSourceRefs(sources: Iterable<[string, string]>): SourceScan 
       }
     }
   }
-  return { labels, refs };
+  return { labels, refs, inherited };
 }
