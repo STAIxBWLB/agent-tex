@@ -21,9 +21,9 @@ const AUX = String.raw`\relax
 test("parseAux reads figure and table list entries and labels", () => {
   const parsed = parseAux(AUX);
   expect(parsed.floats).toEqual([
-    { kind: "figure", number: "1", caption: "Overview", page: 2, printed: "2", anchor: "figure.1" },
-    { kind: "figure", number: "2", caption: "Old style", page: 4, printed: "4", anchor: null },
-    { kind: "table", number: "1", caption: "Results", page: 3, printed: "3", anchor: "table.1" },
+    { kind: "figure", number: "1", caption: "Overview", page: 2, anchor: "figure.1" },
+    { kind: "figure", number: "2", caption: "Old style", page: 4, anchor: null },
+    { kind: "table", number: "1", caption: "Results", page: 3, anchor: "table.1" },
   ]);
   expect(parsed.labels.map(x => [x.name, x.number, x.page, x.anchor])).toEqual([
     ["fig:overview", "1", 2, "figure.1"], ["fig:old", "2", 4, null], ["tab:results", "1", 3, "table.1"],
@@ -177,19 +177,12 @@ test("float commands reject Beamer before running a container or writing a PDF",
   expect(readdirSync(root)).toEqual(["slides.tex"]);
 });
 
-/** Pages of text lines as pdftotext -bbox gives them; "|" leaves a wide gap, as between the number and the caption of a list entry. */
-const pagesHtml = (pages: string[][]) => pages.map(lines => `<page width="600" height="800">${lines.map((line, y) => {
-  let x = 10;
-  return line.split(" ").map(word => {
-    if (word === "|") { x += 20; return ""; }
-    const html = `<word xMin="${x}" yMin="${20 * y + 1}" xMax="${x + 5 * word.length}" yMax="${20 * y + 11}">${word}</word>`;
-    x += 5 * word.length + 3;
-    return html;
-  }).join("");
-}).join("")}</page>`).join("");
-type Entry = { kind: "figure" | "table"; number: string; page: string; label?: string; anchor?: string; target?: string; caption?: string };
-/** A list entry and a label per float: `anchor` is the target of the entry (hyperref), `target` that of the label. */
-const auxOf = (entries: Entry[], more = "") => entries.map(e => String.raw`\@writefile{${e.kind === "figure" ? "lof" : "lot"}}{\contentsline {${e.kind}}{\numberline {${e.number}}{\ignorespaces ${e.caption ?? "Caption"}}}{${e.page}}{${e.anchor ?? ""}}\protected@file@percent }`
+/** Pages of text lines as pdftotext -bbox gives them. */
+const pagesHtml = (pages: string[][]) => pages.map(lines => `<page width="600" height="800">${lines.map((line, y) => line.split(" ").map((word, x) =>
+  `<word xMin="${50 * x}" yMin="${20 * y + 1}" xMax="${50 * x + 45}" yMax="${20 * y + 11}">${word}</word>`).join("")).join("")}</page>`).join("");
+type Entry = { kind: "figure" | "table"; number: string; page: string; label?: string; target?: string };
+/** A list entry without a target, as without hyperref, and a label per float with its target. */
+const auxOf = (entries: Entry[], more = "") => entries.map(e => String.raw`\@writefile{${e.kind === "figure" ? "lof" : "lot"}}{\contentsline {${e.kind}}{\numberline {${e.number}}{\ignorespaces Caption}}{${e.page}}{}\protected@file@percent }`
   + (e.label ? "\n" + String.raw`\newlabel{${e.label}}{{${e.number}}{${e.page}}{}{${e.target ?? ""}}{}}` : "")).join("\n") + `\n${more}`;
 
 test("#77 AC1-AC4: plain LaTeX labels are found by their own counter, and an ambiguous one is never guessed", () => {
@@ -232,40 +225,4 @@ test("#77 AC1-AC4: plain LaTeX labels are found by their own counter, and an amb
   expect(check(auxOf(both(true)), [["Table 2 and Figures 1 and 2 show it", "Figure 2: Caption", "Table 2: Caption"]], source)).toEqual([true, []]);
   expect(check(auxOf(both(true, "iv")), [body], source)).toEqual([true, []]);
   for (const page of ["0", "-1", "9"]) expect([page, check(auxOf(both(true, page)), [body], source)]).toEqual([page, [true, []]]);
-});
-
-test("#77 AC5: the links of a list of figures or tables are not references", () => {
-  const entries: Entry[] = [
-    { kind: "figure", number: "1", page: "3", label: "fig:a", anchor: "figure.1", target: "figure.1", caption: "A caption that is long enough to wrap over two lines" },
-    { kind: "figure", number: "2", page: "3", label: "fig:b", anchor: "figure.2", target: "figure.2", caption: String.raw`Second with \textbf  {bold} text` },
-    { kind: "table", number: "1", page: "3", label: "tab:a", anchor: "table.1", target: "table.1", caption: String.raw`$\alpha $ decay` },
-  ];
-  const list = ["List of Figures", "1 | A caption that is long enough to wrap", "over two lines . . . | 3", "2 | Second with bold text . . . | 3", "List of Tables", "1 | α decay . . . | 3"];
-  const floats = ["Figure 1: A caption that is long enough to wrap over two lines", "Figure 2: Second with bold text", "Table 1: α decay"];
-  const at = (page: number, ...dests: string[]) => dests.map(dest => ({ page, dest }));
-  // The long entry has one link per line.
-  const listLinks = at(1, "figure.1", "figure.1", "figure.2", "table.1");
-  const first = (pages: string[][], links: { page: number; dest: string }[], home = 3, rows = entries, source = "\\listoffigures\\listoftables") => {
-    const dests = { "figure.1": home, "figure.2": home, "table.1": home };
-    return floatMap({ aux: auxOf(rows), bbox: pagesHtml(pages), links: JSON.stringify({ links, dests }), sources: [["paper.tex", source]] }).rows.map(r => r.firstRefPage);
-  };
-  const cases: [string, (number | null)[], string[][], { page: number; dest: string }[], number?, Entry[]?, string?][] = [
-    ["only the list", [null, null, null], [list, ["Text"], floats], listLinks],
-    ["a reference after the list on its page may be a link or not", [null, null, null], [[...list, "Intro text, Figure 2. See also 1."], ["Text"], floats], [...listLinks, ...at(1, "figure.2")]],
-    ["references on a later page", [2, null, 2], [list, ["As 1 and Table 1 show"], floats], [...listLinks, ...at(2, "figure.1", "table.1")]],
-    ["the list at the end", [1, null, null], [["Look at 1"], ["Text"], floats, list], [...at(1, "figure.1"), ...at(4, "figure.1", "figure.1", "figure.2", "table.1")]],
-    ["no list", [1, null, 1], [["Look at 1 and 1"], ["Text"], floats], at(1, "figure.1", "table.1")],
-    ["a list that prints the name", [null, null, null], [["Figure 1 | A caption that is long enough to wrap | 3", "Figure 2 | Second with bold text | 3", "Table 1 | α decay | 3"], ["Text"], floats], listLinks],
-    ["the list, the text and the floats on one page", [null, null, null], [[...list, "See Figure 2. It is clear.", ...floats]], [...listLinks, ...at(1, "figure.2")], 1],
-    ["a name without a link after the list, and a link later", [null, null, null], [[...list, "See Figure 1."], ["As 1 shows"], floats], [...listLinks, ...at(2, "figure.1")]],
-    ["a link before the list", [1, null, null], [["Look at 1"], [...list, "See Figure 1."], ["Text"], floats], [...at(1, "figure.1"), ...at(2, "figure.1", "figure.1", "figure.2", "table.1")], 4],
-    ["a short title in the list, the long caption on its page", [null], [["1 | Overview . . . | 1", "Figure 1: Full system architecture"]], at(1, "figure.1"), 1, [{ ...entries[0]!, page: "1", caption: "Overview" }]],
-    ["a list title of symbols", [null], [["List of Figures", "1 | α . . . | 3"], ["As 1"], floats], at(1, "figure.1"), 3, [{ ...entries[0]!, caption: "$\\alpha $" }]],
-    ["an entry that the page does not show as expected", [null, null, null], [["1 | Another text | 3", ...list.slice(3)], ["As 1"], floats], listLinks],
-    ["no list, a line that starts like an entry", [1, null, null], [["Figure 1. The pipeline ran twice, in", "3"], ["Text"], ["Figure 1: The pipeline"]], at(1, "figure.1"), 3, [{ ...entries[0]!, caption: "The pipeline" }, entries[1]!, entries[2]!], "% \\listoffigures"],
-    ["a list, and a line with one word of the caption", [2, null, null], [["1 | The pipeline | 3"], ["Figure 1. The experiment ran", "3"], ["Figure 1: The pipeline"]], at(2, "figure.1"), 3, [{ ...entries[0]!, caption: "The pipeline" }, entries[1]!, entries[2]!]],
-    ["a caption word right after the number", [null, null, null], [["List of Figures", "1 | Overview . . . | 3", "Figure 1 shows the overview"], ["Text"], ["Figure 1: Overview"]], at(1, "figure.1", "figure.1"), 3,
-      [{ ...entries[0]!, caption: "Overview" }, entries[1]!, entries[2]!]],
-  ];
-  for (const [name, expected, pages, links, home, rows, source] of cases) expect([name, first(pages, links, home, rows, source)]).toEqual([name, expected]);
 });

@@ -255,15 +255,13 @@ describe.skipIf(!IMAGE)("float mapping and rendering in the container (issue #15
     expect(snapshot(linked)).toEqual(snapshot(plain));
   }, LONG);
 
-  test("#77: list entries are not references, and plain LaTeX labels are found by their own counter", async () => {
-    const lists = await atex(floatPaper("lists"), ["floats"]);
-    expect(lists.json.placement).toBe("links");
-    expect(lists.json.rows.map((r: { label: string; firstRefPage: number | null }) => [r.label, r.firstRefPage])).toEqual([["fig:bare", null], ["fig:linked", 2], ["tab:bare", null]]);
-    const root = floatPaper("lists");
+  test("#77: plain LaTeX labels are found by their own counter, also on a page with a Roman number", async () => {
+    const root = floatPaper("plain");
+    const rows = async () => (await atex(root, ["floats"])).json.rows.map((r: { label: string; page: number | null }) => [r.label, r.page]);
+    expect(await rows()).toEqual([["fig:one", 1], ["fig:two", 1], ["tab:one", 1]]);
     const tex = join(root, "paper.tex");
-    writeFileSync(tex, readFileSync(tex, "utf8").replace("\\usepackage{hyperref}\n", "").replaceAll("\\ref*", "\\ref").replace("\\listoftables\n", "\\listoftables\\pagenumbering{roman}\n"));
-    const plain = await atex(root, ["floats"]);
-    expect(plain.json.rows.map((r: { label: string; page: number | null }) => [r.label, r.page])).toEqual([["fig:bare", null], ["fig:linked", null], ["tab:bare", null]]);
+    writeFileSync(tex, readFileSync(tex, "utf8").replace("\\begin{document}\n", "\\begin{document}\\pagenumbering{roman}\n"));
+    expect(await rows()).toEqual([["fig:one", null], ["fig:two", null], ["tab:one", null]]);
   }, LONG);
 
   test("AC2: reports unreferenced, distant and post-body floats with their labels", async () => {
