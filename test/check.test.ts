@@ -234,10 +234,17 @@ test("#80: a bibliography is looked up among the sent files as TeX does, and rea
     ["the first extra that has it", "refs", { ...two, "../shared/b/refs.bib": bib("other"), "../zoo/refs.bib": bib("known") }, ["unknown-cite-key"]],
     ["an unused copy over the limit", "refs", { ...two, "../shared/refs.bib": bib("known"), "../zoo/refs.bib": big }, READ],
     ["the extra's own folder before the ones in it", "refs", { "../shared/a/refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, ["unknown-cite-key"]],
-    ["two folders of an extra, in an unknown order", "refs", { "../shared/a/refs.bib": bib("other"), "../shared/b/refs.bib": bib("known") }, READ],
+    ["two folders of an extra, in an unknown order", "refs", { "../shared/a/refs.bib": bib("other"), "../shared/b/refs.bib": bib("known") }, UNREAD, ["refs.bib"]],
+    ["one of them by its folder", "a/refs", { "../shared/a/refs.bib": bib("other"), "../shared/b/refs.bib": bib("known") }, ["unknown-cite-key"]],
+    ["a folder before the one in it", "refs", { "../shared/a/refs.bib": bib("other"), "../shared/a/b/refs.bib": bib("known") }, ["unknown-cite-key"]],
+    ["the exact name in a folder before another case at the top", "refs", { "../shared/a/refs.bib": bib("known"), "../shared/Refs.bib": bib("other") }, READ],
+    ["a hidden extra", "refs", { ...two, "atex.toml": two["atex.toml"].replace('"a"', '".a"'), "../shared/b/refs.bib": bib("known") }, READ],
+    ["a key in both, the shared file first", "link,refs", { "refs.bib": bib("known") + bib("other"), "../shared/refs.bib": bib("other"), LINK: "../shared/refs.bib" }, ["unused-bib-entry"]],
+    ["a key in both, the project's file first", "refs,link", { "refs.bib": bib("known") + bib("other"), "../shared/refs.bib": bib("other"), LINK: "../shared/refs.bib" }, ["unused-bib-entry"]],
     ["a hidden folder of an extra", "refs", { "../shared/.old/refs.bib": bib("known") }, MISSING],
     ["a path up to the extra", "../ext/shared/refs", { "../shared/refs.bib": bib("known") }, READ],
     ["a container path", "/work/ext/shared/refs", { "../shared/refs.bib": bib("known") }, READ],
+    ["a container path with a dot", "/./work/ext/shared/refs", { "../shared/refs.bib": bib("known") }, READ],
     ["a container path to nothing", "/work/refs", { "refs.bib": bib("known") }, MISSING],
     ["up from a folder", "a/../refs", { "refs.bib": bib("known"), "a/x.txt": "" }, READ],
     ["up from a folder that was not sent", "a/../refs", { "refs.bib": bib("known"), "../shared/refs.bib": bib("known") }, MISSING],
@@ -259,15 +266,17 @@ test("#80: a bibliography is looked up among the sent files as TeX does, and rea
     const found = report.findings.filter(f => ["missing-input", "unknown-cite-key", "unused-bib-entry"].includes(f.code));
     expect([name, found.map(f => f.code)]).toEqual([name, codes]);
     expect([name, report.incomplete.filter(f => f.endsWith(".bib"))]).toEqual([name, skipped]);
-    expect([name, c.err.join("").includes("skipped")]).toEqual([name, skipped.length > 0]);
+    expect([name, c.err.join("").includes("skipped")]).toEqual([name, skipped.length > 0 && !name.includes("unknown order")]);
   }
-  // A bibliography replaced while the build ran is not the one the PDF was made from.
-  const root = project({ "paper.tex": "\\documentclass{article}\\begin{document}\\cite{known}\\bibliography{refs}\\end{document}\n", "refs.bib": bib("known") });
-  const run = checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS });
-  const c = cli(root, async (...args) => { const done = await run(...args); writeFileSync(join(root, "refs.bib"), bib("replaced")); return done; });
-  await main(["check", "--json"], c.io);
-  const report = JSON.parse(c.out.join("")) as { findings: { code: string }[]; incomplete: string[] };
-  expect([report.findings.map(f => f.code).filter(f => /bib|cite|input/.test(f)), report.incomplete.includes("refs.bib")]).toEqual([UNREAD, true]);
+  // A bibliography replaced while the build ran, here in place and with the same size, is not the one the PDF was made from.
+  for (const later of ["knowm", "replaced"]) {
+    const root = project({ "paper.tex": "\\documentclass{article}\\begin{document}\\cite{known}\\bibliography{refs}\\end{document}\n", "refs.bib": bib("known") });
+    const run = checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS });
+    const c = cli(root, async (...args) => { const done = await run(...args); writeFileSync(join(root, "refs.bib"), bib(later)); return done; });
+    await main(["check", "--json"], c.io);
+    const report = JSON.parse(c.out.join("")) as { findings: { code: string }[]; incomplete: string[] };
+    expect([later, report.findings.map(f => f.code).filter(f => /bib|cite|input/.test(f)), report.incomplete.includes("refs.bib")]).toEqual([later, UNREAD, true]);
+  }
 });
 
 test("AC3 end to end with a stand-in container: exit 1 on blocking, 0 on warnings, JSON lists every code", async () => {

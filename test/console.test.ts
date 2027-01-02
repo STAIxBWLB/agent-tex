@@ -777,6 +777,7 @@ test("#73: an unknown tree digest hides neither another PDF nor two known trees 
     ["receipt with one more PDF", { "receipt.json": d => { d.outputs.push({ name: "paper-handout.pdf", sha256: other }); } }, null],
     ["old report of a PDF that is gone", { "check.json": d => { delete d.checked; d.pdfSha256 = other; } }, false],
     ["old report of a PDF that is gone, without a tree", { "check.json": d => { delete d.checked; d.sourceTreeSha256 = ""; d.pdfSha256 = other; } }, false],
+    ["a damaged PDF in the last build, of another tree", { "result.json": d => { d.sourceTreeSha256 = other; for (const pdf of d.outputs) pdf.sha256 = ""; } }, false],
     ["one damaged entry, another PDF under the other", { "check.json": d => { delete d.checked[0].complete; d.checked[1].sha256 = other; } }, false],
     ["old report, no difference", { "check.json": d => { delete d.checked; } }, null],
   ];
@@ -812,13 +813,18 @@ test("#73: an unknown tree digest hides neither another PDF nor two known trees 
     s.edit("check.json", data => { data.checked?.pop(); delete data.pages.notes; });
     expect([old, "one and one", await s.current()]).toEqual([old, "one and one", false]);
     // A result.json that says nothing is no result, and a page count that was not made can be another PDF's.
-    for (const damaged of ["{}", '{"status":"ok"}', '{"status":"ok","outputs":[null]}', '{"status":"","buildId":"x"}', "[]", "{"]) {
+    for (const damaged of ["{}", '{"status":"ok"}', '{"status":"ok","outputs":[null]}', `{"status":"ok","outputs":[{"sha256":"${"1".repeat(64)}"}]}`, '{"status":"","buildId":"x"}', "[]", "{"]) {
       writeFileSync(s.last("result.json"), damaged);
       expect([old, damaged, await s.current()]).toEqual([old, damaged, false]);
     }
     rmSync(s.last("result.json"));
     s.edit("check.json", data => { data.incomplete = ["check/paper-notes.pdfinfo.txt"]; });
     expect([old, "a page count missing", await s.current()]).toEqual([old, "a page count missing", old ? null : false]);
+    // The only PDF, whose count is the missing one.
+    for (const pages of [{}, { main: null }]) {
+      s.edit("check.json", data => { data.pages = pages; });
+      expect([old, pages, await s.current()]).toEqual([old, pages, false]);
+    }
     s.edit("check.json", data => { data.incomplete = []; data.status = "build-failed"; });
     expect([old, "failed check", await s.current()]).toEqual([old, "failed check", null]);
     s.edit("check.json", data => { data.status = "ok"; });

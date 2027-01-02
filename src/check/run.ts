@@ -107,38 +107,39 @@ const label = (name: string) => name.startsWith("src/") ? name.slice(4) : name;
 
 /**
  * Looks a bibliography path up among the sent files as TeX does in the container. An absolute path, or one that starts
- * with a dot, names one place. Any other is searched in the extras when the project has no such file: latexmk puts the main
- * file's folder first. The first extra that has the file counts, its own folder before the ones in it; the order of those is
- * not known, so several there all count, and hidden ones are not searched. In each folder an exact name comes before one that differs in ASCII case.
+ * with a dot, names one place. Any other is searched in the project, since latexmk puts the main file's folder first, and
+ * then in each extra by name: its own folder, then the visible ones in it. An exact name anywhere in an extra comes before
+ * one that differs in ASCII case, and a folder before the ones in it. The order of other folders is not known, so several
+ * files mean that the one the build reads is among them.
  */
 function bibliographyFinder(names: Iterable<string>, mainDir: string): (path: string) => string[] {
-  const exact = new Set(names), folded = new Map<string, string>(), dirs = new Set<string>();
   const fold = (name: string) => name.slice(0, name.lastIndexOf("/") + 1) + basename(name).replace(/[A-Z]/g, c => c.toLowerCase());
-  for (const name of exact) {
-    if (!folded.has(fold(name))) folded.set(fold(name), name);
-    for (let d = dirname(name); d !== "."; d = dirname(d)) dirs.add(d);
-  }
-  const at = (dir: string, path: string): string | null => {
+  const exact = new Set(names), folded = Map.groupBy(exact, fold), dirs = new Set<string>();
+  for (const name of exact) for (let d = dirname(name); d !== "."; d = dirname(d)) dirs.add(d);
+  const resolved = (dir: string, path: string): string | null => {
     const parts = dir ? dir.split("/") : [];
     for (const part of path.split("/")) {
       // The container has only the folders of sent files, and `x/..` needs the folder x.
       if (part === "..") { if (!dirs.has(parts.join("/"))) return null; parts.pop(); }
       else if (part && part !== ".") parts.push(part);
     }
-    const name = parts.join("/");
-    return exact.has(name) ? name : folded.get(fold(name)) ?? null;
+    return parts.join("/");
+  };
+  const search = (folders: string[], path: string): string[] => {
+    const places = [...new Set(folders.map(d => resolved(d, path)).filter(name => name !== null))];
+    const same = places.filter(name => exact.has(name));
+    const found = same.length ? same : places.flatMap(name => folded.get(fold(name)) ?? []);
+    const first = found.filter(name => found.every(other => other === name || dirname(other).startsWith(`${dirname(name)}/`)));
+    return first.length ? first : found;
   };
   return path => {
     // The image unpacks the files under /work.
-    if (isAbsolute(path)) { const name = path.startsWith("/work/") ? at("", path.slice(6)) : null; return name ? [name] : []; }
-    const own = at(mainDir ? `src/${mainDir}` : "src", path);
-    if (own) return [own];
-    if (/^\.{1,2}\//.test(path)) return [];
+    if (isAbsolute(path)) { const inside = /^(?:\/+\.)*\/+work\/(.*)$/.exec(path); return inside ? search([""], inside[1]!) : []; }
+    const own = search([mainDir ? `src/${mainDir}` : "src"], path);
+    if (own.length || /^\.{1,2}\//.test(path)) return own;
     for (const extra of [...dirs].filter(d => /^ext\/[^/]+$/.test(d)).sort()) {
-      const top = at(extra, path);
-      if (top) return [top];
-      const inside = new Set([...dirs].filter(d => d.startsWith(`${extra}/`) && !d.includes("/.")).map(d => at(d, path)).filter(name => name !== null));
-      if (inside.size) return [...inside];
+      const found = search([...dirs].filter(d => d === extra || (d.startsWith(`${extra}/`) && !d.slice(extra.length).includes("/."))), path);
+      if (found.length) return found;
     }
     return [];
   };
@@ -307,7 +308,7 @@ export function analyze(input: CheckInput): CheckReport {
     const sources = [...read].filter(p => p.endsWith(".tex")).map(rel);
     if (!sources.includes(cfg.main)) sources.unshift(cfg.main);
     const cites: { key: string; file: string; line: number }[] = [];
-    const bibs = new Set<string>(), missing = new Set<string>();
+    const bibs = new Set<string>(), missing = new Set<string>(), unclear = new Set<string>();
     const keys = new Map<string, { file: string; line: number } | null>();
     const find = input.sent && bibliographyFinder(input.sent.keys(), mainDir);
     for (const file of sources) {
@@ -318,22 +319,26 @@ export function analyze(input: CheckInput): CheckReport {
         const path = isAbsolute(b) ? join(b) : rel(b);
         // Without the build's list, the project's reader decides, on the path as written.
         const found = find ? find(b) : isAbsolute(b) || path.startsWith("../") || input.read(path) === null ? [] : [`src/${path}`];
-        for (const name of found) bibs.add(name);
-        if (!found.length) missing.add(path);
+        if (found.length === 1) bibs.add(found[0]!); else (found.length ? unclear : missing).add(path);
       }
       for (const k of bibitemKeys(tex)) keys.set(k, { file, line: lineOf(tex, `\\bibitem`, k) });
     }
     for (const file of missing) add({ code: "missing-input", file, line: null, message: `bibliography ${file} is not in the project, or .atexignore or [snapshot] exclude keeps it out of the build` });
-    let unread = false;
+    let unread = unclear.size > 0;
+    for (const file of unclear) {
+      add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} matches several files in the build, and which one it reads is not known, so citations were not compared with it; name the folder too, as in folder/${basename(file)}` });
+      incomplete.push(file);
+      for (const n of names) input.partial?.add(n);
+    }
     for (const name of bibs) {
       const file = label(name);
       const bib = name === file ? input.readExtra?.(name) ?? null : input.read(file);
       if (bib === null) {
         unread = true;
         add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} was not read, so citations were not compared with it; make it a readable file of at most ${SOURCE_MAX} bytes that does not change during the build` });
-      } else for (const k of bibKeys(bib)) if (!keys.has(k)) keys.set(k, input.sent?.get(name) ? null : { file, line: lineOf(bib, "@", k) });
+      } else for (const k of bibKeys(bib)) if (!keys.get(k)) keys.set(k, input.sent?.get(name) ? null : { file, line: lineOf(bib, "@", k) });
     }
-    if (keys.size || bibs.size || missing.size) {
+    if (keys.size || bibs.size || missing.size || unclear.size) {
       const cited = new Set(cites.map(c => c.key));
       // A key may be in the bibliography that was not read.
       if (!unread) for (const c of cites) if (c.key !== "*" && !keys.has(c.key)) add({ code: "unknown-cite-key", file: c.file, line: c.line, message: `\\cite key ${c.key} is not in the bibliography` });
@@ -392,7 +397,10 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
         const entry = sent.get(name);
         if (!entry) return null;
         // The file that was sent, or none: one replaced during the build is not what the PDF was made from.
-        try { if (entry.size <= SOURCE_MAX) return dec.decode(readEntry(entry)); } catch { /* listed below */ }
+        try {
+          const data = entry.size <= SOURCE_MAX ? readEntry(entry) : null;
+          if (data && createHash("sha256").update(data).digest("hex") === entry.sha256) return dec.decode(data);
+        } catch { /* listed below */ }
         unread.add(label(name));
         return null;
       };

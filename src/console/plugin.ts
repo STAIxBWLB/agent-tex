@@ -135,9 +135,10 @@ function legacySingle(check: NonNullable<ProjectView["check"]>, output: { varian
 function singlesDiffer(check: NonNullable<ProjectView["check"]>, receipt: ProjectView["receipt"]): boolean {
   const placed: unknown = receipt?.outputs, checked: unknown = check.checked;
   if (!Array.isArray(placed) || placed.length !== 1) return false;
-  // Its missing page counts are only in `incomplete`, and each can be another PDF's.
+  // An old report has one page count per PDF; one that could not be made is null or absent, and only in `incomplete`.
   const gaps: unknown = check.incomplete ?? [];
-  if (checked === undefined ? Object.keys(check.pages ?? {}).length !== 1 || !Array.isArray(gaps) || gaps.some(entry => String(entry).endsWith(".pdfinfo.txt")) : !Array.isArray(checked) || checked.length !== 1) return false;
+  const pdfs = Object.values(check.pages ?? {}).filter(count => count !== null).length + (Array.isArray(gaps) ? gaps.filter(entry => String(entry).endsWith(".pdfinfo.txt")).length : 2);
+  if (checked === undefined ? pdfs !== 1 : !Array.isArray(checked) || checked.length !== 1) return false;
   const then: unknown = checked === undefined ? check.pdfSha256 : (checked as { sha256?: unknown }[])[0]?.sha256, now: unknown = placed[0]?.sha256;
   return isDigest(then) && isDigest(now) && then !== now;
 }
@@ -147,18 +148,17 @@ function singlesDiffer(check: NonNullable<ProjectView["check"]>, receipt: Projec
  * One known difference is enough for false, and true needs everything to match; otherwise it is null, such as for a report of several PDFs from before issue #61.
  */
 function checkCurrent(view: ProjectView): boolean | null {
-  const { check } = view;
+  const { check, result } = view;
   if (!check) return false;
-  // A damaged result says nothing about the last build, like a missing one.
-  const last = view.result, outputs: unknown = last?.outputs;
-  const result = last?.status === "failed" || (last?.status === "ok" && Array.isArray(outputs) && outputs.some(pdf => isDigest(pdf?.sha256))) ? last : null;
-  if (result && result.status !== "ok") return result.buildId != null && check.buildId === result.buildId;
+  if (result?.status === "failed") return result.buildId != null && check.buildId === result.buildId;
+  // Without the last build's result, a failed check may still be that build's.
+  if (check.status === "build-failed") return result?.status === "ok" ? false : null;
   // The check, the last build and the PDFs in place belong together only when all three name one source tree.
   const trees = [check.sourceTreeSha256, result?.sourceTreeSha256, view.receipt?.sourceTreeSha256];
   const sameTree = new Set(trees.filter(isDigest)).size > 1 ? false : trees.every(isDigest) || null;
-  // Without the last build's result, a failed check may still be that build's.
-  if (!result) return check.status !== "build-failed" && (sameTree === false || singlesDiffer(check, view.receipt)) ? false : null;
-  if (check.status === "build-failed" || sameTree === false) return false;
+  if (sameTree === false || singlesDiffer(check, view.receipt)) return false;
+  // A missing or damaged result shows nothing more.
+  if (result?.status !== "ok") return null;
   const same = published(view);
   if (same === false || differ(named(result.outputs, pdf => pdf.variant), named(check.checked, pdf => pdf.variant))) return false;
   const now = digests(result.outputs);

@@ -47,7 +47,7 @@ export function excluded(rel: string, isDir: boolean, list: Rule[]): boolean {
 }
 
 // `path` is the canonical file scanned; stream reopens it without following links and checks it is the same file.
-export interface Entry { name: string; path: string; size: number; dev: number; ino: number; mtimeMs: number }
+export interface Entry { name: string; path: string; size: number; dev: number; ino: number; mtimeMs: number; /** Of the content, once it was sent. */ sha256?: string }
 export interface Snapshot { entries: Entry[]; bytes: number }
 
 function inspectPath<T>(path: string, inspect: () => T, operation: string): T {
@@ -151,7 +151,8 @@ export async function readTree(snap: Snapshot, each: (e: Entry, data: Uint8Array
   const lines: string[] = [];
   for (const e of snap.entries) {
     const data = readEntry(e);
-    lines.push(`${e.name}\0${await sha256(data)}\n`);
+    e.sha256 = await sha256(data);
+    lines.push(`${e.name}\0${e.sha256}\n`);
     await each(e, data);
   }
   return sha256(new TextEncoder().encode(lines.sort().join("")));
