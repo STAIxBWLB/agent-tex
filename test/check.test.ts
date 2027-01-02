@@ -213,7 +213,9 @@ test("AC3: a chktex that timed out or is missing is reported, never read as no w
   expect(promoted.incomplete).toEqual([]);
   expect(promoted.findings.filter(f => f.code === "chktex")).toMatchObject([{ code: "chktex", severity: "blocking", line: 4 }]);
   // With -V1 in .chktexrc ChkTeX prints another format, which atex cannot read: no clean check.
-  for (const [exit, text] of [[2, ""], [3, ""], [3, "Error 2 in paper.tex line 4: Non-breaking space (`~') should have been used.\nSee \\ref{a}.\n   ^\n"], [0, "Message 9 in paper.tex line 4\n"]] as const) {
+  for (const [exit, text] of [[2, ""], [3, ""], [3, "Error 2 in paper.tex line 4: Non-breaking space (`~') should have been used.\nSee \\ref{a}.\n   ^\n"], [0, "Message 9 in paper.tex line 4\n"],
+    // OutFormat with the length and the kind before the rule number, as editors use: 1 is the length, not a rule.
+    [3, "paper.tex:4:1:1:Error:2:Non-breaking space (`~') should have been used.\n"]] as const) {
     out.set("check/paper.chktex.txt", enc.encode(text));
     expect(run(exit)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
     expect(run(exit).findings[0]!.message).toContain("is unreadable; correct the project's .chktexrc");

@@ -96,7 +96,10 @@ const CHKTEX_LINE = /^(.+?):(\d+):(\d+):(\d+):(.*)$/;
 export function chktexReadable(text: string, exit: number | undefined): boolean {
   const first = text.split("\n").find(l => l.trim());
   // Exit 2 and 3 mean that ChkTeX printed at least one warning or error.
-  return first === undefined ? exit !== 2 && exit !== 3 : CHKTEX_LINE.test(first);
+  if (first === undefined) return exit !== 2 && exit !== 3;
+  const m = CHKTEX_LINE.exec(first);
+  // Editor formats put more fields before the text (file:line:column:length:Error:number:text), and the length is not a rule number.
+  return m !== null && !/^(?:\w+:)?\d+:/.test(m[5]!);
 }
 
 export function parseChktex(text: string, limit = 500): ChktexWarning[] {
