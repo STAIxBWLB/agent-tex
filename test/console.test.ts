@@ -792,10 +792,34 @@ test("#73: an unknown tree digest hides neither another PDF nor two known trees 
   // Without the last build's result, the check and the receipt can still show a difference, but never a match.
   rmSync(s.last("result.json"));
   expect(await s.current()).toBe(null);
+  const kept = readFileSync(s.last("receipt.json"));
   s.edit("receipt.json", data => { data.sourceTreeSha256 = other; });
   expect(await s.current()).toBe(false);
   s.edit("check.json", data => { data.status = "build-failed"; });
   expect(await s.current()).toBe(null);
+  s.edit("check.json", data => { data.status = "ok"; });
+  // #80: another PDF shows it only when the check and the receipt name one each.
+  writeFileSync(s.last("receipt.json"), kept);
+  const report = readFileSync(s.last("check.json"));
+  for (const old of [false, true]) {
+    writeFileSync(s.last("check.json"), report);
+    writeFileSync(s.last("receipt.json"), kept);
+    if (old) s.edit("check.json", data => { delete data.checked; });
+    s.edit("receipt.json", data => { data.outputs[0].sha256 = other; });
+    expect([old, "two and two", await s.current()]).toEqual([old, "two and two", null]);
+    s.edit("receipt.json", data => { data.outputs.pop(); });
+    expect([old, "two and one", await s.current()]).toEqual([old, "two and one", null]);
+    s.edit("check.json", data => { data.checked?.pop(); delete data.pages.notes; });
+    expect([old, "one and one", await s.current()]).toEqual([old, "one and one", false]);
+    s.edit("check.json", data => { data.status = "build-failed"; });
+    expect([old, "failed check", await s.current()]).toEqual([old, "failed check", null]);
+    s.edit("check.json", data => { data.status = "ok"; });
+    s.edit("receipt.json", data => { data.outputs[0].sha256 = ""; });
+    expect([old, "malformed", await s.current()]).toEqual([old, "malformed", null]);
+    writeFileSync(s.last("receipt.json"), kept);
+    s.edit("receipt.json", data => { data.outputs.pop(); });
+    expect([old, "the same PDF", await s.current()]).toEqual([old, "the same PDF", null]);
+  }
 });
 
 test("#61 AC2: a report of two PDFs from before the checked list stays unknown when only one is built now", async () => {

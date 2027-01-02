@@ -131,6 +131,15 @@ function legacySingle(check: NonNullable<ProjectView["check"]>, output: { varian
     && incomplete.every(entry => typeof entry === "string" && (!entry.endsWith(".pdfinfo.txt") || entry === info));
 }
 
+/** Whether the report and the receipt each name one PDF, and not the same one. A report from before issue #61 lists its PDFs only by their page counts. */
+function singlesDiffer(check: NonNullable<ProjectView["check"]>, receipt: ProjectView["receipt"]): boolean {
+  const placed: unknown = receipt?.outputs, checked: unknown = check.checked;
+  if (!Array.isArray(placed) || placed.length !== 1) return false;
+  if (checked === undefined ? Object.keys(check.pages ?? {}).length !== 1 : !Array.isArray(checked) || checked.length !== 1) return false;
+  const then: unknown = checked === undefined ? check.pdfSha256 : (checked as { sha256?: unknown }[])[0]?.sha256, now: unknown = placed[0]?.sha256;
+  return isDigest(then) && isDigest(now) && then !== now;
+}
+
 /**
  * Whether the check report belongs to the last build: it checked every PDF of that build (or is that failed build's report).
  * One known difference is enough for false, and true needs everything to match; otherwise it is null, such as for a report of several PDFs from before issue #61.
@@ -143,7 +152,7 @@ function checkCurrent(view: ProjectView): boolean | null {
   const trees = [check.sourceTreeSha256, result?.sourceTreeSha256, view.receipt?.sourceTreeSha256];
   const sameTree = new Set(trees.filter(isDigest)).size > 1 ? false : trees.every(isDigest) || null;
   // Without the last build's result, a failed check may still be that build's.
-  if (!result) return check.status !== "build-failed" && sameTree === false ? false : null;
+  if (!result) return check.status !== "build-failed" && (sameTree === false || singlesDiffer(check, view.receipt)) ? false : null;
   if (check.status === "build-failed" || sameTree === false) return false;
   const same = published(view);
   if (same === false || differ(named(result.outputs, pdf => pdf.variant), named(check.checked, pdf => pdf.variant))) return false;

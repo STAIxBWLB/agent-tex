@@ -5,7 +5,7 @@ import { DEFAULT_FLOATS, floatFindings, type FloatChecks } from "./floats.ts";
 import { slideFindings } from "./slides.ts";
 // atex check (issue #5): a build with the check step, then host-side findings from the log, the raw PDF tool outputs and the sources.
 import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys, stripComments } from "../bib.ts";
 import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
@@ -50,6 +50,10 @@ const SOURCE_MAX = 8 << 20;
 const GENERATED = /\.(aux|bbl|toc|lof|lot|ind|idx|gls|glo|nav|snm|out|bcf|run\.xml|vrb|brf|blg|fls|xdv)$/;
 const dec = new TextDecoder();
 
+type Unread = "limits" | "outside";
+const unreadNext = (why: Unread, it: "it" | "each one") =>
+  why === "limits" ? `make ${it} a readable file of at most ${SOURCE_MAX} bytes` : `copy ${it} into the project, since atex reads only files that are really inside its folder`;
+
 export interface CheckInput {
   cfg: Pick<Config, "root" | "main" | "variants" | "check" | "slides"> & { floats?: FloatChecks };
   ok: boolean;
@@ -63,8 +67,10 @@ export interface CheckInput {
   partial?: Set<string>;
   /** Read a project file by path relative to the root; null when absent or outside the root. */
   read?: (rel: string) => string | null;
-  /** Filled by `read` with the files of the project that exist but could not be read or are too large. */
-  unread?: ReadonlySet<string>;
+  /** Names of the files the build sent, as in the snapshot: `src/...` for the project, `ext/...` for its extras. */
+  sent?: ReadonlySet<string>;
+  /** Sent files the source checks did not read, and why: over the limits, or outside the project folder. `read` and the analysis fill it. */
+  unread?: Map<string, Unread>;
   /** Venue checks: the project's .tex files (relative paths) and raw bytes of a project file. */
   texFiles?: () => string[];
   readBytes?: (rel: string) => Uint8Array | string;
@@ -108,11 +114,6 @@ export function projectReader(root: string): (rel: string) => string | null {
     if (resolved !== real && !resolved.startsWith(real + sep)) return null;
     try { return readBounded(resolved, SOURCE_MAX, rel); } catch { return null; }
   };
-}
-
-/** The real path of a regular file, links followed; null when there is none. */
-function realFile(path: string): string | null {
-  try { const real = realpathSync(path); return statSync(real).isFile() ? real : null; } catch { return null; }
 }
 
 export function analyze(input: CheckInput): CheckReport {
@@ -272,17 +273,24 @@ export function analyze(input: CheckInput): CheckReport {
       const tex = input.read(file);
       if (tex === null) continue;
       for (const c of citeKeys(tex)) cites.push({ ...c, file });
-      for (const b of bibFiles(tex)) bibs.add(isAbsolute(b) ? join(b) : rel(b));
+      for (const b of bibFiles(tex)) {
+        const file = isAbsolute(b) ? join(b) : rel(b);
+        bibs.add(file);
+        // The extras are on the TeX search path with their subfolders; a path that starts with a dot is not searched.
+        if (!isAbsolute(b) && !/^\.{1,2}\//.test(b) && !input.sent?.has(`src/${file}`) && [...input.sent ?? []].some(n => n.startsWith("ext/") && n.endsWith(`/${b}`))) input.unread?.set(file, "outside");
+      }
       for (const k of bibitemKeys(tex)) keys.set(k, { file, line: lineOf(tex, `\\bibitem`, k) });
     }
     for (const file of bibs) {
-      // Decided on the path as written: the container has no such file, even when the host finds one by that path.
-      const bib = isAbsolute(file) || file.startsWith("../") ? null : input.read(file);
-      if (bib === null && input.unread?.has(file)) {
-        add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} was not read, so citations were not compared with it; make it a readable file of at most ${SOURCE_MAX} bytes` });
+      // Decided on the path as written and on what the build sent: the host can find a file that the container does not have.
+      const sent = input.sent ? input.sent.has(`src/${file}`) : !isAbsolute(file) && !file.startsWith("../");
+      const bib = sent ? input.read(file) : null;
+      const why = bib === null ? input.unread?.get(file) : undefined;
+      if (why) {
+        add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} was not read, so citations were not compared with it; ${unreadNext(why, "it")}` });
         continue;
       }
-      if (bib === null) { add({ code: "missing-input", file, line: null, message: `bibliography ${file} is not in the project` }); continue; }
+      if (bib === null) { add({ code: "missing-input", file, line: null, message: `bibliography ${file} is not in the project, or .atexignore or [snapshot] exclude keeps it out of the build` }); continue; }
       for (const k of bibKeys(bib)) if (!keys.has(k)) keys.set(k, { file, line: lineOf(bib, "@", k) });
     }
     if (keys.size || bibs.size) {
@@ -335,24 +343,24 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
     cwd: io.cwd ?? process.cwd(), main, executor, json, env: io.env, job: { check: true },
     after: (ctx: AfterBuild) => {
       const partial = new Set<string>();
-      // A project file that is there but could not be read, such as one over SOURCE_MAX: the source checks skipped it.
-      const unread = new Set<string>();
-      // Of these, the ones really inside the project. A bibliography linked from elsewhere keeps its findings as missing.
-      const own = new Set<string>();
+      // Files that the build sent and the source checks skipped, such as one over SOURCE_MAX.
+      const unread = new Map<string, Unread>();
+      const sent = new Map(ctx.sent.map(e => [e.name, e.path]));
+      const inside = realpathSync(ctx.cfg.root) + sep;
       const reader = projectReader(ctx.cfg.root);
       const source = (rel: string) => {
         const text = reader(rel);
-        const path = text === null ? realFile(join(ctx.cfg.root, rel)) : null;
-        if (path) { unread.add(rel); if (path.startsWith(realpathSync(ctx.cfg.root) + sep)) own.add(rel); }
+        const path = text === null ? sent.get(`src/${rel}`) : undefined;
+        if (path) unread.set(rel, path.startsWith(inside) ? "limits" : "outside");
         return text;
       };
       const bytes = projectBytes(ctx.cfg.root);
       const raw = (rel: string) => {
         const data = bytes(rel);
-        if (typeof data === "string" && existsSync(join(ctx.cfg.root, rel))) unread.add(rel);
+        if (typeof data === "string" && existsSync(join(ctx.cfg.root, rel))) unread.set(rel, sent.get(`src/${rel}`)?.startsWith(inside) === false ? "outside" : "limits");
         return data;
       };
-      const report = analyze({ partial, unread: own, cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: source, requireEvidence: true,
+      const report = analyze({ partial, unread, sent: new Set(sent.keys()), cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: source, requireEvidence: true,
         texFiles: () => projectTexFiles(ctx.cfg), readBytes: raw });
       // Kept for the console (issue #13): the report, and the word boxes of the first output for the text under a note.
       const names = jobnames({ v: 1, main: ctx.cfg.main, engine: "pdflatex", variants: ctx.cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false });
@@ -367,7 +375,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
         partial.add(n);
       }
       // The source checks cover all PDFs together, so a source they skipped leaves every PDF partly checked.
-      if (unread.size) { report.incomplete.push(...unread); for (const n of names) partial.add(n); }
+      if (unread.size) { report.incomplete.push(...unread.keys()); for (const n of names) partial.add(n); }
       // Each PDF this check read, so that a later change in any of them makes the report stale (issue #61).
       const checked = !ctx.ok ? [] : names.flatMap((n, i): CheckedPdf[] => {
         const output = ctx.result.outputs.find(o => o.path === `out/${n}.pdf`);
@@ -386,8 +394,10 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       } catch (error) {
         return fail({ ...io, tool: "atex check", json }, 3, `checked, but could not keep check.json and bbox.html in ${ctx.last} for the console (${(error as NodeJS.ErrnoException).code})`, `check that ${ctx.cfg.stateDir} is writable, or set XDG_STATE_HOME`);
       }
-      if (unread.size) {
-        const message = `the source checks skipped ${[...unread].join(", ")}`, next = `make each one a readable file of at most ${SOURCE_MAX} bytes, then rerun atex check`;
+      for (const why of ["limits", "outside"] as const) {
+        const skipped = [...unread].filter(([, reason]) => reason === why).map(([file]) => file);
+        if (!skipped.length) continue;
+        const message = `the source checks skipped ${skipped.join(", ")}`, next = `${unreadNext(why, "each one")}, then rerun atex check`;
         io.err(json ? `atex check: ${message}\n  next: ${next}\n` : renderWarning(message, next, io.stderr, "atex check"));
       }
       io.out(json ? `${JSON.stringify(report)}\n` : renderCheck(report, join(ctx.last, "log"), io.stdout ?? {}));

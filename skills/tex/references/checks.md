@@ -13,7 +13,7 @@
 | `outside-page-box` | Text crosses the page edge: break the line, shrink the table or figure, or wrap a long URL. |
 | `unknown-cite-key` | The key is in no `.bib` file the project uses: add the entry or fix the key. |
 | `unused-bib-entry` | Warning only: remove the entry if the person agrees, or cite it. |
-| `missing-input` | Add the missing file to the project, or fix the path of `\input`, `\include` or `\includegraphics`. |
+| `missing-input` | Add the missing file to the project, or fix the path of `\input`, `\include` or `\includegraphics`. A bibliography can also be kept out by `.atexignore` or `[snapshot] exclude`. |
 | `overfull-hbox` | Rephrase, allow a break (`\allowbreak`, `\url`), or resize the box. |
 | `chktex` | Style warning: fix it when the fix is clear, otherwise leave it. |
 | `frame-count` | The deck has more frames than `[slides] maxFrames`: merge or cut frames. |
@@ -33,6 +33,6 @@
 | `float-only-page` | Review the page layout and `minTextChars` in `[floats]`. |
 | `expected-float-missing` | Add the missing float with its declared label or update `expected` in `[floats]`. |
 
-A finding whose message starts with `could not check: bibliography` means that the `.bib` file is over 8 MiB or cannot be read: split it or restore read access, then rerun `atex check`; do not add, remove or cite entries for it.
+A finding whose message starts with `could not check: bibliography` means that atex did not read the `.bib` file. Follow the message: split a file over 8 MiB, restore read access, or copy a file from a `[snapshot]` extra folder into the project, then rerun `atex check`. Do not add, remove or cite entries for it.
 
 Any other finding whose message starts with `could not check` means a tool output was missing: rerun `atex check`, then report it with `atex env check` if it repeats.

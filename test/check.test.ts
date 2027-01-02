@@ -187,13 +187,47 @@ test("#73: a cited bibliography over the read limit is reported as not read, nev
   await main(["check", "--json"], nested.io);
   expect(JSON.parse(nested.out.join("")).findings.filter((f: { code: string }) => f.code === "missing-input").map((f: { file: string }) => f.file)).toEqual(["/bib/refs.bib"]);
   // A file next to the project is not in it, whatever its size and however the path is written, even through the project's own folder.
-  for (const path of ["../refs", "./../refs", "sub/../../refs", "../paper/big", "link"]) {
-    const root = project({ "paper/paper.tex": tex(path), "paper/atex.toml": path === "link" ? `[snapshot]\nextra = [{ path = "../shared", as = "shared" }]\n` : "", "paper/sub/x.txt": "", "paper/big.bib": path.endsWith("big") ? big : "", "refs.bib": PAPER["refs.bib"], "shared/refs.bib": PAPER["refs.bib"] });
-    if (path === "link") symlinkSync(join(root, "shared", "refs.bib"), join(root, "paper", "link.bib"));
+  for (const path of ["../refs", "./../refs", "sub/../../refs", "../paper/big"]) {
+    const root = project({ "paper/paper.tex": tex(path), "paper/atex.toml": "", "paper/sub/x.txt": "", "paper/big.bib": path.endsWith("big") ? big : "", "refs.bib": PAPER["refs.bib"] });
     const outside = cli(join(root, "paper"), checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
     await main(["check", "--json"], outside.io);
     expect([path, JSON.parse(outside.out.join("")).findings.map((f: { code: string }) => f.code)]).toEqual([path, expect.arrayContaining(["missing-input", "unknown-cite-key"])]);
-    if (path !== "link") expect(outside.err.join("")).not.toContain("skipped");
+    expect(outside.err.join("")).not.toContain("skipped");
+  }
+});
+
+test("#80: a bibliography is missing or unread by what the build sent, and the advice fits the reason", async () => {
+  const big = `${PAPER["refs.bib"]}${"%".repeat(8 << 20)}`;
+  const extra = '[snapshot]\nextra = [{ path = "../shared", as = "shared" }]\n';
+  const MISSING = ["missing-input", "unknown-cite-key"], UNREAD = ["unused-bib-entry"];
+  const size = "readable file of at most", place = "into the project";
+  // The bibliography as the source names it, what is there, the findings, and the advice for a file that was not read.
+  const rows: [string, string, Record<string, string>, string | null, string[], string | null][] = [
+    ["a small file", "refs", { "refs.bib": PAPER["refs.bib"] }, null, ["unknown-cite-key", "unused-bib-entry", "unused-bib-entry"], null],
+    ["a file over the limit", "refs", { "refs.bib": big }, null, UNREAD, size],
+    ["excluded in atex.toml, over the limit", "refs", { "refs.bib": big, "atex.toml": '[snapshot]\nexclude = ["refs.bib"]\n' }, null, MISSING, null],
+    ["excluded in atex.toml, small", "refs", { "refs.bib": PAPER["refs.bib"], "atex.toml": '[snapshot]\nexclude = ["refs.bib"]\n' }, null, MISSING, null],
+    ["excluded in .atexignore", "bib/refs", { "bib/refs.bib": big, ".atexignore": "bib/\n" }, null, MISSING, null],
+    ["a link into an extra", "link", { "atex.toml": extra, "../shared/refs.bib": PAPER["refs.bib"] }, "../shared/refs.bib", UNREAD, place],
+    ["a large link into an extra", "link", { "atex.toml": extra, "../shared/refs.bib": big }, "../shared/refs.bib", UNREAD, place],
+    ["a link inside the project", "link", { "refs.bib": big }, "refs.bib", UNREAD, size],
+    ["found in an extra on the search path", "refs", { "atex.toml": extra, "../shared/refs.bib": PAPER["refs.bib"] }, null, UNREAD, place],
+    ["found in a folder of an extra", "refs", { "atex.toml": extra, "../shared/sub/refs.bib": PAPER["refs.bib"] }, null, UNREAD, place],
+    ["a dotted path is not searched", "./refs", { "atex.toml": extra, "../shared/refs.bib": PAPER["refs.bib"] }, null, MISSING, null],
+    ["another name in an extra", "refs", { "atex.toml": extra, "../shared/myrefs.bib": PAPER["refs.bib"] }, null, MISSING, null],
+  ];
+  for (const [name, bib, files, target, codes, advice] of rows) {
+    const home = project(Object.fromEntries(Object.entries({ "paper.tex": `\\documentclass{article}\\begin{document}\\cite{nowhere}\\bibliography{${bib}}\\end{document}\n`, ...files }).map(([k, v]) => [join("paper", k), v])));
+    const root = join(home, "paper");
+    if (target) symlinkSync(join(root, target), join(root, "link.bib"));
+    const c = cli(root, checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
+    await main(["check", "--json"], c.io);
+    const report = JSON.parse(c.out.join("")) as { findings: { code: string; message: string }[]; incomplete: string[] };
+    const found = report.findings.filter(f => ["missing-input", "unknown-cite-key", "unused-bib-entry"].includes(f.code));
+    expect([name, found.map(f => f.code)]).toEqual([name, codes]);
+    expect([name, report.incomplete.filter(f => f.endsWith(".bib")).length]).toEqual([name, advice ? 1 : 0]);
+    const said = `${found.map(f => f.message).join("\n")}\n${c.err.join("")}`;
+    for (const other of [size, place]) expect([name, other, said.includes(other)]).toEqual([name, other, other === advice]);
   }
 });
 
