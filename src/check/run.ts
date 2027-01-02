@@ -310,7 +310,7 @@ export function analyze(input: CheckInput): CheckReport {
         const sources = input.texFiles && input.read ? floatSources(input.texFiles, input.read) : [];
         const floats = floatMap({ aux, bbox, links, sources });
         // One referenced figure or table without a page, its own or the reference's, is enough: the distance check skips it.
-        if (floats.placement === "unsupported" || floats.rows.some(row => row.refs.length && (row.firstRefPage === null || row.pdfPage === null))) {
+        if (floats.placement === "unsupported" || floats.rows.some(row => row.firstRefUnknown || row.refs.length && (row.firstRefPage === null || row.pdfPage === null))) {
           if (!incomplete.includes("float-placement")) incomplete.push("float-placement");
           input.partial?.add(n);
         }

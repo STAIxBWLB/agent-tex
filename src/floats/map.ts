@@ -5,6 +5,8 @@ import { scanSourceRefs, type SourceLocation } from "./refs.ts";
 export type FloatRow = {
   kind: "figure" | "table"; number: string; label: string | null; caption: string;
   page: number | null; pdfPage: number | null; refs: SourceLocation[]; firstRefPage: number | null;
+  /** Set when the PDF has a reference, but an earlier link may be one too, so that the first page is not known. */
+  firstRefUnknown?: true;
   source: SourceLocation | null;
 };
 export type FloatMap = { rows: FloatRow[]; placement: "links" | "text" | "unsupported" };
@@ -28,13 +30,13 @@ function destinationPage(links: PdfLinks, dest: string): number | null {
   const page = links.dests[cleaned];
   return Number.isSafeInteger(page) && page! > 0 ? page! : null;
 }
-/** The first page with a reference to the target; null without one, and when an earlier link may be a reference or not. */
-function firstLinkedPage(links: PdfLinks, anchor: string | null): number | null {
+/** The first page with a reference to the target; null without one, and "unknown" when an earlier link may be one or not. */
+function firstLinkedPage(links: PdfLinks, anchor: string | null): number | "unknown" | null {
   if (!anchor) return null;
   const targetName = normalizedDest(anchor);
   const first = (list: null | undefined) => Math.min(...links.links.filter(l => l.list === list && normalizedDest(l.dest) === targetName).map(l => l.page));
   const known = first(undefined);
-  return known < Infinity && known <= first(null) ? known : null;
+  return known === Infinity ? null : known <= first(null) ? known : "unknown";
 }
 
 /** The label of a float whose list entry has no target, as plain LaTeX writes it. An ambiguous one is left out, never guessed. */
@@ -78,9 +80,10 @@ export function floatMap(input: FloatMapInput): FloatMap {
     }
     // A printed page outside the PDF, or below 1, says nothing about the PDF page.
     const printed = f.page !== null && f.page >= 1 && !(pages && f.page > pages.length) ? f.page : null;
+    const first = placement === "links" && links ? firstLinkedPage(links, anchor) : refPages[0] ?? null;
     return { kind: f.kind, number: f.number, label, caption: f.caption, page: f.page,
       pdfPage: anchor && links ? destinationPage(links, anchor) ?? printed : printed,
-      refs, firstRefPage: placement === "links" && links ? firstLinkedPage(links, anchor) : refPages[0] ?? null, source };
+      refs, firstRefPage: first === "unknown" ? null : first, ...(first === "unknown" ? { firstRefUnknown: true as const } : {}), source };
   });
   return { rows, placement: placement === "text" && rows.some(row => row.refs.length) && !rows.some(row => row.firstRefPage !== null) ? "unsupported" : placement };
 }

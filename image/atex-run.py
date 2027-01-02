@@ -48,8 +48,9 @@ COMPARE_KEYS = {"v", "mode"}
 COMPARE_INPUTS = ("cmp/a.pdf", "cmp/b.pdf")
 MODE_INPUTS = {"compare": COMPARE_INPUTS, "pandoc": ("md/manuscript.md",)}
 RENDER_PAGES_MAX = 20
-# Lists of figures and tables that a build reads back: LaTeX's own, those of minitoc by part, chapter and section, and titletoc's.
-LIST_FILE = re.compile(r"\.(?:lo[ft]|[mps]l[ft][0-9]*|ptc)$")
+# Lists of figures and tables that a build reads back: LaTeX's own, those of minitoc by part, chapter and section (the short names
+# are of its shortext option), and the partial ones of titletoc.
+LIST_FILE = re.compile(r"\.(?:lo[ft]|[mps]l[ft][0-9]*|[FTGUHV][0-9]+)$")
 # Uncompressed. 150 pages take about 5 MiB.
 SYNCTEX_MAX = 256 << 20
 TOOL_TIMEOUT = 120
@@ -385,12 +386,15 @@ def run_checks(tar, built, cwd, main_tex, env, result, beamer=False):
 
 
 def reads_list(cwd, name):
-    """Whether the last build of this job read a list of figures or tables."""
+    """Whether the last build of this job read a list of figures or tables; None when its recorder file does not tell."""
     try:
-        with open(os.path.join(cwd, f"{name}.fls"), encoding="utf-8", errors="replace") as f:
-            return any(line.startswith("INPUT ") and LIST_FILE.search(line.rstrip("\n")) for line in f)
+        with open(os.path.join(cwd, f"{name}.fls"), "rb") as f:
+            data = f.read(OUTPUT_MAX["fls"] + 1)
     except OSError:
-        return False
+        return None
+    if any(line.startswith("INPUT ") and LIST_FILE.search(line) for line in data.decode("utf-8", "replace").splitlines()):
+        return True
+    return None if len(data) > OUTPUT_MAX["fls"] else False
 
 
 def synctex_file(cwd, name):
@@ -405,7 +409,7 @@ def synctex_file(cwd, name):
 
 def synctex_boxes(path, wanted):
     """The horizontal boxes of the wanted pages: {page: [(left, top, right, bottom, file, files of the text in it)]}, in PDF
-    points from the top left of the page. Raises ValueError for anything but SyncTeX version 1 at the usual magnification."""
+    points from the top left of the page; the file is None when SyncTeX does not name it. Raises ValueError for anything but SyncTeX version 1 at the usual magnification."""
     files, found, page, stack = {}, {}, None, []
     header = {"Magnification": 1000, "Unit": 1, "X Offset": 0, "Y Offset": 0}
     size = 0
@@ -444,14 +448,14 @@ def synctex_boxes(path, wanted):
         raise ValueError("the document is magnified")
     scale = header["Unit"] * 72 / 72.27 / 65536
     dx, dy = header["X Offset"], header["Y Offset"]
-    return {n: [((l + dx) * scale, (t + dy) * scale, (r + dx) * scale, (b + dy) * scale, files.get(tag, ""), {files.get(x, "") for x in text})
+    return {n: [((l + dx) * scale, (t + dy) * scale, (r + dx) * scale, (b + dy) * scale, files.get(tag), {files[x] for x in text if x in files})
                 for l, t, r, b, tag, text in boxes] for n, boxes in found.items()}
 
 
 def mark_list_links(links, spots, cwd, name):
     """Set "list" on the links of a list of figures or tables (issue #77): true, or null when the build does not show where the
     link is from. They have the same targets as the references in the text; only the file that TeX read tells them apart."""
-    if not reads_list(cwd, name):
+    if reads_list(cwd, name) is False:
         return
     boxes = {}
     path = synctex_file(cwd, name)
@@ -459,15 +463,16 @@ def mark_list_links(links, spots, cwd, name):
         try:
             boxes = synctex_boxes(path, {link["page"] for link in links})
         except (OSError, EOFError, ValueError, IndexError, zlib.error) as err:
-            sys.stderr.write(f"atex-run: unreadable {name}.synctex.gz ({type(err).__name__}: {err})\n")
+            sys.stderr.write(f"atex-run: {name}.synctex.gz does not show which links are in a list of figures or tables ({type(err).__name__}: {err})\n"
+                             "  next: run atex build --fresh once; it stays so for a document with \\mag or a SyncTeX file over 256 MiB\n")
     for link, spot in zip(links, spots):
         around = [b for b in boxes.get(link["page"], []) if spot and b[0] <= spot[0] <= b[2] and b[1] <= spot[1] <= b[3]]
         box = min(around, default=None, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
-        if box and LIST_FILE.search(box[4]):
+        if box and box[4] and LIST_FILE.search(box[4]):
             link["list"] = True
         # SyncTeX does not know about rotation, so a rotated link can lie in a box that is not its own, such as the one of the page.
         # A box of a line of text has records of the text in it, or is about as high as the link.
-        elif not box or (not box[5] and box[3] - box[1] > 2 * spot[2]) or any(LIST_FILE.search(file) for file in box[5]):
+        elif not box or not box[4] or (not box[5] and box[3] - box[1] > 2 * spot[2]) or any(LIST_FILE.search(file) for file in box[5]):
             link["list"] = None
 
 
@@ -777,8 +782,14 @@ def main():
             cmd.append(f"-usepretex={pretex}")
         pdf = os.path.join(cwd, f"{name}.pdf")
         before = os.stat(pdf).st_mtime_ns if os.path.isfile(pdf) else None
-        # An image before 2026.9 left no SyncTeX file, and latexmk sees no reason to run again. A project's latexmkrc may turn it off.
-        if job.get("check") and before is not None and not job.get("latexmkrc") and reads_list(cwd, name) and not synctex_file(cwd, name):
+        # An image before 2026.9 left no SyncTeX file, and latexmk sees no reason to run again. One forced run is enough: a
+        # document or a latexmkrc can turn SyncTeX off.
+        tried = os.path.join(cwd, f"{name}.atex-synctex")
+        if synctex_file(cwd, name):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tried)
+        elif job.get("check") and before is not None and reads_list(cwd, name) and not os.path.lexists(tried):
+            os.close(os.open(tried, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
             cmd.append("-g")
         cmd.append(posixpath.basename(main_tex))
         started = time.monotonic()

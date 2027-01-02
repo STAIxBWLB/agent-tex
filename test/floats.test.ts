@@ -141,6 +141,9 @@ test("#77: a link in a list of figures is no reference, and one of unknown origi
     expect([name, map.placement, map.rows[0]!.firstRefPage]).toEqual([name, "links", first]);
     const report = analyze({ cfg, ok: true, log: "", read: () => src, texFiles: ["paper.tex"], files: new Map(Object.entries(evidence).map(([k, v]) => [k, new TextEncoder().encode(v)])) });
     expect([name, report.incomplete.includes("float-placement"), report.findings.some(f => f.code === "float-far-from-reference")]).toEqual([name, gap, far]);
+    // Without a reference that the source scan finds, such as with \\hyperref[...]{...}, a known link behind an unknown one is a gap too.
+    const unseen = analyze({ cfg, ok: true, log: "", read: () => "", texFiles: ["paper.tex"], files: new Map(Object.entries(evidence).map(([k, v]) => [k, new TextEncoder().encode(v)])) });
+    expect([name, unseen.incomplete.includes("float-placement")]).toEqual([name, name.startsWith("an unknown link before")]);
   }
 });
 

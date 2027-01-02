@@ -183,6 +183,8 @@ def qpdf_links_ok():
         use(work)
         result = {"omitted": []}
         archive_out = io.BytesIO()
+        with open(os.path.join(work, "paper.fls"), "w") as recorder:
+            recorder.write("INPUT paper.tex\n")
 
         def fake_tool(cmd, path, **_kwargs):
             # Like tool(), opening stdout requires its parent directory to exist before qpdf starts.
@@ -209,17 +211,20 @@ def list_links_ok():
     def box(tag, x, y, width, height, *text):  # in points, as SyncTeX writes a line: origin at the left end of the baseline
         sp = [round(v * 65536 * 72.27 / 72) for v in (x, y, width, height)]
         return [f"({tag},1:{sp[0]},{sp[1]}:{sp[2]},{sp[3]},0", *(f"x{t},1:{sp[0]},{sp[1]}" for t in text), ")"]
-    inputs = ["SyncTeX Version:1", "Input:1:/work/src/./p.tex", "Input:2:/work/src/./p.lof", "Input:3:/work/src/./p.mlf1", "Magnification:1000", "Unit:1", "X Offset:0", "Y Offset:0", "Content:"]
+    inputs = ["SyncTeX Version:1", "Input:1:/work/src/./p.tex", "Input:2:/work/src/./p.lof", "Input:3:/work/src/./p.F1", "Magnification:1000", "Unit:1", "X Offset:0", "Y Offset:0", "Content:"]
     lines = [*inputs, "{1", "[1,1:0,0:0,0,0", *box(1, 0, 700, 600, 700), *box(2, 100, 110, 200, 10, 2, 1), *box(3, 100, 130, 200, 10, 3), *box(1, 100, 150, 200, 10, 1),
-             *box(1, 100, 170, 20, 10), *box(1, 100, 190, 200, 10, 1, 2), "]", "}1", "{2", *box(1, 100, 110, 200, 10, 1), "}2"]
-    # The middle of each link and its height: two lists, a line of text, a box of one word, a line from both, the page alone, no place, and page 2.
-    spots = [(150, 105, 10), (150, 125, 10), (150, 145, 10), (110, 165, 10), (150, 185, 10), (400, 400, 10), None, (150, 105, 10)]
-    pages = [1] * 7 + [2]
-    unknown = [None] * 8
+             *box(1, 100, 170, 20, 10), *box(1, 100, 190, 200, 10, 1, 2), *box(9, 100, 210, 200, 10, 1), "]", "}1", "{2", *box(1, 100, 110, 200, 10, 1), "}2"]
+    # The middle of each link and its height: two lists, a line of text, a box of one word, a line from both, a line from no known file, the page alone, no place, and page 2.
+    spots = [(150, 105, 10), (150, 125, 10), (150, 145, 10), (110, 165, 10), (150, 185, 10), (150, 205, 10), (400, 400, 10), None, (150, 105, 10)]
+    pages = [1] * 8 + [2]
+    unknown = [None] * 9
+    marked = [True, True, "ref", "ref", None, None, None, None, "ref"]
     cases = {
-        "marked": (lines, "INPUT p.lof", 1, [True, True, "ref", "ref", None, None, None, "ref"]),
-        "no list": (lines, "INPUT p.tex", 1, ["ref"] * 8),
-        "a list only written": (lines, "OUTPUT p.lof", 1, ["ref"] * 8),
+        "marked": (lines, "INPUT p.lof", 1, marked),
+        "no list": (lines, "INPUT p.tex\nINPUT p.ptc", 1, ["ref"] * 9),
+        "a list only written": (lines, "OUTPUT p.lof", 1, ["ref"] * 9),
+        "no recorder file": (lines, None, 1, marked),
+        "a recorder file over the limit": (lines, "INPUT p.tex\n" * 20, 1, marked),
         "older than the .aux file": (lines, "INPUT ./p.lof", -1, unknown),
         "no file": (None, "INPUT p.lof", 1, unknown),
         "cut off": (lines[:12] + ["(1,1:x"], "INPUT p.lof", 1, unknown),
@@ -228,7 +233,9 @@ def list_links_ok():
     ok = True
     for label, (content, fls, age, want) in cases.items():
         with tempfile.TemporaryDirectory() as work:
-            for name, text in (("p.fls", fls + "\n"), ("p.aux", "")):
+            for name, text in (("p.fls", fls), ("p.aux", "")):
+                if text is None:
+                    continue
                 with open(os.path.join(work, name), "w") as f:
                     f.write(text)
             if content is not None:
@@ -237,7 +244,7 @@ def list_links_ok():
                 os.utime(os.path.join(work, "p.synctex.gz"), (1000 + age, 1000 + age))
             os.utime(os.path.join(work, "p.aux"), (1000, 1000))
             links = [{"page": page, "dest": "figure.1"} for page in pages]
-            with contextlib.redirect_stderr(io.StringIO()):
+            with contextlib.redirect_stderr(io.StringIO()), patch.dict(atex_run.OUTPUT_MAX, {"fls": 100}):
                 atex_run.mark_list_links(links, spots, work, "p")
             got = [link.get("list", "ref") for link in links]
         if got != want:
