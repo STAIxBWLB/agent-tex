@@ -1,6 +1,6 @@
 // P8 (issue #9) T2 and P11 (issue #12) T3: atex setup against a throwaway home. Nothing here reads the developer's own agent configs.
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { main, type Io } from "../src/cli.ts";
 import * as compiled from "../src/compiled.ts";
@@ -162,6 +162,85 @@ test("human output names each file, the entry and the command that applies the p
   const text = out.join("");
   expect(text).toContain(`codex: would add ${join(h.root, ".codex", "config.toml")}`);
   expect(text).toContain("atex setup codex --apply");
+});
+
+test("#71: a blocked apply shows its planned rows as pending and says nothing was written; every other output stays as it was", async () => {
+  const h = home({ ".claude.json": CONFIGS.claude.body, ".codex/skills/tex/SKILL.md": "mine\n" });
+  const before = tree(h.root);
+  const human = async (...args: string[]) => {
+    const out: string[] = [];
+    const code = await main(["setup", ...args, "--color=never"], { ...h.io, out: t => { out.push(t); }, stdout: { env: { LANG: "C.UTF-8" } } });
+    return { code, text: out.join("") };
+  };
+  /** The mark and the change of each row, without its path. */
+  const rows = (text: string) => [...text.matchAll(/^ *(\S+) +(claude|codex)( skill)?: (.*?) \//gm)].map(m => `${m[1]} ${m[2]}${m[3] ?? ""}: ${m[4]}`);
+  const NOTHING = "nothing was written";
+
+  const blocked = await human("codex", "--apply");
+  expect(blocked.code).toBe(2);
+  expect(rows(blocked.text)).toEqual(["~ codex: would add", "✗ codex skill: refused"]);
+  expect(blocked.text.split(NOTHING)).toHaveLength(2);
+  const all = await human("all", "--apply");
+  expect(all.code).toBe(2);
+  expect(rows(all.text)).toEqual(["~ claude: would add", "~ claude skill: would add", "~ codex: would add", "✗ codex skill: refused"]);
+  expect(all.text.split(NOTHING)).toHaveLength(2);
+  expect(tree(h.root)).toEqual(before);
+
+  const others = [await human("claude"), await human("claude", "--apply"), await human("claude", "--apply"), await human("claude", "--undo"), await human("codex")];
+  expect(others.map(o => o.code)).toEqual([0, 0, 0, 0, 2]);
+  expect(others.map(o => rows(o.text))).toEqual([
+    ["~ claude: would add", "~ claude skill: would add"],
+    ["✓ claude: add", "✓ claude skill: add"],
+    ["✓ claude: unchanged", "✓ claude skill: unchanged"],
+    ["✓ claude: removed", "✓ claude skill: removed"],
+    ["~ codex: would add", "✗ codex skill: refused"],
+  ]);
+  for (const o of others) expect(o.text).not.toContain(NOTHING);
+
+  // Stopped partway: what was written before the refusal stays shown as done.
+  writeFileSync(join(h.root, ".claude.json.agent-hosts.lock"), "");
+  const stopped = await human("claude", "--apply");
+  expect(stopped.code).toBe(3);
+  expect(stopped.text).not.toContain(NOTHING);
+
+  rmSync(join(h.root, ".claude.json.agent-hosts.lock"));
+  rmSync(join(h.root, ".codex/skills/tex"), { recursive: true });
+  writeFileSync(join(h.root, ".codex/config.toml.agent-hosts.lock"), "");
+  const partway = await human("all", "--apply");
+  expect(partway.code).toBe(3);
+  expect(rows(partway.text)).toEqual(["✓ claude: add", "✓ claude skill: add", "✗ codex: refused"]);
+  expect(partway.text).toContain("codex skill: unchanged (not-attempted)");
+  expect(partway.text).not.toContain(NOTHING);
+  rmSync(join(h.root, ".codex/config.toml.agent-hosts.lock"));
+
+  // Blocked with nothing left to add: the entries are in place and only a skill folder is refused.
+  expect((await human("codex", "--apply")).code).toBe(0);
+  rmSync(join(h.root, ".codex/skills/tex"), { recursive: true });
+  mkdirSync(join(h.root, ".codex/skills/tex"));
+  writeFileSync(join(h.root, ".codex/skills/tex/SKILL.md"), "mine\n");
+  const settled = await human("codex", "--apply");
+  expect(settled.code).toBe(2);
+  expect(rows(settled.text)).toEqual(["✓ codex: unchanged", "✗ codex skill: refused"]);
+  expect(settled.text.split(NOTHING)).toHaveLength(2);
+  // The report says so too, and only then.
+  expect((await h.run("codex", "--apply")).report).toMatchObject({ applied: false, blocked: true });
+  const inPlace = (await h.run("claude", "--apply")).report;
+  expect(inPlace).toMatchObject({ applied: false });
+  expect(inPlace).not.toHaveProperty("blocked");
+  expect((await human("claude", "--undo")).code).toBe(0);
+
+  // A compiled build that wrote the entry and refused only the link.
+  const spy = spyOn(compiled, "compiledBuild").mockReturnValue(true);
+  try {
+    const written = await human("claude", "--apply");
+    expect(written.code).toBe(2);
+    expect(rows(written.text)).toEqual(["✓ claude: add", "✗ claude skill: refused"]);
+    expect(written.text).not.toContain(NOTHING);
+    const blockedToo = await human("codex", "--apply");
+    expect(blockedToo.code).toBe(2);
+    // The entry written above names another command, so this build would replace it.
+    expect(rows(blockedToo.text)).toEqual(["~ codex: would replace", "✗ codex skill: refused"]);
+  } finally { spy.mockRestore(); }
 });
 
 test("#60: a compiled build registers its executable for every agent, refuses only the skill link, and undoes both", async () => {
