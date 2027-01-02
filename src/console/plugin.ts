@@ -150,7 +150,8 @@ function checkCurrent(view: ProjectView): boolean | null {
   const { check } = view;
   if (!check) return false;
   // A damaged result says nothing about the last build, like a missing one.
-  const result = view.result && (view.result.status === "ok" ? Array.isArray(view.result.outputs) && view.result.outputs.length : typeof view.result.status === "string") ? view.result : null;
+  const last = view.result, outputs: unknown = last?.outputs;
+  const result = last?.status === "failed" || (last?.status === "ok" && Array.isArray(outputs) && outputs.some(pdf => isDigest(pdf?.sha256))) ? last : null;
   if (result && result.status !== "ok") return result.buildId != null && check.buildId === result.buildId;
   // The check, the last build and the PDFs in place belong together only when all three name one source tree.
   const trees = [check.sourceTreeSha256, result?.sourceTreeSha256, view.receipt?.sourceTreeSha256];

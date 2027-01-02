@@ -201,6 +201,7 @@ test("#80: a bibliography is looked up among the sent files as TeX does, and rea
   const big = `${bib("known")}${"%".repeat(8 << 20)}`;
   const shared = '[snapshot]\nextra = [{ path = "../shared", as = "shared" }]\n';
   const exclude = (path: string) => `${shared}exclude = ["${path}"]\n`;
+  const two = { "atex.toml": '[snapshot]\nextra = [{ path = "../zoo", as = "z" }, { path = "../shared", as = "a" }]\n', "../zoo/x.txt": "" };
   const READ: string[] = [], MISSING = ["missing-input", "unknown-cite-key"], UNREAD = ["unused-bib-entry"];
   // The argument of \bibliography, what is there, the findings with \cite{known}, and the files listed as skipped.
   const rows: [string, string, Record<string, string>, string[], string[]?][] = [
@@ -230,6 +231,19 @@ test("#80: a bibliography is looked up among the sent files as TeX does, and rea
     ["a name and a dotted path", "refs,./refs", { "../shared/refs.bib": bib("known") }, ["missing-input"]],
     ["the project's copy comes before that of an extra", "refs", { "refs.bib": bib("other"), "../shared/refs.bib": bib("known") }, ["unknown-cite-key", "unused-bib-entry"]],
     ["the key only in the copy of the project", "refs", { "refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, READ],
+    ["the first extra that has it", "refs", { ...two, "../shared/b/refs.bib": bib("other"), "../zoo/refs.bib": bib("known") }, ["unknown-cite-key"]],
+    ["an unused copy over the limit", "refs", { ...two, "../shared/refs.bib": bib("known"), "../zoo/refs.bib": big }, READ],
+    ["the extra's own folder before the ones in it", "refs", { "../shared/a/refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, ["unknown-cite-key"]],
+    ["two folders of an extra, in an unknown order", "refs", { "../shared/a/refs.bib": bib("other"), "../shared/b/refs.bib": bib("known") }, READ],
+    ["a hidden folder of an extra", "refs", { "../shared/.old/refs.bib": bib("known") }, MISSING],
+    ["a path up to the extra", "../ext/shared/refs", { "../shared/refs.bib": bib("known") }, READ],
+    ["a container path", "/work/ext/shared/refs", { "../shared/refs.bib": bib("known") }, READ],
+    ["a container path to nothing", "/work/refs", { "refs.bib": bib("known") }, MISSING],
+    ["up from a folder", "a/../refs", { "refs.bib": bib("known"), "a/x.txt": "" }, READ],
+    ["up from a folder that was not sent", "a/../refs", { "refs.bib": bib("known"), "../shared/refs.bib": bib("known") }, MISSING],
+    ["spare entries in a folder named ext", "ext/refs", { "ext/refs.bib": bib("known") + bib("other") }, ["unused-bib-entry"]],
+    ["spare entries behind a link into an extra", "link", { "../shared/refs.bib": bib("known") + bib("other"), LINK: "../shared/refs.bib" }, READ],
+    ["another case of a letter outside ASCII", "Études", { "études.bib": bib("known") }, MISSING],
     ["another case of the file name", "Refs", { "refs.bib": bib("known") }, READ],
     ["another case in an extra", "Refs", { "../shared/a/refs.bib": bib("known") }, READ],
     ["another case of the folder", "Bib/refs", { "bib/refs.bib": bib("known") }, MISSING],
@@ -247,6 +261,13 @@ test("#80: a bibliography is looked up among the sent files as TeX does, and rea
     expect([name, report.incomplete.filter(f => f.endsWith(".bib"))]).toEqual([name, skipped]);
     expect([name, c.err.join("").includes("skipped")]).toEqual([name, skipped.length > 0]);
   }
+  // A bibliography replaced while the build ran is not the one the PDF was made from.
+  const root = project({ "paper.tex": "\\documentclass{article}\\begin{document}\\cite{known}\\bibliography{refs}\\end{document}\n", "refs.bib": bib("known") });
+  const run = checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS });
+  const c = cli(root, async (...args) => { const done = await run(...args); writeFileSync(join(root, "refs.bib"), bib("replaced")); return done; });
+  await main(["check", "--json"], c.io);
+  const report = JSON.parse(c.out.join("")) as { findings: { code: string }[]; incomplete: string[] };
+  expect([report.findings.map(f => f.code).filter(f => /bib|cite|input/.test(f)), report.incomplete.includes("refs.bib")]).toEqual([UNREAD, true]);
 });
 
 test("AC3 end to end with a stand-in container: exit 1 on blocking, 0 on warnings, JSON lists every code", async () => {

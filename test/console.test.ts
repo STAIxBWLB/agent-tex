@@ -812,7 +812,7 @@ test("#73: an unknown tree digest hides neither another PDF nor two known trees 
     s.edit("check.json", data => { data.checked?.pop(); delete data.pages.notes; });
     expect([old, "one and one", await s.current()]).toEqual([old, "one and one", false]);
     // A result.json that says nothing is no result, and a page count that was not made can be another PDF's.
-    for (const damaged of ["{}", '{"status":"ok"}', "[]", "{"]) {
+    for (const damaged of ["{}", '{"status":"ok"}', '{"status":"ok","outputs":[null]}', '{"status":"","buildId":"x"}', "[]", "{"]) {
       writeFileSync(s.last("result.json"), damaged);
       expect([old, damaged, await s.current()]).toEqual([old, damaged, false]);
     }
