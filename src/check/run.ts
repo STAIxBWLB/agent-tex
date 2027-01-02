@@ -5,13 +5,13 @@ import { DEFAULT_FLOATS, floatFindings, type FloatChecks } from "./floats.ts";
 import { slideFindings } from "./slides.ts";
 // atex check (issue #5): a build with the check step, then host-side findings from the log, the raw PDF tool outputs and the sources.
 import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, sep } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys, stripComments } from "../bib.ts";
 import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
 import { readBounded, type Config } from "../config.ts";
 import { CHECK_FINDINGS_MAX, CHECK_MESSAGE_MAX } from "../console/state.ts";
-import { scan } from "../snapshot.ts";
+import { readEntry, scan } from "../snapshot.ts";
 import { parseLog, type Diagnostic } from "../log/parse.ts";
 import { renderCheck, renderWarning } from "../output.ts";
 import { jobnames, type Result } from "../protocol.ts";
@@ -66,7 +66,11 @@ export interface CheckInput {
   partial?: Set<string>;
   /** Read a project file by path relative to the root; null when absent or outside the root. */
   read?: (rel: string) => string | null;
-  /** Filled by `read` with the files of the project that exist but could not be read or are too large. */
+  /** The files the build sent, by their names in the snapshot (`src/...` for the project, `ext/<as>/...` for its extras), and whether each is really outside the project. */
+  sent?: ReadonlyMap<string, boolean>;
+  /** Read a sent file of an extra by its name in the snapshot. */
+  readExtra?: (name: string) => string | null;
+  /** Filled by both readers with the sent files that could not be read or are too large. */
   unread?: ReadonlySet<string>;
   /** Venue checks: the project's .tex files (relative paths) and raw bytes of a project file. */
   texFiles?: () => string[];
@@ -101,6 +105,40 @@ export function projectBytes(root: string): (rel: string) => Uint8Array | string
   };
 }
 
+/** The project's name for a sent file; one of an extra keeps its name in the snapshot. */
+const label = (name: string) => name.startsWith("src/") ? name.slice(4) : name;
+
+/**
+ * Looks a bibliography path up among the sent files as TeX does in the container. An absolute path, or one that starts
+ * with a dot, names one place. Any other is searched in the project, since latexmk puts the main file's folder first, and
+ * then in each extra by name, in its own folder and the visible ones in it. An exact name anywhere in an extra comes before
+ * one that differs in ASCII case. Several files mean that the check cannot tell which one counts: BibTeX searches the folder
+ * of an earlier match first. Null is a path that goes into a folder and back (`x/..`): whether x is there depends on earlier builds.
+ */
+function bibliographyFinder(names: Iterable<string>, mainDir: string): (path: string) => string[] | null {
+  const fold = (name: string) => name.slice(0, name.lastIndexOf("/") + 1) + basename(name).replace(/[A-Z]/g, c => c.toLowerCase());
+  const exact = new Set(names), folded = Map.groupBy(exact, fold), dirs = new Set<string>();
+  for (const name of exact) for (let d = dirname(name); d !== "."; d = dirname(d)) dirs.add(d);
+  const search = (folders: string[], path: string): string[] => {
+    const places = folders.map(d => join(d, path));
+    const same = places.filter(name => exact.has(name));
+    return same.length ? same : places.flatMap(name => folded.get(fold(name)) ?? []);
+  };
+  return path => {
+    const steps = path.split("/").filter(part => part && part !== ".");
+    if (steps.some((part, i) => part === ".." && (isAbsolute(path) || steps[i - 1] !== undefined && steps[i - 1] !== ".."))) return null;
+    // The image unpacks the files under /work.
+    if (isAbsolute(path)) return steps[0] === "work" ? search([""], steps.slice(1).join("/")) : [];
+    const own = search([mainDir ? `src/${mainDir}` : "src"], path);
+    if (own.length || /^\.{1,2}\//.test(path)) return own;
+    for (const extra of [...dirs].filter(d => /^ext\/[^/]+$/.test(d)).sort()) {
+      const found = search([...dirs].filter(d => d === extra || (d.startsWith(`${extra}/`) && !d.slice(extra.length).includes("/."))), path);
+      if (found.length) return found;
+    }
+    return [];
+  };
+}
+
 export function projectReader(root: string): (rel: string) => string | null {
   const real = realpathSync(root);
   return rel => {
@@ -111,11 +149,6 @@ export function projectReader(root: string): (rel: string) => string | null {
     if (resolved !== real && !resolved.startsWith(real + sep)) return null;
     try { return readBounded(resolved, SOURCE_MAX, rel); } catch { return null; }
   };
-}
-
-/** The real path of a regular file, links followed; null when there is none. */
-function realFile(path: string): string | null {
-  try { const real = realpathSync(path); return statSync(real).isFile() ? real : null; } catch { return null; }
 }
 
 export function analyze(input: CheckInput): CheckReport {
@@ -270,30 +303,44 @@ export function analyze(input: CheckInput): CheckReport {
     const sources = [...read].filter(p => p.endsWith(".tex")).map(rel);
     if (!sources.includes(cfg.main)) sources.unshift(cfg.main);
     const cites: { key: string; file: string; line: number }[] = [];
-    const bibs = new Set<string>();
-    const keys = new Map<string, { file: string; line: number }>();
+    const bibs = new Set<string>(), missing = new Set<string>(), unclear = new Map<string, string[] | null>();
+    const keys = new Map<string, { file: string; line: number } | null>();
+    const find = input.sent && bibliographyFinder(input.sent.keys(), mainDir);
     for (const file of sources) {
       const tex = input.read(file);
       if (tex === null) continue;
       for (const c of citeKeys(tex)) cites.push({ ...c, file });
-      for (const b of bibFiles(tex)) bibs.add(isAbsolute(b) ? join(b) : rel(b));
+      for (const b of bibFiles(tex)) {
+        const path = isAbsolute(b) ? join(b) : rel(b);
+        // Without the build's list, the project's reader decides, on the path as written.
+        const files = find ? find(b) : isAbsolute(b) || path.startsWith("../") || input.read(path) === null ? [] : [`src/${path}`];
+        if (!files || files.length > 1) unclear.set(b, files); else if (files.length) bibs.add(files[0]!); else missing.add(path);
+      }
       for (const k of bibitemKeys(tex)) keys.set(k, { file, line: lineOf(tex, `\\bibitem`, k) });
     }
-    for (const file of bibs) {
-      // Decided on the path as written: the container has no such file, even when the host finds one by that path.
-      const bib = isAbsolute(file) || file.startsWith("../") ? null : input.read(file);
-      if (bib === null && input.unread?.has(file)) {
-        add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} was not read, so citations were not compared with it; make it a readable file of at most ${SOURCE_MAX} bytes` });
-        continue;
-      }
-      if (bib === null) { add({ code: "missing-input", file, line: null, message: `bibliography ${file} is not in the project` }); continue; }
-      for (const k of bibKeys(bib)) if (!keys.has(k)) keys.set(k, { file, line: lineOf(bib, "@", k) });
+    for (const file of missing) add({ code: "missing-input", file, line: null, message: `bibliography ${file} is not in the project, or .atexignore or [snapshot] exclude keeps it out of the build` });
+    let unread = unclear.size > 0;
+    for (const [file, files] of unclear) {
+      const why = files ? `can be any of several files in the build (${files.map(label).sort().join(", ")})` : "goes into a folder and back (..), which atex does not look up";
+      const next = files ? `, such as ${relative(join("src", mainDir), files.sort()[0]!)}` : ", without that step";
+      add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} ${why}, so citations were not compared with it; name the file by its path from the main file's folder${next}` });
+      incomplete.push(file);
+      for (const n of names) input.partial?.add(n);
     }
-    if (keys.size || bibs.size) {
+    for (const name of bibs) {
+      const file = label(name);
+      const bib = name === file ? input.readExtra?.(name) ?? null : input.read(file);
+      if (bib === null) {
+        unread = true;
+        add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} was not read, so citations were not compared with it; make it a readable file of at most ${SOURCE_MAX} bytes that does not change during the build` });
+      } else for (const k of bibKeys(bib)) if (!keys.get(k)) keys.set(k, input.sent?.get(name) ? null : { file, line: lineOf(bib, "@", k) });
+    }
+    if (keys.size || bibs.size || missing.size || unclear.size) {
       const cited = new Set(cites.map(c => c.key));
       // A key may be in the bibliography that was not read.
-      if (![...bibs].some(b => input.unread?.has(b))) for (const c of cites) if (c.key !== "*" && !keys.has(c.key)) add({ code: "unknown-cite-key", file: c.file, line: c.line, message: `\\cite key ${c.key} is not in the bibliography` });
-      if (!cited.has("*")) for (const [k, at] of keys) if (!cited.has(k)) add({ code: "unused-bib-entry", file: at.file, line: at.line, message: `bibliography entry ${k} is never cited` });
+      if (!unread) for (const c of cites) if (c.key !== "*" && !keys.has(c.key)) add({ code: "unknown-cite-key", file: c.file, line: c.line, message: `\\cite key ${c.key} is not in the bibliography` });
+      // A file outside the project can serve several papers, so its other entries are no finding (null above).
+      if (!cited.has("*")) for (const [k, at] of keys) if (at && !cited.has(k)) add({ code: "unused-bib-entry", file: at.file, line: at.line, message: `bibliography entry ${k} is never cited` });
     }
   }
 
@@ -339,16 +386,20 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
     cwd: io.cwd ?? process.cwd(), main, executor, json, env: io.env, job: { check: true },
     after: (ctx: AfterBuild) => {
       const partial = new Set<string>();
-      // A project file that is there but could not be read, such as one over SOURCE_MAX: the source checks skipped it.
+      // Files that the build sent and the source checks skipped, such as one over SOURCE_MAX.
       const unread = new Set<string>();
-      // Of these, the ones really inside the project. A bibliography linked from elsewhere keeps its findings as missing.
-      const own = new Set<string>();
-      const reader = projectReader(ctx.cfg.root);
-      const source = (rel: string) => {
-        const text = reader(rel);
-        const path = text === null ? realFile(join(ctx.cfg.root, rel)) : null;
-        if (path) { unread.add(rel); if (path.startsWith(realpathSync(ctx.cfg.root) + sep)) own.add(rel); }
-        return text;
+      const sent = new Map(ctx.sent.map(e => [e.name, e]));
+      const inside = realpathSync(ctx.cfg.root) + sep;
+      const readSent = (name: string) => {
+        const entry = sent.get(name);
+        if (!entry) return null;
+        // The file that was sent, or none: one replaced during the build is not what the PDF was made from.
+        try {
+          const data = entry.size <= SOURCE_MAX ? readEntry(entry) : null;
+          if (data && createHash("sha256").update(data).digest("hex") === entry.sha256) return dec.decode(data);
+        } catch { /* listed below */ }
+        unread.add(label(name));
+        return null;
       };
       const bytes = projectBytes(ctx.cfg.root);
       const raw = (rel: string) => {
@@ -356,7 +407,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
         if (typeof data === "string" && existsSync(join(ctx.cfg.root, rel))) unread.add(rel);
         return data;
       };
-      const report = analyze({ partial, unread: own, cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: source, requireEvidence: true,
+      const report = analyze({ partial, unread, sent: new Map(ctx.sent.map(e => [e.name, !e.path.startsWith(inside)])), cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: rel => readSent(`src/${rel}`), readExtra: readSent, requireEvidence: true,
         texFiles: () => projectTexFiles(ctx.cfg), readBytes: raw });
       // Kept for the console (issue #13): the report, and the word boxes of the first output for the text under a note.
       const names = jobnames({ v: 1, main: ctx.cfg.main, engine: "pdflatex", variants: ctx.cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false });
@@ -391,7 +442,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
         return fail({ ...io, tool: "atex check", json }, 3, `checked, but could not keep check.json and bbox.html in ${ctx.last} for the console (${(error as NodeJS.ErrnoException).code})`, `check that ${ctx.cfg.stateDir} is writable, or set XDG_STATE_HOME`);
       }
       if (unread.size) {
-        const message = `the source checks skipped ${[...unread].join(", ")}`, next = `make each one a readable file of at most ${SOURCE_MAX} bytes, then rerun atex check`;
+        const message = `the source checks skipped ${[...unread].join(", ")}`, next = `make each one a readable file of at most ${SOURCE_MAX} bytes that does not change during the build, then rerun atex check`;
         io.err(json ? `atex check: ${message}\n  next: ${next}\n` : renderWarning(message, next, io.stderr, "atex check"));
       }
       io.out(json ? `${JSON.stringify(report)}\n` : renderCheck(report, join(ctx.last, "log"), io.stdout ?? {}));
