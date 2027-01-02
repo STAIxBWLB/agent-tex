@@ -16,7 +16,7 @@ import { parseLog, type Diagnostic } from "../log/parse.ts";
 import { renderCheck, renderWarning } from "../output.ts";
 import { jobnames, type Result } from "../protocol.ts";
 import type { CheckCode } from "./codes.ts";
-import { bboxPages, layoutOverrides, lockedFileFindings, pdfVenueFindings } from "./venue.ts";
+import { bboxPages, layoutOverrides, type LockedFile, lockedFileFindings, pdfVenueFindings } from "./venue.ts";
 import { chktexReadable, flsInputs, labelPage, outsidePageBox, parseChktex, parsePdffonts, parsePdfinfo } from "./pdf.ts";
 
 export interface Finding {
@@ -74,7 +74,7 @@ export interface CheckInput {
   unread?: ReadonlySet<string>;
   /** Venue checks: the project's .tex files (relative paths) and raw bytes of a project file. */
   texFiles?: string[];
-  readBytes?: (rel: string) => Uint8Array | string;
+  readBytes?: (rel: string) => LockedFile;
 }
 
 /** The project's .tex files among those the build sent (so .atexignore and [snapshot] exclude apply), relative to the root. */
@@ -422,7 +422,11 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       const inside = realpathSync(ctx.cfg.root) + sep;
       const readSent = sentReader(ctx.sent, unread);
       const bytes = projectBytes(ctx.cfg.root);
-      const raw = (rel: string) => {
+      const digests = new Map(ctx.sent.map(e => [e.name, e.sha256]));
+      const raw = (rel: string): LockedFile => {
+        // A file that the build sent counts as it was sent.
+        const sha256 = digests.get(`src/${rel}`);
+        if (sha256) return { sha256 };
         const data = bytes(rel);
         if (typeof data === "string" && existsSync(join(ctx.cfg.root, rel))) unread.add(rel);
         return data;

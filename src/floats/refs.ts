@@ -24,6 +24,7 @@ function readArg(s: string, start: number): { value: string; end: number } | nul
 /** Find label declarations and references in snapshot TeX sources. */
 export function scanSourceRefs(sources: Iterable<[string, string]>): SourceScan {
   const labels = new Map<string, SourceLocation>(), refs = new Map<string, FloatRef[]>();
+  const add = (name: string, at: FloatRef) => { const list = refs.get(name); if (list) list.push(at); else refs.set(name, [at]); };
   for (const [file, text] of sources) {
     const source = withoutComments(text);
     let line = 1;
@@ -32,9 +33,11 @@ export function scanSourceRefs(sources: Iterable<[string, string]>): SourceScan 
       for (; scanned < m.index!; scanned++) if (source[scanned] === "\n") line++;
       let at = m.index! + m[0].length;
       if (m[1] === "hyperref") {
-        // \hyperref[label]{text}; the form with four groups in braces is a link to a URL.
-        const key = source[at] === "[" ? source.slice(at + 1).split("]", 1)[0]!.trim() : "";
-        if (key) refs.set(key, [...refs.get(key) ?? [], { file, line }]);
+        // \hyperref[label]{text}, also with the label in braces; the form with four groups in braces is a link to a URL.
+        const option = /\[(?:\s*\{([^{}]*)\}\s*|([^\]{}]*))\]/y;
+        option.lastIndex = at;
+        const found = option.exec(source), key = (found?.[1] ?? found?.[2] ?? "").trim();
+        if (key) add(key, { file, line });
         continue;
       }
       if (m[1] !== "label" && source[at] === "[") {
@@ -48,11 +51,7 @@ export function scanSourceRefs(sources: Iterable<[string, string]>): SourceScan 
         if (key && !key.endsWith("@cref")) labels.set(key, { file, line });
         continue;
       }
-      for (const name of arg.value.split(",").map(x => x.trim()).filter(Boolean)) {
-        const list = refs.get(name) ?? [];
-        list.push({ file, line });
-        refs.set(name, list);
-      }
+      for (const name of arg.value.split(",").map(x => x.trim()).filter(Boolean)) add(name, { file, line });
     }
   }
   return { labels, refs };

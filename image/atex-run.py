@@ -412,6 +412,7 @@ def synctex_boxes(path, wanted):
     """The horizontal boxes of the wanted pages: {page: [(left, top, right, bottom, file, files of the text in it)]}, in PDF
     points from the top left of the page; the file is None when SyncTeX does not name it. Raises ValueError for anything but SyncTeX version 1 at the usual magnification."""
     files, found, page, stack, inside = {}, {}, None, [], False
+    outer = []  # a form can lie between two sheets or, as another sheet or not, inside one
     last = ""  # with -synctex=9, "=" repeats the last written vertical coordinate of any record, also of the page before
     header = {"Magnification": 1000, "Unit": 1, "X Offset": 0, "Y Offset": 0}
     size = 0
@@ -422,12 +423,13 @@ def synctex_boxes(path, wanted):
                 raise ValueError("the SyncTeX file is too large")
             line = raw.decode("utf-8", "replace").rstrip("\n")
             kind = line[:1]
-            if kind == "{":
-                page, stack, inside = int(line[1:]), [], True
+            if kind and kind in "{<":
+                outer.append((page, stack, inside))
+                page, stack, inside = int(line[1:]) if kind == "{" else None, [], True
                 if page not in wanted:
                     page = None
-            elif kind == "}":
-                page, inside = None, False
+            elif kind and kind in "}>":
+                page, stack, inside = outer.pop()
             elif not inside:
                 key, _, rest = line.partition(":")
                 if key == "Input":

@@ -221,8 +221,9 @@ def list_links_ok():
     unknown = [None] * 9
     marked = [True, True, "ref", "ref", None, None, None, None, "ref"]
     # As with -synctex=9: a vertical coordinate like the last one is "=", here also in the first box of page 3, after the skipped page 2.
+    # A form before page 3 has the last coordinate, and the sheet in page 1 is a form as LuaTeX writes it.
     short, last = [], None
-    for line in lines[:-5] + ["{2", *box(1, 100, 110, 200, 10, 1), "}2", "{3", *box(1, 100, 110, 200, 10, 1), "}3"]:
+    for line in lines[:20] + ["{4", *box(1, 0, 30, 20, 10), "}3"] + lines[20:-5] + ["{2", *box(1, 100, 90, 200, 10, 1), "}2", "<7", *box(1, 100, 110, 200, 10), ">", "{3", *box(1, 100, 110, 200, 10, 1), "}3"]:
         parts = line.split(":")
         if line[0] in "([x":
             x, y = parts[1].split(",")

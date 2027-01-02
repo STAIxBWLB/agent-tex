@@ -189,8 +189,8 @@ test("#84: the float checks use the sources that the build sent, whatever change
     "check/paper.pdffonts.txt": "--- --- --- --- --- --- --- ---\n", "check/paper.bbox.html": '<page width="100" height="100"></page>'.repeat(5),
     "links/paper.json": JSON.stringify({ links: [{ page: 1, dest: "figure.1" }], dests: { "figure.1": 2, "figure.2": 4, "table.1": 3 } }),
   };
-  const run = async (args: string[], change: (root: string) => void, before: (root: string) => void = () => {}, files: Record<string, string> = {}) => {
-    const root = project({ "paper.tex": doc, "body.tex": body, ...files, "atex.toml": '[snapshot]\nmaxBytes = 2000\n[check]\nblocking = []\n[venue]\nlockedFiles = []\n' });
+  const run = async (args: string[], change: (root: string) => void, before: (root: string) => void = () => {}, files: Record<string, string> = {}, locked = "lockedFiles = []\n") => {
+    const root = project({ "paper.tex": doc, "body.tex": body, ...files, "atex.toml": '[snapshot]\nmaxBytes = 2000\n[check]\nblocking = []\n[venue]\n' + locked });
     before(root);
     const runner: Runner = async (_argv, consume) => {
       await consume(async () => {});
@@ -226,6 +226,11 @@ test("#84: the float checks use the sources that the build sent, whatever change
   expect(unreferenced(clean)).toEqual(["fig:old", "tab:results"]);
   expect(clean.out.findings.map((f: { code: string }) => f.code)).not.toContain("layout-override");
   expect((await run(["floats"], added)).out.rows.map((r: { refs: unknown[] }) => r.refs.length)).toEqual([1, 0, 0]);
+
+  // #90: a locked file that the build sent is compared as it was sent, and a later change does not list it as skipped.
+  const lock = async (text: string) => `lockedFiles = ["body.tex"]\nlockedSha256 = { "body.tex" = "${await sha256(encode.encode(text))}" }\n`;
+  const lockedCodes = async (text: string) => (await run(["check"], put("body.tex", "later\n"), undefined, {}, await lock(text))).out.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "locked-file-modified");
+  expect([await lockedCodes(body), await lockedCodes("later\n")]).toEqual([[], ["locked-file-modified"]]);
 
   // A source that changes: neither its old nor its new text is there to read.
   const changed = await run(["floats"], put("body.tex", "\\ref{fig:old}\n"));
@@ -375,13 +380,18 @@ test("#90: with destlabel the destinations have the names of the labels", () => 
   };
   expect(rows([{ page: 1, dest: "fig:overview", list: true }], { "fig:overview": 4 })).toEqual(["links", "fig:overview", 4, null]);
   expect(rows([{ page: 1, dest: "fig:overview", list: true }, { page: 3, dest: "fig:overview" }], { "fig:overview": 4 })).toEqual(["links", "fig:overview", 4, 3]);
+  // A parenthesis at the end is a part of the name.
+  const odd = floatMap({ aux: aux.replaceAll("fig:overview", "fig:plot(a)"), bbox, links: JSON.stringify({ links: [{ page: 3, dest: "fig:plot(a)" }, { page: 1, dest: "fig:plot(a" }], dests: { "fig:plot(a)": 4 } }), sources: [] });
+  expect([odd.rows[0]!.pdfPage, odd.rows[0]!.firstRefPage]).toEqual([4, 3]);
+  // Without the link data, the text search does not stand in for it.
+  expect(floatMap({ aux, bbox, links: null, sources: [["paper.tex", "\\ref*{fig:overview}"]] })).toMatchObject({ placement: "unsupported", rows: [{ firstRefPage: null }, {}, {}] });
   // The image leaves out a destination that is not ASCII; the entry on page 1 is still no reference.
   expect(rows([], { "Doc-Start": 1 })).toEqual(["links", "fig:overview", 2, null]);
 });
 
 test("#90: \\hyperref counts as a reference with a label, not with a URL", () => {
-  const scan = scanSourceRefs([["a.tex", ["\\hyperref[fig:a]{the \\ref{fig:b}}", "\\hyperref [ fig:a, b ] {text}", "\\hyperref{fig:url}{fig:c}{fig:d}{text}", "% \\hyperref[fig:e]{x}", "\\hyperref[]{x} \\hyperrefx[fig:f]{x}"].join("\n")]]);
-  expect([...scan.refs]).toEqual([["fig:a", [{ file: "a.tex", line: 1 }]], ["fig:b", [{ file: "a.tex", line: 1 }]], ["fig:a, b", [{ file: "a.tex", line: 2 }]]]);
+  const scan = scanSourceRefs([["a.tex", ["\\hyperref[fig:a]{the \\ref{fig:b}}", "\\hyperref [ fig:a, b ] {text} \\hyperref[{fig:a}]{text}", "\\hyperref{fig:url}{fig:c}{fig:d}{text}", "% \\hyperref[fig:e]{x}", "\\hyperref[]{x} \\hyperrefx[fig:f]{x}"].join("\n")]]);
+  expect([...scan.refs]).toEqual([["fig:a", [{ file: "a.tex", line: 1 }, { file: "a.tex", line: 2 }]], ["fig:b", [{ file: "a.tex", line: 1 }]], ["fig:a, b", [{ file: "a.tex", line: 2 }]]]);
 });
 
 test("#90: each sent source is read once, so a later change neither adds a gap nor a second answer", async () => {

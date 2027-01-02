@@ -151,15 +151,17 @@ export function layoutOverrides(file: string, tex: string): VenueFinding[] {
   return found.sort((a, b) => a.at - b.at).map(f => ({ code: "layout-override", file, line: lineAt(f.at), page: null, message: f.message }));
 }
 
-/** locked-file-modified findings: each locked file against its recorded SHA-256. `read` gives the bytes or why it could not. */
-export function lockedFileFindings(venue: VenueConfig, read: (rel: string) => Uint8Array | string): VenueFinding[] {
+export type LockedFile = Uint8Array | { sha256: string } | string;
+
+/** locked-file-modified findings: each locked file against its recorded SHA-256. `read` gives the bytes, a known digest, or why it could not. */
+export function lockedFileFindings(venue: VenueConfig, read: (rel: string) => LockedFile): VenueFinding[] {
   const out: VenueFinding[] = [];
   const restore = "restore the template's copy (atex new with the same template into an empty folder has it)";
   for (const file of venue.lockedFiles) {
     const bytes = read(file);
     const want = venue.lockedSha256[file];
     if (typeof bytes === "string") out.push({ code: "locked-file-modified", file, line: null, page: null, message: `locked file ${file} ${bytes}; ${restore}` });
-    else if (createHash("sha256").update(bytes).digest("hex") !== want) out.push({ code: "locked-file-modified", file, line: null, page: null, message: `locked file ${file} differs from the template's copy; ${restore}` });
+    else if (("sha256" in bytes ? bytes.sha256 : createHash("sha256").update(bytes).digest("hex")) !== want) out.push({ code: "locked-file-modified", file, line: null, page: null, message: `locked file ${file} differs from the template's copy; ${restore}` });
   }
   return out;
 }
