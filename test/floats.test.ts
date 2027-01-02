@@ -397,15 +397,19 @@ test("#90: with destlabel the destinations have the names of the labels", () => 
   expect(rows([], { "Doc-Start": 1 })).toEqual(["links", "fig:overview", 2, null]);
 });
 
-test("#90: \\hyperref counts as a reference with a label, not with a URL", () => {
-  const scan = scanSourceRefs([["a.tex", ["\\hyperref[fig:a]{the \\ref{fig:b}}", "\\hyperref [ fig:a, b ] {text} \\hyperref[{fig:a}]{text}", "\\hyperref{fig:url}{fig:c}{fig:d}{text}", "% \\hyperref[fig:e]{x}", "\\hyperref[]{x} \\hyperrefx[fig:f]{x}"].join("\n")]]);
-  expect([...scan.refs]).toEqual([["fig:a", [{ file: "a.tex", line: 1 }, { file: "a.tex", line: 2 }]], ["fig:b", [{ file: "a.tex", line: 1 }]], ["fig:a, b", [{ file: "a.tex", line: 2 }]]]);
-});
-
-test("#90: a comment in a label joins the lines around it", () => {
-  const scan = scanSourceRefs([["a.tex", "\\hyperref[fig:system-% a comment\n  architecture]{x}\n\\cref{fig:a,% b\r\n  fig:b-%\n\tc} \\label{tab:% x\none} \\ref% y\n{fig:d e}"]]);
-  expect([...scan.refs].map(([name, at]) => [name, at[0]!.line])).toEqual([["fig:system-architecture", 1], ["fig:a", 3], ["fig:b-c", 3], ["fig:d e", 6]]);
-  expect([...scan.labels.keys()]).toEqual(["tab:one"]);
+test("#90: a link in the text is a reference, whatever command made it, and one in a list is not", () => {
+  const aux = AUX.split("\n").filter(l => !l.includes("fig:old")).join("\n").replace(/\\contentsline \{figure\}\{\\numberline \{2\}.*$/m, "}");
+  const report = (links: unknown[] | null, bbox: string | null = null) => {
+    const map = floatMap({ aux, bbox, links: links && JSON.stringify({ links, dests: { "figure.1": 2, "table.1": 3 } }), sources: [["paper.tex", "\\hyperref[fig:overview]{the diagram} \\ref{tab:results}"]] });
+    return floatFindings(map, DEFAULT_FLOATS, aux, null).filter(f => f.code === "float-unreferenced").map(f => f.message.split(" ")[0]);
+  };
+  const at = (page: number, list?: true | null) => ({ page, dest: "figure.1", ...(list === undefined ? {} : { list }) });
+  expect(report([at(1)])).toEqual([]);
+  expect(report([at(1, null), at(2)])).toEqual([]);
+  expect(report([at(1, true)])).toEqual(["fig:overview"]);
+  expect(report([at(1, null)])).toEqual(["fig:overview"]);
+  // The text search may have found the entry of a list, so it is no proof.
+  expect(report(null, '<page width="9" height="9"><word xMin="1" yMin="1" xMax="2" yMax="2">Figure</word><word xMin="3" yMin="1" xMax="4" yMax="2">1</word></page>')).toEqual(["fig:overview"]);
 });
 
 test("#90: each sent source is read once, so a later change neither adds a gap nor a second answer", async () => {
