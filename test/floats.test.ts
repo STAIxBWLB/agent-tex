@@ -76,6 +76,47 @@ test("float checks report placement findings with labels and keep unreferenced f
   expect(unsupported.findings.map(f => f.code)).not.toContain("float-far-from-reference");
 });
 
+test("#72: one reference without a page makes the placement partly checked, and the placed figure keeps its findings", () => {
+  const word = (text: string, x: number) => `<word xMin="${x}" yMin="1" xMax="${x + 4}" yMax="10">${text}</word>`;
+  // Page 1 says "Figure 1 and 2": only the first number follows the word Figure. The figures are on pages 4 and 5.
+  const bbox = [["Figure", "1", "and", "2"], [], [], ["Figure", "1", "."], ["Figure", "2", "."]]
+    .map(words => `<page width="100" height="100">${words.map((w, i) => word(w, 1 + i * 6)).join("")}</page>`).join("");
+  const aux = ["one", "two"].map((name, i) => String.raw`\@writefile{lof}{\contentsline {figure}{\numberline {${i + 1}}{\ignorespaces ${name}}}{${i + 4}}{figure.${i + 1}}\protected@file@percent }` + "\n" + String.raw`\newlabel{fig:${name}}{{${i + 1}}{${i + 4}}{${name}}{figure.${i + 1}}{}}`).join("\n");
+  const labels = "\\label{fig:one}\n\\label{fig:two}\n";
+  const cfg = { root: "/unused", main: "paper.tex", variants: [], check: { ...DEFAULT_CHECK }, floats: { expected: [], maxDistance: 1, minTextChars: 0 } };
+  const run = (refs: string, links: object | null, partial = new Set<string>(), auxText = aux) => analyze({ cfg, partial, ok: true, log: "", read: () => labels + refs, texFiles: () => ["paper.tex"], files: new Map(
+    Object.entries({ "aux/paper.aux": auxText, "check/paper.bbox.html": bbox, ...(links ? { "links/paper.json": JSON.stringify(links) } : {}) }).map(([name, value]) => [name, new TextEncoder().encode(value)])) });
+  const far = (r: ReturnType<typeof run>) => r.findings.filter(f => f.code === "float-far-from-reference" && f.message.includes("fig:")).map(f => f.message.includes("fig:one"));
+
+  // The console reads `partial` to name the PDF that was only partly checked.
+  const gap = new Set<string>();
+  const both = run("Figure \\ref{fig:one} and \\ref{fig:two}", null, gap);
+  expect([...gap]).toEqual(["paper"]);
+  expect(both.incomplete).toContain("float-placement");
+  expect(far(both)).toEqual([true]);
+  // A figure that nothing refers to has no distance to check.
+  const none = new Set<string>();
+  const unreferenced = run("Figure \\ref{fig:one}", null, none);
+  expect(none.size).toBe(0);
+  expect(unreferenced.incomplete).not.toContain("float-placement");
+  expect(unreferenced.findings.map(f => f.code)).toContain("float-unreferenced");
+  // Plain LaTeX gives the list entry no destination. Section 2 on the page of figure 2 is not that figure's label.
+  const plain = aux.replace(/\}\{figure\.\d\}\\protected/g, "}{}\\protected") + "\n" + String.raw`\newlabel{sec:two}{{2}{5}{Two}{section.2}{}}`;
+  const shared = new Set<string>();
+  const collided = run("Figure \\ref{fig:one} and \\ref{fig:two}", null, shared, plain);
+  expect([...shared]).toEqual(["paper"]);
+  expect(collided.findings.map(f => f.code)).not.toContain("float-unreferenced");
+  // A printed page past the end of the PDF, as in a paper that starts at page 101: the figure has no page to measure from.
+  const offset = new Set<string>();
+  run("Figure \\ref{fig:one}", null, offset, aux.replaceAll("{4}", "{104}"));
+  expect([...offset]).toEqual(["paper"]);
+  // The same with links: a reference that makes no link has no page.
+  const dests = { "figure.1": 4, "figure.2": 5 };
+  const link = (n: number) => ({ page: 1, dest: `figure.${n}` });
+  expect(run("\\ref{fig:one} \\ref*{fig:two}", { links: [link(1)], dests }).incomplete).toContain("float-placement");
+  expect(run("\\ref{fig:one} \\ref{fig:two}", { links: [link(1), link(2)], dests }).incomplete).not.toContain("float-placement");
+});
+
 test("expected float absence blocks atex check and leaves the project tree and existing PDF bytes intact", async () => {
   const pdf = "%PDF-1.5 float fixture\n";
   const paper = DOC.replace("Hi", "Hi \\label{fig:overview}");

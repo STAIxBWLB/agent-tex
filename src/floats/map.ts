@@ -45,7 +45,8 @@ export function floatMap(input: FloatMapInput): FloatMap {
   const rows: FloatRow[] = parsed.floats.map(f => {
     let label = f.anchor ? parsed.labels.find(l => l.anchor === f.anchor)?.name ?? null : null;
     if (!f.anchor && f.page !== null && parsed.floats.filter(other => other.number === f.number && other.page === f.page).length === 1) {
-      const candidates = parsed.labels.filter(l => l.number === f.number && l.page === f.page);
+      // A section or table can have the same number on the same page; its label names its own counter.
+      const candidates = parsed.labels.filter(l => l.number === f.number && l.page === f.page && (!l.anchor || l.anchor.startsWith(`${f.kind}.`)));
       if (candidates.length === 1) label = candidates[0]!.name;
     }
     const labelAux = label ? parsed.labels.find(l => l.name === label) : undefined;

@@ -173,7 +173,7 @@ test("the output tar may not carry check files the job did not ask for", async (
 test("AC3/AC4: a missing or unreadable tool output is reported under the codes it feeds and never passes as clean", () => {
   const r = analyze({
     ok: true, requireEvidence: true, log: "", cfg: cfg({ maxPages: 2, blocking: ["page-limit", "outside-page-box"] }),
-    tools: [{ path: "check/paper.pdfinfo.txt", exitCode: 0 }, { path: "check/paper.pdffonts.txt", exitCode: 0 }, { path: "check/paper.chktex.txt", exitCode: 2 }],
+    tools: [{ path: "check/paper.pdfinfo.txt", exitCode: 0 }, { path: "check/paper.pdffonts.txt", exitCode: 0 }, { path: "check/paper.chktex.txt", exitCode: 0 }],
     files: files({ "check/paper.pdfinfo.txt": "", "check/paper.pdffonts.txt": PDFFONTS.split("\n")[0]!, "check/paper.chktex.txt": "" }),
   });
   expect(r.status).toBe("failed");
@@ -204,7 +204,28 @@ test("AC3: a chktex that timed out or is missing is reported, never read as no w
   const tools = (chktex: number) => ["pdfinfo.txt", "pdffonts.txt", "bbox.html", "chktex.txt"].map(e => ({ path: `check/paper.${e}`, exitCode: e === "chktex.txt" ? chktex : 0 }));
   const run = (chktex: number) => analyze({ ok: true, requireEvidence: true, log: "", files: out, tools: tools(chktex), cfg: cfg({ blocking: ["chktex"] }) });
   expect(run(0).status).toBe("ok");
-  expect(run(2).status).toBe("ok");
+  // 1 is ChkTeX's own failure, as with a broken .chktexrc: no output, and no clean check.
+  expect(run(1)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
+  expect(run(1).findings[0]!.message).toContain("from a tool that exited 1; correct the project's .chktexrc");
+  // 3 is a run that found errors: its lines are findings, and nothing is missing.
+  out.set("check/paper.chktex.txt", enc.encode("./paper.tex:4:1:2:Non-breaking space (`~') should have been used.\n"));
+  const promoted = run(3);
+  expect(promoted.incomplete).toEqual([]);
+  expect(promoted.findings.filter(f => f.code === "chktex")).toMatchObject([{ code: "chktex", severity: "blocking", line: 4 }]);
+  // With -V1 in .chktexrc ChkTeX prints another format, which atex cannot read: no clean check.
+  for (const [exit, text] of [[2, ""], [3, ""], [3, "Error 2 in paper.tex line 4: Non-breaking space (`~') should have been used.\nSee \\ref{a}.\n   ^\n"], [0, "Message 9 in paper.tex line 4\n"],
+    // The project's own format in atex's shape: the error's length, not the rule, stands before the text.
+    [3, "paper.tex:4:1:1:Non-breaking space (`~') should have been used.\n"],
+    [2, "paper.tex:4:1:2:Wrong length of dash may have been used.\n"],
+    [3, "paper.tex:4:1:1:Error 2: Non-breaking space (`~') should have been used.\n"],
+    [3, "paper.tex:3:1:2:Non-breaking space (`~') should have been used.\npaper.tex:4:1:1:Non-breaking space (`~') should have been used.\n"]] as const) {
+    out.set("check/paper.chktex.txt", enc.encode(text));
+    expect(run(exit)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
+    // Nothing in it is taken for a finding.
+    expect(run(exit).findings.filter(f => f.code === "chktex")).toHaveLength(1);
+    expect(run(exit).findings[0]!.message).toContain("is unreadable; correct the project's .chktexrc");
+  }
+  out.set("check/paper.chktex.txt", new Uint8Array());
   expect(run(124)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
   expect(run(124).findings[0]!.message).toContain("timed out");
   expect(run(127).findings[0]!.message).toContain("is not in the image");

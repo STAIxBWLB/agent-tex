@@ -1,9 +1,10 @@
 // Container tests for P4 (issue #5): opt-in, they run only with ATEX_TEST_IMAGE (CI sets atex:test after building it).
 import { describe, expect, test } from "bun:test";
-import { cpSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, copyFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build, projectId } from "../src/build.ts";
 import { main, type Io } from "../src/cli.ts";
+import { chktexReadable } from "../src/check/pdf.ts";
 import { createPlugin } from "../src/console/plugin.ts";
 import { exec } from "../src/env.ts";
 import { sha256 } from "../src/protocol.ts";
@@ -87,6 +88,48 @@ describe.skipIf(!IMAGE)("atex check, render and compare in the container", () =>
     expect(changed.code).toBe(1);
     expect(changed.json).toMatchObject({ status: "changed", changed: [2] });
   }, LONG);
+});
+
+describe.skipIf(!IMAGE)("ChkTeX exit codes in the image (issue #72)", () => {
+  test("T1: 0 clean or no input file, 2 warnings, 3 a warning promoted to an error, 1 when it could not run", async () => {
+    const root = project({
+      "clean.tex": "\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n",
+      "warning.tex": "\\documentclass{article}\n\\begin{document}\nSee \\ref{a}.\n\\end{document}\n",
+      // Bad on purpose: one file that sets off most of the rules.
+      "rules/rules.tex": readFileSync(join(import.meta.dir, "fixtures/chktex-rules.tex"), "utf8"),
+      "rules/.chktexrc": "UserWarn { text. }\nUserWarnRegex { spaces }\n",
+      "broken/clean.tex": "Text.\n",
+      "broken/.chktexrc": "CmdLine {\n",
+      "format/warning.tex": "See \\ref{a}.\n",
+      "format/.chktexrc": "CmdLine { -e2 -V1 }\n",
+      "layout/warning.tex": "See \\ref{a}.\n",
+      "layout/.chktexrc": 'OutFormat = { "x" "%f:%l:%c:%d:%m!n" }\nCmdLine { -V1 }\n',
+      "file/warning.tex": "See \\ref{a}.\n",
+      "file/.chktexrc": "CmdLine { -o/tmp/side }\n",
+    });
+    // The temporary folder is private to the host user, and the image runs as its own user; an unreadable input exits 0.
+    for (const entry of [".", ...readdirSync(root, { recursive: true })]) chmodSync(join(root, String(entry)), 0o755);
+    let out = "";
+    const run = async (dir: string, ...args: string[]) => {
+      const p = Bun.spawn([CLI, "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--cpus", "1", "--memory", "512m", "--pids-limit", "64", "-v", `${root}:/w:ro`, "-w", dir, "--entrypoint", "chktex", IMAGE!, "-q", "-I", "-f", "%f:%l:%c:%n:%m\n", ...args], { stdout: "pipe", stderr: "pipe" });
+      const [text, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+      out = text;
+      return { code, output: out.trim() !== "", readable: chktexReadable(out, code) };
+    };
+    expect(await run("/w", "clean.tex")).toEqual({ code: 0, output: false, readable: true });
+    expect(await run("/w", "absent.tex")).toEqual({ code: 0, output: false, readable: true });
+    expect(await run("/w", "warning.tex")).toEqual({ code: 2, output: true, readable: true });
+    expect(await run("/w", "-e2", "warning.tex")).toEqual({ code: 3, output: true, readable: true });
+    // The texts atex expects for the rules are the ones this ChkTeX prints.
+    expect(await run("/w/rules", "-wall", "rules.tex")).toEqual({ code: 2, output: true, readable: true });
+    expect(new Set(out.split("\n").map(line => line.split(":")[3]).filter(Boolean)).size).toBeGreaterThan(38);
+    // A -V in the project's .chktexrc wins over the format atex asks for.
+    expect(await run("/w/format", "warning.tex")).toMatchObject({ code: 3, output: true, readable: false });
+    // The same shape as atex's format, with the length where the rule number belongs.
+    expect(await run("/w/layout", "warning.tex")).toEqual({ code: 2, output: true, readable: false });
+    expect(await run("/w/file", "warning.tex")).toMatchObject({ code: 2, output: false, readable: false });
+    expect(await run("/w/broken", "clean.tex")).toMatchObject({ code: 1, output: false });
+  }, 120_000);
 });
 
 describe.skipIf(!IMAGE)("the console's check state over several real PDFs (issue #61)", () => {
