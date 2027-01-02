@@ -310,12 +310,16 @@ describe.skipIf(!IMAGE)("float mapping and rendering in the container (issue #15
     const root = floatPaper("listed"), tex = join(root, "paper.tex");
     writeFileSync(tex, readFileSync(tex, "utf8").replace("[linktoc=all]", `[${options}]`));
     writeFileSync(join(root, "atex.toml"), `engine = "${engine}"\n`);
+    // With destlabel the link targets have the names of the labels; qpdf shows these two in different ways. The Roman page numbers leave only the targets to give the PDF pages.
+    const named = options.includes("destlabel"), two = named ? "fig:overview-둘" : "fig:two", table = named ? "tab:둘 (2)" : "tab:one";
+    if (named) writeFileSync(tex, readFileSync(tex, "utf8").replaceAll("fig:two", two).replaceAll("tab:one", table).replace("\\begin{document}\n", "\\begin{document}\\pagenumbering{roman}\n"));
     // fig:one has only a \\ref*, fig:two a link on page 2, and the lists on page 1 link to all.
     const map = await atex(root, ["floats"]);
-    expect(map.json.rows.map((r: { label: string; pdfPage: number; firstRefPage: number | null }) => [r.label, r.pdfPage, r.firstRefPage])).toEqual([["fig:one", 4, null], ["fig:two", 4, 2], ["tab:one", 4, 2]]);
+    expect(map.json.placement).toBe("links");
+    expect(map.json.rows.map((r: { label: string; pdfPage: number; firstRefPage: number | null }) => [r.label, r.pdfPage, r.firstRefPage])).toEqual([["fig:one", 4, null], [two, 4, 2], [table, 4, 2]]);
     const report = await atex(root, ["check"]);
     expect(report.json.incomplete).toContain("float-placement");
-    expect(report.json.findings.filter((f: { code: string }) => f.code === "float-far-from-reference").map((f: { message: string }) => f.message.split(" ")[0]).sort()).toEqual(["fig:two", "tab:one"]);
+    expect(report.json.findings.filter((f: { code: string }) => f.code === "float-far-from-reference").map((f: { message: string }) => f.message.split(" is on ")[0]).sort()).toEqual([two, table]);
   }, LONG);
 
   test("AC2: reports unreferenced, distant and post-body floats with their labels", async () => {

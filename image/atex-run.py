@@ -52,6 +52,8 @@ RENDER_PAGES_MAX = 20
 # are of its shortext option), and the partial ones of titletoc.
 LIST_FILE = re.compile(r"\.(?:lo[ft]|[mps]l[ft][0-9]*|[FTGUHV][0-9]+)$")
 # Uncompressed. 150 pages take about 5 MiB.
+# The characters of PDFDocEncoding with another code than in Unicode. 0x9f has none, and qpdf shows it as the replacement character.
+PDFDOC = {**dict(zip("˘ˇˆ˙˝˛˚˜", range(0x18, 0x20))), **dict(zip("•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž", range(0x80, 0x9f))), "�": 0x9f, "€": 0xa0}
 SYNCTEX_MAX = 256 << 20
 TOOL_TIMEOUT = 120
 NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -518,9 +520,16 @@ def qpdf_links(data, spots=None):
         return None
 
     def text_name(raw):
-        if isinstance(raw, str) and raw.startswith("u:"):
-            return raw[2:]
-        return None
+        # TeX writes a label that is not ASCII as UTF-8 bytes. qpdf takes them for PDFDocEncoding when each byte has a character there ("u:"), and shows them in hexadecimal otherwise.
+        kind, text = (raw[:2], raw[2:]) if isinstance(raw, str) else ("", "")
+        try:
+            if kind == "b:":
+                return bytes.fromhex(text).decode("utf-8")
+            if kind == "u:":
+                return bytes(PDFDOC.get(c, ord(c)) for c in text).decode("utf-8")
+        except ValueError:
+            pass
+        return text if kind == "u:" else None
 
     def media_box(node):
         for _ in range(64):

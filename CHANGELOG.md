@@ -5,7 +5,7 @@
 - With hyperref's `destlabel` option, `atex floats` and the float checks find the PDF page and the references of a figure or table by its link. Before, an entry such as "Figure 1" in a list of figures could count as its first reference and give a wrong distance.
 - A figure or table that the text links to is no longer `float-unreferenced`, whatever command made the link, such as `\hyperref[label]{text}`. Links in a list of figures or tables do not count; with an environment image before `2026.9` they do.
 - `atex check` reads each source that the build sent once. With several variants, a file that changed during the check could be listed as skipped next to findings that came from its content. A `[venue]` locked file that the build sent is compared as it was sent.
-- The links of a list of figures or tables are told apart also when a project's `latexmkrc` runs TeX with `-synctex=9`; before, no figure or table had a reference page then. This needs environment image `2026.10`.
+- The links of a list of figures or tables are told apart also when a project's `latexmkrc` runs TeX with `-synctex=9`; before, no figure or table had a reference page then. The same holds for a label that is not ASCII with `destlabel`: its figure or table now has a PDF page and a reference page. Both need environment image `2026.10`.
 
 ## [0.6.0] - 2027-01-02
 

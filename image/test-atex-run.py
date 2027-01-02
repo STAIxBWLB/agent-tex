@@ -161,6 +161,7 @@ def beamer_sheet_ok():
 
 def qpdf_links_ok():
     """Exercise named destinations and annotation targets against the qpdf JSON shape."""
+    korean = "b:" + "fig:둘 (2)".encode().hex()  # a label that is not ASCII, as hyperref's destlabel writes it
     data = {
         "pages": [{"object": "4 0 R"}, {"object": "5 0 R"}],
         "qpdf": [{"jsonversion": 2}, {
@@ -174,12 +175,12 @@ def qpdf_links_ok():
             "obj:12 0 R": {"value": {"/MediaBox": [10, 0, 610, 800]}},
             "obj:8 0 R": {"value": {"/Subtype": "/Text", "/A": "3 0 R"}},
             "obj:9 0 R": {"value": {"/Names": "10 0 R", "/Kids": ["9 0 R"]}},
-            "obj:10 0 R": {"value": ["u:target", "2 0 R"]},
-            "obj:11 0 R": {"value": ["7 0 R", "8 0 R"]},
+            "obj:10 0 R": {"value": ["u:target", "2 0 R", korean, "2 0 R", "b:ff00", "2 0 R", "u:fig:overview-ë‚Ÿ", "2 0 R", "u:é", "2 0 R", "u:fig:aÃ�", "2 0 R"]},
+            "obj:11 0 R": {"value": ["7 0 R", "8 0 R", {"/Subtype": "/Link", "/A": {"/S": "/GoTo", "/D": korean}}]},
             "trailer": {"value": {"/Root": "1 0 R"}},
         }],
     }
-    expected = {"links": [{"page": 1, "dest": "target"}], "dests": {"target": 2}}
+    expected = {"links": [{"page": 1, "dest": "target"}, {"page": 1, "dest": "fig:둘 (2)"}], "dests": {"target": 2, "fig:둘 (2)": 2, "fig:overview-둘": 2, "é": 2, "fig:aß": 2}}
     with tempfile.TemporaryDirectory() as work:
         use(work)
         result = {"omitted": []}
@@ -201,7 +202,7 @@ def qpdf_links_ok():
             got = json.load(archive.extractfile("links/paper.json"))
     spots = []
     atex_run.qpdf_links(data, spots)
-    ok = got == expected and spots == [(30, 94, 12)] and {"path": "links/paper.json", "exitCode": 0} in result["tools"] \
+    ok = got == expected and spots == [(30, 94, 12), None] and {"path": "links/paper.json", "exitCode": 0} in result["tools"] \
         and [tool["path"] for tool in result["tools"] if "marked" in tool] == ["check/paper.chktex.txt"]
     print(f"{'ok  ' if ok else 'FAIL'} qpdf named destinations and GoTo annotations" + ("" if ok else f": {got!r}"))
     return ok
