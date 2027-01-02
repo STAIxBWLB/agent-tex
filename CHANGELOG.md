@@ -8,7 +8,7 @@
 - The console's Build panel treats a blank or malformed source tree digest in the receipt or the check report as unknown, not as a different build.
 - `atex check` no longer reports a cited bibliography that is too large to read (over 8 MiB) as missing, or its keys as unknown; one finding says that it was not read.
 - `atex check` recognizes a ChkTeX output format set by the project by a mark that the environment image puts before each line in atex's own format. A project format without a newline could hide an error, and one with other values in front gave findings with a wrong file or line. With an image that has no mark yet, the previous check by the shape and text of each line stays.
-- Lines that ChkTeX wrote before it timed out are no longer reported as findings; the run is listed under `incomplete` only.
+- Lines that ChkTeX wrote before it timed out are no longer reported as findings. One finding says that the run did not finish, and it is listed under `incomplete`.
 - A long finding message kept for the console is no longer cut inside a character.
 
 ## [0.5.0] - 2027-01-01

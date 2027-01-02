@@ -282,6 +282,10 @@ test("AC3: a chktex that timed out or is missing is reported, never read as no w
     expect(run(exit)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
     expect(run(exit).findings.filter(f => f.code === "chktex").map(f => f.line)).toEqual([null]);
   }
+  for (const tools of [[], undefined]) {
+    const r = analyze({ ok: true, requireEvidence: true, log: "", files: out, tools, cfg: cfg() });
+    expect(r.findings.filter(f => f.code === "chktex").map(f => f.line)).toEqual([null]);
+  }
   out.set("check/paper.chktex.txt", new Uint8Array());
   expect(run(124)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
   expect(run(124).findings[0]!.message).toContain("timed out");
@@ -291,7 +295,7 @@ test("AC3: a chktex that timed out or is missing is reported, never read as no w
     const r = analyze({ ok: true, requireEvidence: true, log: "", files: out, tools: missing, cfg: cfg({ blocking: ["chktex"] }) });
     expect(r).toMatchObject({ status: "failed" });
     expect(r.incomplete).toContain("check/paper.chktex.txt");
-    expect(r.findings.find(f => f.code === "chktex")!.message).toContain("reported no exit code");
+    expect(r.findings.filter(f => f.code === "chktex").map(f => f.message)).toEqual([expect.stringContaining("reported no exit code")]);
   }
 });
 
@@ -311,19 +315,22 @@ test("#78: marked ChkTeX output is read by its mark, and a project's own format 
   const clean = { gap: false, partial: [], lines: [] };
   const gap = { gap: true, partial: ["paper-main", "paper-notes"], lines: [] };
   const cases: [string, string, number, boolean | undefined, object][] = [
-    ["atex's format", `atex-chktex:paper.tex:4:1:2:${space}\n`, 2, true, read],
-    ["a promoted warning", `atex-chktex:paper.tex:4:1:2:${space}\n`, 3, true, read],
+    ["atex's format", `atex-chktex:4:1:2:paper.tex\t${space}\n`, 2, true, read],
+    ["a promoted warning", `atex-chktex:4:1:2:paper.tex\t${space}\n`, 3, true, read],
     // With the mark the text of a rule is free: a later ChkTeX can word it in another way.
-    ["another wording", "atex-chktex:paper.tex:4:1:2:New words.\n", 2, true, { ...read, lines: [["paper.tex", 4, "warning 2: New words."]] }],
+    ["another wording", "atex-chktex:4:1:2:paper.tex\tNew words.\n", 2, true, { ...read, lines: [["paper.tex", 4, "warning 2: New words."]] }],
     ["nothing to report", "", 0, true, clean],
     ["two diagnostics run together", `paper.tex:4:1:2:${space}paper.tex:1:14:20:User-specified pattern found: TODO.`, 3, true, gap],
     ["the severity first", `Warning:paper.tex:4:1:2:${space}\n`, 2, true, gap],
     ["line and column swapped", `paper.tex:1:4:2:${space}\n`, 2, true, gap],
     ["atex's own shape without the mark", `paper.tex:4:1:2:${space}\n`, 2, true, gap],
-    ["one line without the mark", `atex-chktex:paper.tex:4:1:2:${space}\npaper.tex:5:1:2:${space}\n`, 2, true, gap],
+    ["one line without the mark", `atex-chktex:4:1:2:paper.tex\t${space}\npaper.tex:5:1:2:${space}\n`, 2, true, gap],
+    ["numbers in the file name", `atex-chktex:4:1:2:s:00:01:30:00.tex\t${space}\n`, 2, true, { ...read, lines: [["s:00:01:30:00.tex", 4, `warning 2: ${space}`]] }],
+    ["an empty line of a project's format", "\n", 0, true, gap],
+    ["a file named like the mark, without the mark", `atex-chktex:paper.tex:4:1:2:${space}\n`, 2, undefined, { ...read, lines: [["atex-chktex:paper.tex", 4, `warning 2: ${space}`]] }],
     ["the mark alone", "atex-chktex:\n", 2, true, gap],
     ["the output in a file", "", 2, true, gap],
-    ["a timeout after some lines", `atex-chktex:paper.tex:4:1:2:${space}\n`, 124, true, gap],
+    ["a timeout after some lines", `atex-chktex:4:1:2:paper.tex\t${space}\n`, 124, true, gap],
     ["an image without the mark", `paper.tex:4:1:2:${space}\n`, 2, undefined, read],
     ["an image without the mark, another format", `Warning 2 in paper.tex line 4: ${space}\n`, 2, undefined, gap],
   ];

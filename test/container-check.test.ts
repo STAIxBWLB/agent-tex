@@ -4,7 +4,7 @@ import { chmodSync, cpSync, copyFileSync, existsSync, readdirSync, readFileSync,
 import { join } from "node:path";
 import { build, projectId } from "../src/build.ts";
 import { main, type Io } from "../src/cli.ts";
-import { CHKTEX_MARK, chktexReadable, parseChktex } from "../src/check/pdf.ts";
+import { chktexReadable, parseChktex } from "../src/check/pdf.ts";
 import { createPlugin } from "../src/console/plugin.ts";
 import { exec } from "../src/env.ts";
 import { sha256 } from "../src/protocol.ts";
@@ -110,12 +110,15 @@ describe.skipIf(!IMAGE)("ChkTeX exit codes in the image (issue #72)", () => {
     // The temporary folder is private to the host user, and the image runs as its own user; an unreadable input exits 0.
     for (const entry of [".", ...readdirSync(root, { recursive: true })]) chmodSync(join(root, String(entry)), 0o755);
     let out = "";
-    let mark = "";
+    // The format of images without the mark, then the one this image asks for.
+    const plain = "%f:%l:%c:%n:%m\n";
+    const own = JSON.parse(/^CHKTEX_FORMAT = (".*")$/m.exec(readFileSync(join(import.meta.dir, "../image/atex-run.py"), "utf8"))![1]!) as string;
+    let format = plain;
     const run = async (dir: string, ...args: string[]) => {
-      const p = Bun.spawn([CLI, "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--cpus", "1", "--memory", "512m", "--pids-limit", "64", "-v", `${root}:/w:ro`, "-w", dir, "--entrypoint", "chktex", IMAGE!, "-q", "-I", "-f", `${mark}%f:%l:%c:%n:%m\n`, ...args], { stdout: "pipe", stderr: "pipe" });
+      const p = Bun.spawn([CLI, "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--cpus", "1", "--memory", "512m", "--pids-limit", "64", "-v", `${root}:/w:ro`, "-w", dir, "--entrypoint", "chktex", IMAGE!, "-q", "-I", "-f", format, ...args], { stdout: "pipe", stderr: "pipe" });
       const [text, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
       out = text;
-      return { code, output: out.trim() !== "", readable: chktexReadable(out, code, mark !== "") };
+      return { code, output: out.trim() !== "", readable: chktexReadable(out, code, format === own) };
     };
     expect(await run("/w", "clean.tex")).toEqual({ code: 0, output: false, readable: true });
     expect(await run("/w", "absent.tex")).toEqual({ code: 0, output: false, readable: true });
@@ -126,11 +129,12 @@ describe.skipIf(!IMAGE)("ChkTeX exit codes in the image (issue #72)", () => {
     expect(new Set(out.split("\n").map(line => line.split(":")[3]).filter(Boolean)).size).toBeGreaterThan(38);
     // With the mark the same run gives the same findings (issue #78).
     const unmarked = parseChktex(out);
-    mark = CHKTEX_MARK;
+    format = own;
     expect(await run("/w/rules", "-wall", "rules.tex")).toEqual({ code: 2, output: true, readable: true });
-    expect(parseChktex(out)).toEqual(unmarked);
+    expect(parseChktex(out, true)).toEqual(unmarked);
+    expect(unmarked.length).toBeGreaterThan(10);
     expect(await run("/w/format", "warning.tex")).toMatchObject({ code: 3, output: true, readable: false });
-    mark = "";
+    format = plain;
     // A -V in the project's .chktexrc wins over the format atex asks for.
     expect(await run("/w/format", "warning.tex")).toMatchObject({ code: 3, output: true, readable: false });
     // The same shape as atex's format, with the length where the rule number belongs.

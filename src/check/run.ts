@@ -260,7 +260,7 @@ export function analyze(input: CheckInput): CheckReport {
     const lines = text(chktex) ?? "";
     const ran = input.tools?.find(x => x.path === chktex);
     // Lines in another format are not findings, and neither are those of a run that did not finish: both are listed as a gap above.
-    if ((ran ? CHKTEX_RAN.has(ran.exitCode) : !input.requireEvidence) && chktexReadable(lines, ran?.exitCode, ran?.marked)) for (const c of parseChktex(lines)) {
+    if ((ran ? CHKTEX_RAN.has(ran.exitCode) : !input.requireEvidence) && chktexReadable(lines, ran?.exitCode, ran?.marked)) for (const c of parseChktex(lines, ran?.marked)) {
       add({ code: "chktex", file: rel(c.file), line: c.line, message: `warning ${c.number}: ${c.message}` });
     }
   }
