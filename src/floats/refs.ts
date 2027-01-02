@@ -4,8 +4,8 @@ export type SourceScan = { labels: Map<string, SourceLocation>; refs: Map<string
 
 /** Remove TeX comments and the literal text of \verb while preserving newlines and source offsets. */
 function withoutComments(source: string): string {
-  // Any other escaped character, such as a literal \%, is kept and does not start a comment. TeX skips spaces after \verb and \verb*.
-  return source.replace(/\\verb(?![A-Za-z])[ \t]*(?:\*[ \t]*)?([^\s*])[^\n\r]*?\1|\\[\s\S]|%[^\n\r]*/g, match => match.length === 2 && match[0] === "\\" ? match : " ".repeat(match.length));
+  // Any other escaped character, such as a literal \%, is kept and does not start a comment. TeX skips spaces after \verb and \verb*; a star after a space is a delimiter.
+  return source.replace(/\\verb(?:\*|(?![A-Za-z*]))[ \t]*(\S)[^\n\r]*?\1|\\[\s\S]|%[^\n\r]*/g, match => match.length === 2 && match[0] === "\\" ? match : " ".repeat(match.length));
 }
 function readArg(s: string, start: number): { value: string; end: number } | null {
   while (/\s/.test(s[start] ?? "")) start++;

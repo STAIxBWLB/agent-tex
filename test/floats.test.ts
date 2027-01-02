@@ -236,6 +236,7 @@ test("#77: a comment after an escaped percent is still a comment", () => {
     [String.raw`5\% of it. % See \ref{x}.`, []], [String.raw`5\% of it, see \ref{x}.`, [1]], [String.raw`a\\% \ref{x}`, []], [String.raw`a\\\% \ref{x}`, [1]],
     [String.raw`5\% is \verb|95% CI| in \ref{x}`, [1]], [String.raw`\verb*+%+ \ref{x} % \ref{x}`, [1]], [String.raw`\verbatiminput{a} % \ref{x}`, []],
     [String.raw`5\% is \verb |95% CI| in \ref{x}`, [1]], [String.raw`\verb* |%| \ref{x}`, [1]], [String.raw`\verb@%@ \ref{x}`, [1]],
+    [String.raw`5\% is \verb**95% CI* in \ref{x}`, [1]], [String.raw`\verb**\ref{x}*`, []], [String.raw`\verb *%* \ref{x}`, [1]], [String.raw`\verb *|* \ref{x} | % \ref{x}`, [1]],
     [String.raw`\verb|% See \ref{x}.|`, []], [String.raw`\verb|\ref{x}| and \ref{x}`, [1]], [String.raw`a\\verb|% \ref{x}|`, []],
     [String.raw`5\% and 6\% % \ref{x}` + "\n\\ref{x}", [2]],
   ];
