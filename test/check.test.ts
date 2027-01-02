@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys } from "../src/bib.ts";
 import { analyze, type CheckInput } from "../src/check/run.ts";
@@ -145,6 +145,57 @@ function cli(root: string, run: Runner) {
   const io: Io = { out: t => { out.push(t); }, err: t => { err.push(t); }, exec: async () => ({ code: 1, stdout: "", stderr: "" }), run, cli: "docker", cwd: root, env: env(root) };
   return { io, out, err };
 }
+
+test("#73: a cited bibliography over the read limit is reported as not read, never as missing; one that is not there still is", async () => {
+  const check = async (files: Record<string, string>) => {
+    const c = cli(project(files), checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
+    await main(["check", "--json"], c.io);
+    const report = JSON.parse(c.out.join("")) as { findings: { code: string; file: string | null; message: string }[]; incomplete: string[] };
+    return { incomplete: report.incomplete, err: c.err.join(""), bib: report.findings.filter(f => ["missing-input", "unknown-cite-key", "unused-bib-entry"].includes(f.code)).map(f => [f.code, f.file, f.message]) };
+  };
+  const tex = (bibs: string) => `\\documentclass{article}\\begin{document}\\cite{known}\\cite{nowhere}\\bibliography{${bibs}}\\end{document}\n`;
+  const big = `${PAPER["refs.bib"]}${"%".repeat(8 << 20)}`;
+  const over = await check({ "paper.tex": tex("refs,small"), "refs.bib": big, "small.bib": "@book{spare,\n}\n" });
+  // What was read keeps its own findings.
+  expect(over.bib).toEqual([
+    ["unused-bib-entry", "refs.bib", expect.stringContaining("bibliography refs.bib was not read")],
+    ["unused-bib-entry", "small.bib", "bibliography entry spare is never cited"],
+  ]);
+  expect(over.incomplete).toContain("refs.bib");
+  expect(over.err).toContain("the source checks skipped refs.bib");
+  const gone = await check({ "paper.tex": tex("refs") });
+  expect(gone.bib.map(f => f[0])).toEqual(["missing-input", "unknown-cite-key", "unknown-cite-key"]);
+  // Two spellings of one file are one file.
+  const twice = await check({ "paper.tex": tex("refs,./refs"), "refs.bib": big });
+  expect(twice.bib.map(f => f.slice(0, 2))).toEqual([["unused-bib-entry", "refs.bib"]]);
+  expect(twice.incomplete.filter(f => f.endsWith("refs.bib"))).toEqual(["refs.bib"]);
+  // A link is an entry of its own in the snapshot, so it is reported under its own name.
+  const linked = project({ "paper.tex": tex("refs,copy"), "refs.bib": big });
+  symlinkSync(join(linked, "refs.bib"), join(linked, "copy.bib"));
+  const both = cli(linked, checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
+  await main(["check", "--json"], both.io);
+  expect(JSON.parse(both.out.join("")).incomplete.filter((f: string) => f.endsWith(".bib"))).toEqual(["refs.bib", "copy.bib"]);
+  // Neither an absolute path nor a folder is a bibliography that was not read, whatever is in the project under that name.
+  const resource = (path: string) => `\\documentclass{article}\\begin{document}\\cite{nowhere}\\addbibresource{${path}}\\end{document}\n`;
+  for (const [path, files] of [["/bib/refs.bib", { "bib/refs.bib": big }], ["refs", { "refs/refs.bib": "" }]] as const) {
+    const none = await check({ "paper.tex": resource(path), ...files });
+    expect(none.bib.map(f => f.slice(0, 2))).toEqual([["missing-input", path], ["unknown-cite-key", "paper.tex"]]);
+    expect([none.incomplete.filter(f => f.startsWith(path)), none.err]).toEqual([[], expect.not.stringContaining("skipped")]);
+  }
+  // Two spellings of one absolute path are one path too, also for a main file in a folder.
+  const nested = cli(project({ "ch/paper.tex": "\\documentclass{article}\\begin{document}\\addbibresource{/bib/refs.bib}\\addbibresource{/bib/./refs.bib}\\end{document}\n", "atex.toml": 'main = "ch/paper.tex"\n' }), checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
+  await main(["check", "--json"], nested.io);
+  expect(JSON.parse(nested.out.join("")).findings.filter((f: { code: string }) => f.code === "missing-input").map((f: { file: string }) => f.file)).toEqual(["/bib/refs.bib"]);
+  // A file next to the project is not in it, whatever its size and however the path is written, even through the project's own folder.
+  for (const path of ["../refs", "./../refs", "sub/../../refs", "../paper/big", "link"]) {
+    const root = project({ "paper/paper.tex": tex(path), "paper/atex.toml": path === "link" ? `[snapshot]\nextra = [{ path = "../shared", as = "shared" }]\n` : "", "paper/sub/x.txt": "", "paper/big.bib": path.endsWith("big") ? big : "", "refs.bib": PAPER["refs.bib"], "shared/refs.bib": PAPER["refs.bib"] });
+    if (path === "link") symlinkSync(join(root, "shared", "refs.bib"), join(root, "paper", "link.bib"));
+    const outside = cli(join(root, "paper"), checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
+    await main(["check", "--json"], outside.io);
+    expect([path, JSON.parse(outside.out.join("")).findings.map((f: { code: string }) => f.code)]).toEqual([path, expect.arrayContaining(["missing-input", "unknown-cite-key"])]);
+    if (path !== "link") expect(outside.err.join("")).not.toContain("skipped");
+  }
+});
 
 test("AC3 end to end with a stand-in container: exit 1 on blocking, 0 on warnings, JSON lists every code", async () => {
   const root = project({ ...PAPER, "atex.toml": "[check]\nmaxPages = 2\n" });

@@ -615,6 +615,8 @@ test("#61 AC2: missing, duplicate, malformed or legacy multi-output identity is 
     ["check.json", data => { delete data.checked[1].complete; }, null],
     ["check.json", data => { data.checked[1].complete = "yes"; }, null],
     ["check.json", data => { delete data.sourceTreeSha256; }, null],
+    ["check.json", data => { data.sourceTreeSha256 = ""; }, null],
+    ["check.json", data => { data.sourceTreeSha256 = "not a digest"; }, null],
     ["check.json", data => { data.sourceTreeSha256 = "0".repeat(64); }, false],
     ["check.json", data => { data.status = "build-failed"; }, false],
     ["result.json", data => { data.outputs.pop(); }, null],
@@ -633,6 +635,9 @@ test("#61 AC2: missing, duplicate, malformed or legacy multi-output identity is 
     // A build whose PDFs could not be replaced leaves the receipt of the build before it.
     ["receipt.json", data => { data.outputs[1].sha256 = "0".repeat(64); }, false],
     ["receipt.json", data => { data.sourceTreeSha256 = "0".repeat(64); }, false],
+    ["receipt.json", data => { data.sourceTreeSha256 = ""; }, null],
+    ["receipt.json", data => { data.sourceTreeSha256 = "0".repeat(63); }, null],
+    ["result.json", data => { data.sourceTreeSha256 = ""; }, null],
   ];
   const s = await twoOutputs();
   await s.cli("check");
@@ -737,6 +742,17 @@ test("#61: a report with more findings than the Build panel shows still shows th
   expect(build.checkNotice).toBe(`Some checks could not run on: default. ${why("paper.tex")} Only the first 500 of ${json.findings.length} findings are shown; atex check lists them all.`);
 });
 
+test("#73: a long message is never cut inside a character", async () => {
+  const s = setup();
+  // One extra letter moves the cut by one code unit, so one of the two messages is cut in the middle of a pair.
+  s.state.log = `(./paper.tex\n${["", "x"].map(p => `LaTeX Warning: Reference \`${p}${"😀".repeat(3000)}' on page 1 undefined on input line 3.\n`).join("\n")})`;
+  await s.cli("check");
+  const { findings } = JSON.parse(readFileSync(join(s.env.XDG_STATE_HOME, "atex", "projects", s.id, "last", "check.json"), "utf8"));
+  const long = findings.map((f: { message: string }) => f.message).filter((m: string) => m.includes("😀"));
+  expect(long.map((m: string) => m.length).sort()).toEqual([2002, 2003]);
+  for (const message of long) expect(message.isWellFormed()).toBe(true);
+});
+
 test.skipIf(process.getuid?.() === 0)("#61 AC1: a check is not current for PDFs that a failed replacement left in place", async () => {
   const s = await twoOutputs();
   expect(await s.cli("check")).toBe(0);
@@ -747,6 +763,39 @@ test.skipIf(process.getuid?.() === 0)("#61 AC1: a check is not current for PDFs 
   try { expect(await s.cli("build")).toBe(3); } finally { chmodSync(s.root, 0o700); }
   expect(readFileSync(join(s.root, "paper-notes.pdf"), "utf8")).toContain("notes 2");
   expect(await s.current()).toBe(false);
+});
+
+test("#73: an unknown tree digest hides neither another PDF nor two known trees that differ", async () => {
+  const other = "0".repeat(64);
+  const cases: [string, Record<string, (data: any) => void>, boolean | null][] = [
+    ["receipt without a tree, other PDF", { "receipt.json": d => { d.sourceTreeSha256 = ""; d.outputs[1].sha256 = other; } }, false],
+    ["result without a tree, other PDF", { "result.json": d => { d.sourceTreeSha256 = ""; }, "receipt.json": d => { d.outputs[1].sha256 = other; } }, false],
+    ["old report, receipt of another tree", { "check.json": d => { delete d.checked; }, "receipt.json": d => { d.sourceTreeSha256 = other; } }, false],
+    ["old report, other PDF", { "check.json": d => { delete d.checked; }, "receipt.json": d => { d.outputs[1].sha256 = other; } }, false],
+    ["result without a tree, receipt of another tree", { "result.json": d => { d.sourceTreeSha256 = ""; }, "receipt.json": d => { d.sourceTreeSha256 = other; } }, false],
+    ["receipt without a tree, other PDF and one more", { "receipt.json": d => { d.sourceTreeSha256 = ""; d.outputs[0].sha256 = other; d.outputs.push({ name: "paper-handout.pdf", sha256: other }); } }, false],
+    ["receipt with one more PDF", { "receipt.json": d => { d.outputs.push({ name: "paper-handout.pdf", sha256: other }); } }, null],
+    ["old report of a PDF that is gone", { "check.json": d => { delete d.checked; d.pdfSha256 = other; } }, false],
+    ["old report of a PDF that is gone, without a tree", { "check.json": d => { delete d.checked; d.sourceTreeSha256 = ""; d.pdfSha256 = other; } }, false],
+    ["one damaged entry, another PDF under the other", { "check.json": d => { delete d.checked[0].complete; d.checked[1].sha256 = other; } }, false],
+    ["old report, no difference", { "check.json": d => { delete d.checked; } }, null],
+  ];
+  const s = await twoOutputs();
+  await s.cli("check");
+  for (const [name, edits, expected] of cases) {
+    const kept = Object.keys(edits).map(file => [file, readFileSync(s.last(file))] as const);
+    for (const [file, change] of Object.entries(edits)) s.edit(file, change);
+    expect([name, await s.current()]).toEqual([name, expected]);
+    for (const [file, data] of kept) writeFileSync(s.last(file), data);
+  }
+  expect(await s.current()).toBe(true);
+  // Without the last build's result, the check and the receipt can still show a difference, but never a match.
+  rmSync(s.last("result.json"));
+  expect(await s.current()).toBe(null);
+  s.edit("receipt.json", data => { data.sourceTreeSha256 = other; });
+  expect(await s.current()).toBe(false);
+  s.edit("check.json", data => { data.status = "build-failed"; });
+  expect(await s.current()).toBe(null);
 });
 
 test("#61 AC2: a report of two PDFs from before the checked list stays unknown when only one is built now", async () => {
@@ -788,13 +837,23 @@ test("#61 AC2: a single-output report from before the checked list keeps its mea
   const current = async (report: object) => (await build(report)).checkCurrent;
   expect(await current(legacy)).toBe(true);
   expect(await current({ ...legacy, pdfSha256: "0".repeat(64) })).toBe(false);
-  expect(await current({ ...legacy, sourceTreeSha256: undefined })).toBe(false);
+  // Without a well-formed tree digest nothing shows a difference, and nothing shows a match; another PDF is still a difference.
+  for (const sourceTreeSha256 of [undefined, "", "not a digest"]) {
+    expect(await current({ ...legacy, sourceTreeSha256 })).toBe(null);
+    expect(await current({ ...legacy, sourceTreeSha256, pdfSha256: "0".repeat(64) })).toBe(false);
+  }
+  expect(await current({ ...legacy, sourceTreeSha256: "0".repeat(64) })).toBe(false);
+  expect(await current({ ...legacy, pdfSha256: undefined })).toBe(null);
   expect(await build({ ...legacy, incomplete: ["nav/paper.nav"] })).toMatchObject({ checkCurrent: true, checkNotice: `Some checks could not run. ${why("nav/paper.nav")}` });
   // A receipt with another digest is from an earlier build: the last one's PDF was not put in place.
   const receipt = join(path, "..", "receipt.json"), kept = readFileSync(receipt, "utf8"), other = JSON.parse(kept);
   other.outputs[0].sha256 = "0".repeat(64);
   writeFileSync(receipt, JSON.stringify(other));
   expect(await current(legacy)).toBe(false);
+  writeFileSync(receipt, JSON.stringify({ ...JSON.parse(kept), sourceTreeSha256: "" }));
+  expect(await current(legacy)).toBe(null);
+  rmSync(receipt);
+  expect(await current(legacy)).toBe(null);
   writeFileSync(receipt, kept);
   // The same when that receipt is damaged and the last build's own digest is the only one left to differ.
   delete other.sourceTreeSha256;

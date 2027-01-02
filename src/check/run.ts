@@ -5,8 +5,8 @@ import { DEFAULT_FLOATS, floatFindings, type FloatChecks } from "./floats.ts";
 import { slideFindings } from "./slides.ts";
 // atex check (issue #5): a build with the check step, then host-side findings from the log, the raw PDF tool outputs and the sources.
 import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys, stripComments } from "../bib.ts";
 import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
 import { readBounded, type Config } from "../config.ts";
@@ -63,6 +63,8 @@ export interface CheckInput {
   partial?: Set<string>;
   /** Read a project file by path relative to the root; null when absent or outside the root. */
   read?: (rel: string) => string | null;
+  /** Filled by `read` with the files of the project that exist but could not be read or are too large. */
+  unread?: ReadonlySet<string>;
   /** Venue checks: the project's .tex files (relative paths) and raw bytes of a project file. */
   texFiles?: () => string[];
   readBytes?: (rel: string) => Uint8Array | string;
@@ -108,6 +110,11 @@ export function projectReader(root: string): (rel: string) => string | null {
   };
 }
 
+/** The real path of a regular file, links followed; null when there is none. */
+function realFile(path: string): string | null {
+  try { const real = realpathSync(path); return statSync(real).isFile() ? real : null; } catch { return null; }
+}
+
 export function analyze(input: CheckInput): CheckReport {
   const { cfg, files } = input;
   const conf = cfg.check;
@@ -124,7 +131,7 @@ export function analyze(input: CheckInput): CheckReport {
   const names = jobnames({ v: 1, main: cfg.main, engine: "pdflatex", variants: cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false });
   const variantOf = (n: string) => cfg.variants[names.indexOf(n)]?.name ?? null;
   const mainDir = dirname(cfg.main) === "." ? "" : dirname(cfg.main);
-  const rel = (p: string) => (mainDir ? join(mainDir, p) : p).split(sep).join("/");
+  const rel = (p: string) => join(mainDir, p).split(sep).join("/");
 
   // Log: references, citations, labels, overfull boxes and missing inputs.
   const report = parseLog(input.log);
@@ -265,17 +272,23 @@ export function analyze(input: CheckInput): CheckReport {
       const tex = input.read(file);
       if (tex === null) continue;
       for (const c of citeKeys(tex)) cites.push({ ...c, file });
-      for (const b of bibFiles(tex)) bibs.add(rel(b));
+      for (const b of bibFiles(tex)) bibs.add(isAbsolute(b) ? join(b) : rel(b));
       for (const k of bibitemKeys(tex)) keys.set(k, { file, line: lineOf(tex, `\\bibitem`, k) });
     }
     for (const file of bibs) {
-      const bib = input.read(file);
+      // Decided on the path as written: the container has no such file, even when the host finds one by that path.
+      const bib = isAbsolute(file) || file.startsWith("../") ? null : input.read(file);
+      if (bib === null && input.unread?.has(file)) {
+        add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} was not read, so citations were not compared with it; make it a readable file of at most ${SOURCE_MAX} bytes` });
+        continue;
+      }
       if (bib === null) { add({ code: "missing-input", file, line: null, message: `bibliography ${file} is not in the project` }); continue; }
       for (const k of bibKeys(bib)) if (!keys.has(k)) keys.set(k, { file, line: lineOf(bib, "@", k) });
     }
     if (keys.size || bibs.size) {
       const cited = new Set(cites.map(c => c.key));
-      for (const c of cites) if (c.key !== "*" && !keys.has(c.key)) add({ code: "unknown-cite-key", file: c.file, line: c.line, message: `\\cite key ${c.key} is not in the bibliography` });
+      // A key may be in the bibliography that was not read.
+      if (![...bibs].some(b => input.unread?.has(b))) for (const c of cites) if (c.key !== "*" && !keys.has(c.key)) add({ code: "unknown-cite-key", file: c.file, line: c.line, message: `\\cite key ${c.key} is not in the bibliography` });
       if (!cited.has("*")) for (const [k, at] of keys) if (!cited.has(k)) add({ code: "unused-bib-entry", file: at.file, line: at.line, message: `bibliography entry ${k} is never cited` });
     }
   }
@@ -324,10 +337,13 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       const partial = new Set<string>();
       // A project file that is there but could not be read, such as one over SOURCE_MAX: the source checks skipped it.
       const unread = new Set<string>();
+      // Of these, the ones really inside the project. A bibliography linked from elsewhere keeps its findings as missing.
+      const own = new Set<string>();
       const reader = projectReader(ctx.cfg.root);
       const source = (rel: string) => {
         const text = reader(rel);
-        if (text === null && existsSync(join(ctx.cfg.root, rel))) unread.add(rel);
+        const path = text === null ? realFile(join(ctx.cfg.root, rel)) : null;
+        if (path) { unread.add(rel); if (path.startsWith(realpathSync(ctx.cfg.root) + sep)) own.add(rel); }
         return text;
       };
       const bytes = projectBytes(ctx.cfg.root);
@@ -336,7 +352,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
         if (typeof data === "string" && existsSync(join(ctx.cfg.root, rel))) unread.add(rel);
         return data;
       };
-      const report = analyze({ partial, cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: source, requireEvidence: true,
+      const report = analyze({ partial, unread: own, cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: source, requireEvidence: true,
         texFiles: () => projectTexFiles(ctx.cfg), readBytes: raw });
       // Kept for the console (issue #13): the report, and the word boxes of the first output for the text under a note.
       const names = jobnames({ v: 1, main: ctx.cfg.main, engine: "pdflatex", variants: ctx.cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false });
@@ -362,7 +378,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       const publish = (name: string, data: string | Uint8Array) => { const temp = join(ctx.last, `.${name}.${process.pid}.tmp`); writeFileSync(temp, data); renameSync(temp, join(ctx.last, name)); };
       // A report over the console's size limit would read as no check at all, so only what the Build panel shows is kept; counts has the totals.
       const { errors: _errors, frameMaps: _frameMaps, ...rest } = report;
-      const findings = report.findings.slice(0, CHECK_FINDINGS_MAX).map(f => f.message.length > CHECK_MESSAGE_MAX ? { ...f, message: `${f.message.slice(0, CHECK_MESSAGE_MAX)}...` } : f);
+      const findings = report.findings.slice(0, CHECK_FINDINGS_MAX).map(f => f.message.length > CHECK_MESSAGE_MAX ? { ...f, message: `${f.message.slice(0, CHECK_MESSAGE_MAX).replace(/[\uD800-\uDBFF]$/, "")}...` } : f);
       try {
         rmSync(join(ctx.last, "check.json"), { force: true });
         if (bbox) publish("bbox.html", bbox); else rmSync(join(ctx.last, "bbox.html"), { force: true });
