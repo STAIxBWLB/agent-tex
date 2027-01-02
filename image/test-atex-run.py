@@ -4,10 +4,12 @@
 Usage: python3 image/test-atex-run.py
 """
 import contextlib
+import gzip
 import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -165,10 +167,11 @@ def qpdf_links_ok():
             "obj:1 0 R": {"value": {"/Type": "/Catalog", "/Names": "6 0 R"}},
             "obj:2 0 R": {"value": {"/D": ["5 0 R", "/Fit"]}},
             "obj:3 0 R": {"value": {"/S": "/GoTo", "/D": "u:target"}},
-            "obj:4 0 R": {"value": {"/Annots": "11 0 R"}},
+            "obj:4 0 R": {"value": {"/Annots": "11 0 R", "/Parent": "12 0 R"}},
             "obj:5 0 R": {"value": {}},
             "obj:6 0 R": {"value": {"/Dests": "9 0 R"}},
-            "obj:7 0 R": {"value": {"/Subtype": "/Link", "/Dest": "u:target"}},
+            "obj:7 0 R": {"value": {"/Subtype": "/Link", "/Dest": "u:target", "/Rect": [30, 700, 50, 712]}},
+            "obj:12 0 R": {"value": {"/MediaBox": [10, 0, 610, 800]}},
             "obj:8 0 R": {"value": {"/Subtype": "/Text", "/A": "3 0 R"}},
             "obj:9 0 R": {"value": {"/Names": "10 0 R", "/Kids": ["9 0 R"]}},
             "obj:10 0 R": {"value": ["u:target", "2 0 R"]},
@@ -181,6 +184,8 @@ def qpdf_links_ok():
         use(work)
         result = {"omitted": []}
         archive_out = io.BytesIO()
+        with open(os.path.join(work, "paper.fls"), "w") as recorder:
+            recorder.write("INPUT paper.tex\n")
 
         def fake_tool(cmd, path, **_kwargs):
             # Like tool(), opening stdout requires its parent directory to exist before qpdf starts.
@@ -194,9 +199,104 @@ def qpdf_links_ok():
         archive_out.seek(0)
         with tarfile.open(fileobj=archive_out) as archive:
             got = json.load(archive.extractfile("links/paper.json"))
-    ok = got == expected and {"path": "links/paper.json", "exitCode": 0} in result["tools"] \
+    spots = []
+    atex_run.qpdf_links(data, spots)
+    ok = got == expected and spots == [(30, 94, 12)] and {"path": "links/paper.json", "exitCode": 0} in result["tools"] \
         and [tool["path"] for tool in result["tools"] if "marked" in tool] == ["check/paper.chktex.txt"]
     print(f"{'ok  ' if ok else 'FAIL'} qpdf named destinations and GoTo annotations" + ("" if ok else f": {got!r}"))
+    return ok
+
+
+def list_links_ok():
+    """Tell the links of a list of figures from references by the file of the text around them (issue #77)."""
+    def box(tag, x, y, width, height, *text):  # in points, as SyncTeX writes a line: origin at the left end of the baseline
+        sp = [round(v * 65536 * 72.27 / 72) for v in (x, y, width, height)]
+        return [f"({tag},1:{sp[0]},{sp[1]}:{sp[2]},{sp[3]},0", *(f"x{t},1:{sp[0]},{sp[1]}" for t in text), ")"]
+    inputs = ["SyncTeX Version:1", "Input:1:/work/src/./p.tex", "Input:2:/work/src/./p.lof", "Input:3:/work/src/./p.F1", "Magnification:1000", "Unit:1", "X Offset:0", "Y Offset:0", "Content:"]
+    lines = [*inputs, "{1", "[1,1:0,0:0,0,0", *box(1, 0, 700, 600, 700), *box(2, 100, 110, 200, 10, 2, 1), *box(3, 100, 130, 200, 10, 3), *box(1, 100, 150, 200, 10, 1),
+             *box(1, 100, 170, 20, 10), *box(1, 100, 190, 200, 10, 1, 2), *box(9, 100, 210, 200, 10, 1), "]", "}1", "{2", *box(1, 100, 110, 200, 10, 1), "}2"]
+    # The middle of each link and its height: two lists, a line of text, a box of one word, a line from both, a line from no known file, the page alone, no place, and page 2.
+    spots = [(150, 105, 10), (150, 125, 10), (150, 145, 10), (110, 165, 10), (150, 185, 10), (150, 205, 10), (400, 400, 10), None, (150, 105, 10)]
+    pages = [1] * 8 + [2]
+    unknown = [None] * 9
+    marked = [True, True, "ref", "ref", None, None, None, None, "ref"]
+    cases = {
+        "marked": (lines, "INPUT p.lof", 1, marked),
+        "no list": (lines, "INPUT p.tex\nINPUT p.ptc", 1, ["ref"] * 9),
+        "a list only written": (lines, "INPUT p.tex\nOUTPUT p.lof", 1, ["ref"] * 9),
+        "no recorder file": (lines, None, 1, marked),
+        "an empty recorder file": (lines, "", 1, marked),
+        "a recorder file over the limit": (lines, "INPUT p.tex\n" * 20, 1, marked),
+        "older than the .aux file": (lines, "INPUT ./p.lof", -1, unknown),
+        "no file": (None, "INPUT p.lof", 1, unknown),
+        "cut off": (lines[:12] + ["(1,1:x"], "INPUT p.lof", 1, unknown),
+        "magnified": ([line.replace(":1000", ":1200") for line in lines], "INPUT p.lof", 1, unknown),
+    }
+    ok = True
+    for label, (content, fls, age, want) in cases.items():
+        with tempfile.TemporaryDirectory() as work:
+            for name, text in (("p.fls", fls), ("p.aux", "")):
+                if text is None:
+                    continue
+                with open(os.path.join(work, name), "w") as f:
+                    f.write(text)
+            if content is not None:
+                with gzip.open(os.path.join(work, "p.synctex.gz"), "wt") as f:
+                    f.write("\n".join(content) + "\n")
+                os.utime(os.path.join(work, "p.synctex.gz"), (1000 + age, 1000 + age))
+            os.utime(os.path.join(work, "p.aux"), (1000, 1000))
+            links = [{"page": page, "dest": "figure.1"} for page in pages]
+            with contextlib.redirect_stderr(io.StringIO()), patch.dict(atex_run.OUTPUT_MAX, {"fls": 100}):
+                atex_run.mark_list_links(links, spots, work, "p")
+            got = [link.get("list", "ref") for link in links]
+        if got != want:
+            ok = False
+            print(f"FAIL list links, {label}: {got!r}")
+    if ok:
+        print("ok   links of a list of figures, by the file of the text around them")
+    return ok
+
+
+def forced_run_ok():
+    """An old cache without a SyncTeX file gets one forced latexmk run, unless its recorder file rules out a list (issue #77)."""
+    job = {"v": 1, "main": "a.tex", "check": True}
+    cases = {
+        "a list": (job, "INPUT a.lof", True, [True, False]),
+        "a list and a latexmkrc": ({**job, "latexmkrc": True}, "INPUT a.lof", True, [True, False]),
+        "no recorder file": (job, None, True, [True, False]),
+        "no list": (job, "INPUT a.tex", True, [False, False]),
+        "no check": ({**job, "check": False}, "INPUT a.lof", True, [False, False]),
+        "no PDF yet": (job, "INPUT a.lof", False, [False, False]),
+    }
+    ok = True
+    for label, (wanted, fls, pdf, want) in cases.items():
+        with tempfile.TemporaryDirectory() as work:
+            use(work)
+            os.makedirs(atex_run.SRC)
+            for name, text in (("a.fls", fls), ("a.pdf", "%PDF" if pdf else None)):
+                if text is not None:
+                    with open(os.path.join(atex_run.SRC, name), "w") as f:
+                        f.write(text)
+            got = []
+
+            def latexmk(cmd, **_kwargs):
+                got.append("-g" in cmd)
+                return subprocess.CompletedProcess(cmd, 1)  # the run itself is not the subject
+
+            for _ in want:
+                out = io.TextIOWrapper(io.BytesIO())
+                with patch.object(atex_run.subprocess, "run", latexmk), patch.object(sys, "stdout", out), patch.object(sys, "stderr", sys.__stderr__):
+                    stdin = sys.stdin
+                    sys.stdin = io.TextIOWrapper(io.BytesIO(tar((".atex/job.json", json.dumps(wanted).encode(), "file"), ("src/a.tex", b"x", "file"))))
+                    try:
+                        atex_run.main()
+                    finally:
+                        sys.stdin = stdin
+        if got != want:
+            ok = False
+            print(f"FAIL forced run, {label}: {got!r}")
+    if ok:
+        print("ok   one forced run in an old cache")
     return ok
 
 
@@ -238,6 +338,8 @@ def main():
     failures += not sync_ok()
     failures += not beamer_sheet_ok()
     failures += not qpdf_links_ok()
+    failures += not list_links_ok()
+    failures += not forced_run_ok()
     failures += not float_sheet_ok()
     atex_run.INPUT_ENTRIES_MAX = 2
     code, err = run(tar((".atex/job.json", JOB, "file"), ("src/a.tex", b"x", "file"), ("src/b.tex", b"x", "file")))

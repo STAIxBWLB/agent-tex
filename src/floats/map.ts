@@ -5,19 +5,22 @@ import { scanSourceRefs, type SourceLocation } from "./refs.ts";
 export type FloatRow = {
   kind: "figure" | "table"; number: string; label: string | null; caption: string;
   page: number | null; pdfPage: number | null; refs: SourceLocation[]; firstRefPage: number | null;
+  /** Set when the PDF has a reference, but an earlier link may be one too, so that the first page is not known. */
+  firstRefUnknown?: true;
   source: SourceLocation | null;
 };
 export type FloatMap = { rows: FloatRow[]; placement: "links" | "text" | "unsupported" };
 export type FloatMapInput = { aux: string; bbox: string | null; links: string | null; sources: Iterable<[string, string]> };
 
-type PdfLinks = { links: { page: number; dest: string }[]; dests: Record<string, number> };
+/** `list` is true for a link in a list of figures or tables, and null when the build does not show whether it is one. Images before 2026.9 never set it. */
+type PdfLinks = { links: { page: number; dest: string; list?: true | null }[]; dests: Record<string, number> };
 function parseLinks(value: string | null): PdfLinks | null {
   if (value === null) return null;
   try {
     const x: unknown = JSON.parse(value);
     if (!x || typeof x !== "object" || !Array.isArray((x as PdfLinks).links) || !(x as PdfLinks).dests || typeof (x as PdfLinks).dests !== "object") return null;
     const data = x as PdfLinks;
-    if (!data.links.every(l => Number.isInteger(l.page) && l.page > 0 && typeof l.dest === "string")) return null;
+    if (!data.links.every(l => Number.isInteger(l.page) && l.page > 0 && typeof l.dest === "string" && (l.list === undefined || l.list === null || l.list === true))) return null;
     return data;
   } catch { return null; }
 }
@@ -27,10 +30,13 @@ function destinationPage(links: PdfLinks, dest: string): number | null {
   const page = links.dests[cleaned];
   return Number.isSafeInteger(page) && page! > 0 ? page! : null;
 }
-function refPagesForLinks(links: PdfLinks, anchor: string | null): number[] {
-  if (!anchor) return [];
+/** The first page with a reference to the target; null without one, and "unknown" when an earlier link may be one or not. */
+function firstLinkedPage(links: PdfLinks, anchor: string | null): number | "unknown" | null {
+  if (!anchor) return null;
   const targetName = normalizedDest(anchor);
-  return links.links.filter(l => normalizedDest(l.dest) === targetName).map(l => l.page);
+  const first = (list: null | undefined) => Math.min(...links.links.filter(l => l.list === list && normalizedDest(l.dest) === targetName).map(l => l.page));
+  const known = first(undefined);
+  return known === Infinity ? null : known <= first(null) ? known : "unknown";
 }
 
 /** The label of a float whose list entry has no target, as plain LaTeX writes it. An ambiguous one is left out, never guessed. */
@@ -60,9 +66,8 @@ export function floatMap(input: FloatMapInput): FloatMap {
     const source = label ? scanned.labels.get(label) ?? null : null;
     const refs = label ? scanned.refs.get(label) ?? [] : [];
     const anchor = f.anchor ?? parsed.labels.find(l => l.name === label)?.anchor ?? null;
-    let refPages: number[] = [];
-    if (placement === "links" && links) refPages = refPagesForLinks(links, anchor);
-    else if (pages) {
+    const refPages: number[] = [];
+    if (placement !== "links" && pages) {
       const pattern = f.kind === "figure" ? new RegExp(`\\b(?:figure|fig\\.)\\s*${escapeRegExp(f.number)}\\b`, "i") : new RegExp(`\\btable\\s*${escapeRegExp(f.number)}\\b`, "i");
       pages.forEach((p, i) => {
         const pageNum = i + 1;
@@ -75,9 +80,10 @@ export function floatMap(input: FloatMapInput): FloatMap {
     }
     // A printed page outside the PDF, or below 1, says nothing about the PDF page.
     const printed = f.page !== null && f.page >= 1 && !(pages && f.page > pages.length) ? f.page : null;
+    const first = placement === "links" && links ? firstLinkedPage(links, anchor) : refPages[0] ?? null;
     return { kind: f.kind, number: f.number, label, caption: f.caption, page: f.page,
       pdfPage: anchor && links ? destinationPage(links, anchor) ?? printed : printed,
-      refs, firstRefPage: refPages.reduce<number | null>((min, page) => min === null ? page : Math.min(min, page), null), source };
+      refs, firstRefPage: first === "unknown" ? null : first, ...(first === "unknown" ? { firstRefUnknown: true as const } : {}), source };
   });
   return { rows, placement: placement === "text" && rows.some(row => row.refs.length) && !rows.some(row => row.firstRefPage !== null) ? "unsupported" : placement };
 }

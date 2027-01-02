@@ -119,6 +119,34 @@ test("#72: one reference without a page makes the placement partly checked, and 
   expect(run("\\ref{fig:one} \\ref{fig:two}", { links: [link(1), link(2)], dests }).incomplete).not.toContain("float-placement");
 });
 
+test("#77: a link in a list of figures is no reference, and one of unknown origin hides no gap", () => {
+  const src = String.raw`\label{fig:overview}\ref{fig:overview}`;
+  const cfg = { root: "/unused", main: "paper.tex", variants: [], check: { ...DEFAULT_CHECK }, floats: { expected: [], maxDistance: 1, minTextChars: 0 } };
+  const at = (page: number, list?: true | null) => ({ page, dest: "figure.1", ...(list === undefined ? {} : { list }) });
+  // The figure is on page 9. Its first reference page, whether the gap is listed, and whether the distance is a finding.
+  const rows: [string, ReturnType<typeof at>[], number | null, boolean, boolean][] = [
+    ["only the list, as with \\ref*", [at(1, true), at(1, true)], null, true, false],
+    ["the list and a near reference", [at(1, true), at(8)], 8, false, false],
+    ["the list and a far reference on the same page", [at(1, true), at(1)], 1, false, true],
+    ["an unknown link before the reference", [at(1, null), at(8)], null, true, false],
+    ["an unknown link on the page of the reference", [at(8, null), at(8)], 8, false, false],
+    ["an unknown link after the reference", [at(2), at(8, null)], 2, false, true],
+    ["only an unknown link", [at(8, null)], null, true, false],
+    ["an image without the mark", [at(1), at(8)], 1, false, true],
+  ];
+  for (const [name, links, first, gap, far] of rows) {
+    const evidence = { "aux/paper.aux": String.raw`\@writefile{lof}{\contentsline {figure}{\numberline {1}{A}}{9}{figure.1}}` + "\n" + String.raw`\newlabel{fig:overview}{{1}{9}{A}{figure.1}{}}`,
+      "check/paper.bbox.html": '<page width="100" height="100"></page>'.repeat(9), "links/paper.json": JSON.stringify({ links, dests: { "figure.1": 9 } }) };
+    const map = floatMap({ aux: evidence["aux/paper.aux"], bbox: evidence["check/paper.bbox.html"], links: evidence["links/paper.json"], sources: [["paper.tex", src]] });
+    expect([name, map.placement, map.rows[0]!.firstRefPage]).toEqual([name, "links", first]);
+    const report = analyze({ cfg, ok: true, log: "", read: () => src, texFiles: ["paper.tex"], files: new Map(Object.entries(evidence).map(([k, v]) => [k, new TextEncoder().encode(v)])) });
+    expect([name, report.incomplete.includes("float-placement"), report.findings.some(f => f.code === "float-far-from-reference")]).toEqual([name, gap, far]);
+    // Without a reference that the source scan finds, such as with \\hyperref[...]{...}, a known link behind an unknown one is a gap too.
+    const unseen = analyze({ cfg, ok: true, log: "", read: () => "", texFiles: ["paper.tex"], files: new Map(Object.entries(evidence).map(([k, v]) => [k, new TextEncoder().encode(v)])) });
+    expect([name, unseen.incomplete.includes("float-placement")]).toEqual([name, name.startsWith("an unknown link before")]);
+  }
+});
+
 test("expected float absence blocks atex check and leaves the project tree and existing PDF bytes intact", async () => {
   const pdf = "%PDF-1.5 float fixture\n";
   const paper = DOC.replace("Hi", "Hi \\label{fig:overview}");

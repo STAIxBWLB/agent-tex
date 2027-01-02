@@ -1,0 +1,14 @@
+\documentclass{article}
+\usepackage[linktoc=all]{hyperref}
+\begin{document}
+\listoffigures
+\listoftables
+\clearpage
+Synthetic text about Figure~\ref{fig:two} and Table~\ref{tab:one}.
+\clearpage
+The number without a link is \ref*{fig:one}.
+\clearpage
+\begin{figure}[h]\rule{2cm}{2cm}\caption{First}\label{fig:one}\end{figure}
+\begin{figure}[h]\rule{2cm}{2cm}\caption{Second, with a caption that is long enough to need more than one line in the list of figures, so that the list has several links to it}\label{fig:two}\end{figure}
+\begin{table}[h]\centering x\caption{Only}\label{tab:one}\end{table}
+\end{document}

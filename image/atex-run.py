@@ -10,6 +10,7 @@ stderr: progress (latexmk output).
 Optional job fields (issue #5), refused by older images as unsupported fields:
   check: true   adds check/<name>.{pdfinfo,pdffonts,chktex}.txt, check/<name>.bbox.html, aux/<name>.aux and links/<name>.json after a successful build,
                 and result.json "tools": [{path, exitCode, marked?}] (124 timeout, 127 tool missing; marked: ChkTeX ran with CHKTEX_FORMAT) so the host never reads a failed tool as clean.
+                A link of links/<name>.json has "list": true in a list of figures or tables, and null when the build does not show whether it is in one.
   render: {first, last, dpi, sheet, floatSheet?}   adds render/<name>-<page>.png (first variant only) and render/<name>-sheet.png.
   bbl: true      (issue #11) adds bbl/<name>.bbl after a successful build, when the build left one.
   bibtex: false  (issue #11) runs latexmk with -bibtex-: no BibTeX or Biber, a .bbl among the sources is used as is.
@@ -20,6 +21,7 @@ Exit: 0 built, 1 document failure (tar still written), 2 bad job or input tar (n
 Caps: input entries and bytes, and each output artifact (oversize artifacts are omitted and listed in result.json).
 """
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -31,6 +33,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import zlib
 
 WORK = os.environ.get("ATEX_WORK", "/work")
 SRC = os.path.join(WORK, "src")
@@ -45,6 +48,11 @@ COMPARE_KEYS = {"v", "mode"}
 COMPARE_INPUTS = ("cmp/a.pdf", "cmp/b.pdf")
 MODE_INPUTS = {"compare": COMPARE_INPUTS, "pandoc": ("md/manuscript.md",)}
 RENDER_PAGES_MAX = 20
+# Lists of figures and tables that a build reads back: LaTeX's own, those of minitoc by part, chapter and section (the short names
+# are of its shortext option), and the partial ones of titletoc.
+LIST_FILE = re.compile(r"\.(?:lo[ft]|[mps]l[ft][0-9]*|[FTGUHV][0-9]+)$")
+# Uncompressed. 150 pages take about 5 MiB.
+SYNCTEX_MAX = 256 << 20
 TOOL_TIMEOUT = 120
 NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 OPTION = re.compile(r"^[A-Za-z0-9=._-]{1,64}$")
@@ -365,7 +373,9 @@ def run_checks(tar, built, cwd, main_tex, env, result, beamer=False):
                 else:
                     with open(link_path, encoding="utf-8") as source:
                         data = json.load(source)
-                    extracted = qpdf_links(data)
+                    spots = []
+                    extracted = qpdf_links(data, spots)
+                    mark_list_links(extracted["links"], spots, cwd, name)
                     with open(scratch(link_entry), "w", encoding="utf-8") as target:
                         json.dump(extracted, target, ensure_ascii=True, separators=(",", ":"))
             except (OSError, ValueError, TypeError):
@@ -375,8 +385,100 @@ def run_checks(tar, built, cwd, main_tex, env, result, beamer=False):
             add_file(tar, link_entry, scratch(link_entry), result)
 
 
-def qpdf_links(data):
-    """Extract named GoTo links and destination pages from qpdf JSON format 2."""
+def reads_list(cwd, name):
+    """Whether the last build of this job read a list of figures or tables; None when its recorder file does not tell."""
+    try:
+        with open(os.path.join(cwd, f"{name}.fls"), "rb") as f:
+            data = f.read(OUTPUT_MAX["fls"] + 1)
+    except OSError:
+        return None
+    inputs = [line for line in data.decode("utf-8", "replace").splitlines() if line.startswith("INPUT ")]
+    if any(LIST_FILE.search(line) for line in inputs):
+        return True
+    return False if inputs and len(data) <= OUTPUT_MAX["fls"] else None
+
+
+def synctex_file(cwd, name):
+    """The SyncTeX file of the last build, or None. TeX closes it after the .aux file, so an older one is from another build."""
+    path = os.path.join(cwd, f"{name}.synctex.gz")
+    try:
+        ok = os.path.isfile(path) and not os.path.islink(path) and os.stat(path).st_mtime_ns >= os.stat(os.path.join(cwd, f"{name}.aux")).st_mtime_ns
+    except OSError:
+        return None
+    return path if ok else None
+
+
+def synctex_boxes(path, wanted):
+    """The horizontal boxes of the wanted pages: {page: [(left, top, right, bottom, file, files of the text in it)]}, in PDF
+    points from the top left of the page; the file is None when SyncTeX does not name it. Raises ValueError for anything but SyncTeX version 1 at the usual magnification."""
+    files, found, page, stack = {}, {}, None, []
+    header = {"Magnification": 1000, "Unit": 1, "X Offset": 0, "Y Offset": 0}
+    size = 0
+    with gzip.open(path, "rb") as f:
+        while raw := f.readline(1 << 16):
+            size += len(raw)
+            if size > SYNCTEX_MAX:
+                raise ValueError("the SyncTeX file is too large")
+            line = raw.decode("utf-8", "replace").rstrip("\n")
+            kind = line[:1]
+            if kind == "{":
+                page, stack = int(line[1:]), []
+                if page not in wanted:
+                    page = None
+            elif kind == "}":
+                page = None
+            elif page is None:
+                key, _, rest = line.partition(":")
+                if key == "Input":
+                    tag, _, file = rest.partition(":")
+                    files[int(tag)] = file
+                elif key in header:
+                    header[key] = int(rest)
+            elif kind in "([":
+                origin, at, dims = line[1:].split(":")
+                x, y = (int(v) for v in at.split(","))
+                width, height, depth = (int(v) for v in dims.split(","))
+                stack.append((kind, x, y - height, x + width, y + depth, int(origin.split(",")[0]), set()))
+            elif kind in ")]":
+                box = stack.pop()
+                if kind == ")":
+                    found.setdefault(page, []).append(box[1:])
+            elif kind in "xkg$hvr" and stack:
+                stack[-1][6].add(int(line[1:].split(",")[0]))
+    if header["Magnification"] != 1000:
+        raise ValueError("the document is magnified")
+    scale = header["Unit"] * 72 / 72.27 / 65536
+    dx, dy = header["X Offset"], header["Y Offset"]
+    return {n: [((l + dx) * scale, (t + dy) * scale, (r + dx) * scale, (b + dy) * scale, files.get(tag), {files[x] for x in text if x in files})
+                for l, t, r, b, tag, text in boxes] for n, boxes in found.items()}
+
+
+def mark_list_links(links, spots, cwd, name):
+    """Set "list" on the links of a list of figures or tables (issue #77): true, or null when the build does not show where the
+    link is from. They have the same targets as the references in the text; only the file that TeX read tells them apart."""
+    if reads_list(cwd, name) is False:
+        return
+    boxes = {}
+    path = synctex_file(cwd, name)
+    if path:
+        try:
+            boxes = synctex_boxes(path, {link["page"] for link in links})
+        except (OSError, EOFError, ValueError, IndexError, zlib.error) as err:
+            sys.stderr.write(f"atex-run: {name}.synctex.gz does not show which links are in a list of figures or tables ({type(err).__name__}: {err})\n"
+                             "  next: run atex build --fresh once; it stays so for a document with \\mag or a SyncTeX file over 256 MiB\n")
+    for link, spot in zip(links, spots):
+        around = [b for b in boxes.get(link["page"], []) if spot and b[0] <= spot[0] <= b[2] and b[1] <= spot[1] <= b[3]]
+        box = min(around, default=None, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+        if box and box[4] and LIST_FILE.search(box[4]):
+            link["list"] = True
+        # SyncTeX does not know about rotation, so a rotated link can lie in a box that is not its own, such as the one of the page.
+        # A box of a line of text has records of the text in it, or is about as high as the link.
+        elif not box or not box[4] or (not box[5] and box[3] - box[1] > 2 * spot[2]) or any(LIST_FILE.search(file) for file in box[5]):
+            link["list"] = None
+
+
+def qpdf_links(data, spots=None):
+    """Extract named GoTo links and destination pages from qpdf JSON format 2. `spots` gets the middle and the height of each link, in points from the top left of its page, or None."""
     if not isinstance(data, dict) or not isinstance(data.get("pages"), list) or not isinstance(data.get("qpdf"), list) or len(data["qpdf"]) != 2:
         raise ValueError("not qpdf JSON format 2")
     objects = data["qpdf"][1]
@@ -407,6 +509,21 @@ def qpdf_links(data):
         if isinstance(raw, str) and raw.startswith("u:"):
             return raw[2:]
         return None
+
+    def media_box(node):
+        for _ in range(64):
+            if not isinstance(node, dict):
+                return None
+            box = numbers(node.get("/MediaBox"))
+            if box:
+                return box
+            node = value(node.get("/Parent"))
+        return None
+
+    def numbers(raw):
+        raw = value(raw)
+        raw = [value(x) for x in raw] if isinstance(raw, list) else []
+        return [float(x) for x in raw] if len(raw) == 4 and all(type(x) in (int, float) for x in raw) else None
 
     dests = {}
     trailer_wrapper = objects.get("trailer")
@@ -468,6 +585,9 @@ def qpdf_links(data):
                 key = dest[1:]
             if key is not None:
                 links.append({"page": page, "dest": key})
+                if spots is not None:
+                    rect, box = numbers(annotation.get("/Rect")), media_box(page_dict)
+                    spots.append(((rect[0] + rect[2]) / 2 - min(box[0], box[2]), max(box[1], box[3]) - (rect[1] + rect[3]) / 2, abs(rect[3] - rect[1])) if rect and box else None)
     return {"links": links, "dests": dests}
 
 
@@ -648,7 +768,7 @@ def main():
         name = f"{base}-{variant['name']}" if variant["name"] else base
         # -norc: no latexmkrc runs unless atex.toml opts in (latexmkrc = true).
         cmd = ["latexmk"] + ([] if job.get("latexmkrc") else ["-norc"])
-        cmd += [ENGINES[engine], "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "-recorder", f"-jobname={name}"]
+        cmd += [ENGINES[engine], "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "-recorder", "-synctex=1", f"-jobname={name}"]
         if job.get("shellEscape") == "unrestricted":
             cmd.append("-shell-escape")
         if job.get("bibtex") is False:
@@ -661,9 +781,18 @@ def main():
             pretex += f"\\AddToHook{{class/beamer/after}}{{\\setbeameroption{{{option}}}}}"
         if pretex:
             cmd.append(f"-usepretex={pretex}")
-        cmd.append(posixpath.basename(main_tex))
         pdf = os.path.join(cwd, f"{name}.pdf")
         before = os.stat(pdf).st_mtime_ns if os.path.isfile(pdf) else None
+        # An image before 2026.9 left no SyncTeX file, and latexmk sees no reason to run again. One forced run is enough: a
+        # document or a latexmkrc can turn SyncTeX off.
+        tried = os.path.join(cwd, f"{name}.atex-synctex")
+        if synctex_file(cwd, name):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tried)
+        elif job.get("check") and before is not None and reads_list(cwd, name) is not False and not os.path.lexists(tried):
+            os.close(os.open(tried, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+            cmd.append("-g")
+        cmd.append(posixpath.basename(main_tex))
         started = time.monotonic()
         # latexmk's stdout goes to stderr: stdout carries only the result tar.
         code = subprocess.run(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=sys.stderr.fileno()).returncode
