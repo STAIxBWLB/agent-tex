@@ -399,7 +399,7 @@ test("#90: with destlabel the destinations have the names of the labels", () => 
   const odd = floatMap({ aux: aux.replaceAll("fig:overview", "fig:plot(a)"), bbox, links: JSON.stringify({ links: [{ page: 3, dest: "fig:plot(a)" }, { page: 1, dest: "fig:plot(a" }], dests: { "fig:plot(a)": 4 } }), sources: [] });
   expect([odd.rows[0]!.pdfPage, odd.rows[0]!.firstRefPage]).toEqual([4, 3]);
   // Without the link data, the text search does not stand in for it.
-  expect(floatMap({ aux, bbox, links: null, sources: [["paper.tex", "\\ref*{fig:overview}"]] })).toMatchObject({ placement: "unsupported", rows: [{ firstRefPage: null }, {}, {}] });
+  expect(floatMap({ aux, bbox, links: null, sources: [["paper.tex", "\\ref*{fig:overview}"]] })).toMatchObject({ placement: "unsupported", rows: [{ pdfPage: null, firstRefPage: null }, { pdfPage: 4 }, { pdfPage: 3 }] });
   // The image leaves out a destination that it cannot read; the entry on page 1 is still no reference.
   expect(rows([], { "Doc-Start": 1 })).toEqual(["links", "fig:overview", null, null]);
 });

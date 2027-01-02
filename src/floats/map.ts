@@ -87,8 +87,8 @@ export function floatMap(input: FloatMapInput): FloatMap {
     const lost = dest !== null && parsed.renamed.has(anchor!) && !(links && destinationPage(links, dest) !== null);
     const first = linked === null && lost ? "unknown" : linked;
     return { kind: f.kind, number: f.number, label, caption: f.caption, page: f.page,
-      // The printed page can be another page of the PDF, so it does not stand in for a target that the link data should have.
-      pdfPage: dest && links ? destinationPage(links, dest) ?? (lost ? null : printed) : printed,
+      // The printed page can be another page of the PDF, so it does not stand in for a renamed target whose page is not known.
+      pdfPage: lost ? null : dest && links ? destinationPage(links, dest) ?? printed : printed,
       refs, firstRefPage: first === "unknown" ? null : first, ...(first === "unknown" ? { firstRefUnknown: true as const } : {}), source };
   });
   return { rows, placement: placement === "text" && rows.some(row => row.refs.length) && !rows.some(row => row.firstRefPage !== null) ? "unsupported" : placement };
