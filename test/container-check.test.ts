@@ -1,6 +1,6 @@
 // Container tests for P4 (issue #5): opt-in, they run only with ATEX_TEST_IMAGE (CI sets atex:test after building it).
 import { describe, expect, test } from "bun:test";
-import { cpSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build, projectId } from "../src/build.ts";
 import { main, type Io } from "../src/cli.ts";
@@ -97,6 +97,8 @@ describe.skipIf(!IMAGE)("ChkTeX exit codes in the image (issue #72)", () => {
       "broken/clean.tex": "Text.\n",
       "broken/.chktexrc": "CmdLine {\n",
     });
+    // The temporary folder is private to the host user, and the image runs as its own user; an unreadable input exits 0.
+    chmodSync(root, 0o755);
     const run = async (dir: string, ...args: string[]) => {
       const p = Bun.spawn([CLI, "run", "--rm", "--network", "none", "-v", `${root}:/w:ro`, "-w", dir, "--entrypoint", "chktex", IMAGE!, "-q", "-I", "-f", "%f:%l:%c:%n:%m\n", ...args], { stdout: "pipe", stderr: "pipe" });
       const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
