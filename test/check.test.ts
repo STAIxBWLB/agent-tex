@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys } from "../src/bib.ts";
 import { analyze, type CheckInput } from "../src/check/run.ts";
@@ -165,11 +165,18 @@ test("#73: a cited bibliography over the read limit is reported as not read, nev
   expect(over.err).toContain("the source checks skipped refs.bib");
   const gone = await check({ "paper.tex": tex("refs") });
   expect(gone.bib.map(f => f[0])).toEqual(["missing-input", "unknown-cite-key", "unknown-cite-key"]);
-  // A file next to the project is not in it, whatever its size.
-  const root = project({ "paper/paper.tex": tex("../refs"), "paper/atex.toml": "", "refs.bib": PAPER["refs.bib"] });
-  const outside = cli(join(root, "paper"), checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
-  await main(["check", "--json"], outside.io);
-  expect(JSON.parse(outside.out.join("")).findings.map((f: { code: string }) => f.code)).toEqual(expect.arrayContaining(["missing-input", "unknown-cite-key"]));
+  // Two spellings of one file are one file.
+  const twice = await check({ "paper.tex": tex("refs,./refs"), "refs.bib": big });
+  expect(twice.bib.map(f => f.slice(0, 2))).toEqual([["unused-bib-entry", "refs.bib"]]);
+  expect(twice.incomplete.filter(f => f.endsWith("refs.bib"))).toEqual(["refs.bib"]);
+  // A file next to the project is not in it, whatever its size and however the path is written.
+  for (const path of ["../refs", "./../refs", "sub/../../refs", "link"]) {
+    const root = project({ "paper/paper.tex": tex(path), "paper/atex.toml": path === "link" ? `[snapshot]\nextra = [{ path = "../shared", as = "shared" }]\n` : "", "paper/sub/x.txt": "", "refs.bib": PAPER["refs.bib"], "shared/refs.bib": PAPER["refs.bib"] });
+    if (path === "link") symlinkSync(join(root, "shared", "refs.bib"), join(root, "paper", "link.bib"));
+    const outside = cli(join(root, "paper"), checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
+    await main(["check", "--json"], outside.io);
+    expect([path, JSON.parse(outside.out.join("")).findings.map((f: { code: string }) => f.code)]).toEqual([path, expect.arrayContaining(["missing-input", "unknown-cite-key"])]);
+  }
 });
 
 test("AC3 end to end with a stand-in container: exit 1 on blocking, 0 on warnings, JSON lists every code", async () => {

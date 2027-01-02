@@ -63,7 +63,7 @@ export interface CheckInput {
   partial?: Set<string>;
   /** Read a project file by path relative to the root; null when absent or outside the root. */
   read?: (rel: string) => string | null;
-  /** Filled by `read` with the files that exist but could not be read or are too large. */
+  /** Filled by `read` with the files of the project that exist but could not be read or are too large. */
   unread?: ReadonlySet<string>;
   /** Venue checks: the project's .tex files (relative paths) and raw bytes of a project file. */
   texFiles?: () => string[];
@@ -110,6 +110,11 @@ export function projectReader(root: string): (rel: string) => string | null {
   };
 }
 
+/** Whether an existing path leads to a file inside the project, links followed. */
+function inProject(root: string, rel: string): boolean {
+  try { return realpathSync(join(root, rel)).startsWith(realpathSync(root) + sep); } catch { return false; }
+}
+
 export function analyze(input: CheckInput): CheckReport {
   const { cfg, files } = input;
   const conf = cfg.check;
@@ -126,7 +131,7 @@ export function analyze(input: CheckInput): CheckReport {
   const names = jobnames({ v: 1, main: cfg.main, engine: "pdflatex", variants: cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false });
   const variantOf = (n: string) => cfg.variants[names.indexOf(n)]?.name ?? null;
   const mainDir = dirname(cfg.main) === "." ? "" : dirname(cfg.main);
-  const rel = (p: string) => (mainDir ? join(mainDir, p) : p).split(sep).join("/");
+  const rel = (p: string) => join(mainDir, p).split(sep).join("/");
 
   // Log: references, citations, labels, overfull boxes and missing inputs.
   const report = parseLog(input.log);
@@ -270,11 +275,9 @@ export function analyze(input: CheckInput): CheckReport {
       for (const b of bibFiles(tex)) bibs.add(rel(b));
       for (const k of bibitemKeys(tex)) keys.set(k, { file, line: lineOf(tex, `\\bibitem`, k) });
     }
-    // A bibliography that is there but was not read. One outside the project is missing: it is never sent to the container.
-    const skipped = (file: string) => !file.startsWith("../") && !!input.unread?.has(file);
     for (const file of bibs) {
       const bib = input.read(file);
-      if (bib === null && skipped(file)) {
+      if (bib === null && input.unread?.has(file)) {
         add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} was not read, so citations were not compared with it; make it a readable file of at most ${SOURCE_MAX} bytes` });
         continue;
       }
@@ -284,7 +287,7 @@ export function analyze(input: CheckInput): CheckReport {
     if (keys.size || bibs.size) {
       const cited = new Set(cites.map(c => c.key));
       // A key may be in the bibliography that was not read.
-      if (![...bibs].some(skipped)) for (const c of cites) if (c.key !== "*" && !keys.has(c.key)) add({ code: "unknown-cite-key", file: c.file, line: c.line, message: `\\cite key ${c.key} is not in the bibliography` });
+      if (![...bibs].some(b => input.unread?.has(b))) for (const c of cites) if (c.key !== "*" && !keys.has(c.key)) add({ code: "unknown-cite-key", file: c.file, line: c.line, message: `\\cite key ${c.key} is not in the bibliography` });
       if (!cited.has("*")) for (const [k, at] of keys) if (!cited.has(k)) add({ code: "unused-bib-entry", file: at.file, line: at.line, message: `bibliography entry ${k} is never cited` });
     }
   }
@@ -333,10 +336,12 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       const partial = new Set<string>();
       // A project file that is there but could not be read, such as one over SOURCE_MAX: the source checks skipped it.
       const unread = new Set<string>();
+      // Of these, the ones inside the project. A bibliography outside it keeps its findings as missing.
+      const own = new Set<string>();
       const reader = projectReader(ctx.cfg.root);
       const source = (rel: string) => {
         const text = reader(rel);
-        if (text === null && existsSync(join(ctx.cfg.root, rel))) unread.add(rel);
+        if (text === null && existsSync(join(ctx.cfg.root, rel))) { unread.add(rel); if (inProject(ctx.cfg.root, rel)) own.add(rel); }
         return text;
       };
       const bytes = projectBytes(ctx.cfg.root);
@@ -345,7 +350,7 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
         if (typeof data === "string" && existsSync(join(ctx.cfg.root, rel))) unread.add(rel);
         return data;
       };
-      const report = analyze({ partial, unread, cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: source, requireEvidence: true,
+      const report = analyze({ partial, unread: own, cfg: ctx.cfg, ok: ctx.ok, files: ctx.files, log: ctx.log, tools: ctx.result.tools, read: source, requireEvidence: true,
         texFiles: () => projectTexFiles(ctx.cfg), readBytes: raw });
       // Kept for the console (issue #13): the report, and the word boxes of the first output for the text under a note.
       const names = jobnames({ v: 1, main: ctx.cfg.main, engine: "pdflatex", variants: ctx.cfg.variants, dateEpoch: 0, shellEscape: "restricted", latexmkrc: false, fresh: false });

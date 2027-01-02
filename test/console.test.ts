@@ -765,6 +765,27 @@ test.skipIf(process.getuid?.() === 0)("#61 AC1: a check is not current for PDFs 
   expect(await s.current()).toBe(false);
 });
 
+test("#73: an unknown tree digest hides neither another PDF nor two known trees that differ", async () => {
+  const other = "0".repeat(64);
+  const cases: [string, Record<string, (data: any) => void>, boolean | null][] = [
+    ["receipt without a tree, other PDF", { "receipt.json": d => { d.sourceTreeSha256 = ""; d.outputs[1].sha256 = other; } }, false],
+    ["result without a tree, other PDF", { "result.json": d => { d.sourceTreeSha256 = ""; }, "receipt.json": d => { d.outputs[1].sha256 = other; } }, false],
+    ["old report, receipt of another tree", { "check.json": d => { delete d.checked; }, "receipt.json": d => { d.sourceTreeSha256 = other; } }, false],
+    ["old report, other PDF", { "check.json": d => { delete d.checked; }, "receipt.json": d => { d.outputs[1].sha256 = other; } }, false],
+    ["result without a tree, receipt of another tree", { "result.json": d => { d.sourceTreeSha256 = ""; }, "receipt.json": d => { d.sourceTreeSha256 = other; } }, false],
+    ["old report, no difference", { "check.json": d => { delete d.checked; } }, null],
+  ];
+  const s = await twoOutputs();
+  await s.cli("check");
+  for (const [name, edits, expected] of cases) {
+    const kept = Object.keys(edits).map(file => [file, readFileSync(s.last(file))] as const);
+    for (const [file, change] of Object.entries(edits)) s.edit(file, change);
+    expect([name, await s.current()]).toEqual([name, expected]);
+    for (const [file, data] of kept) writeFileSync(s.last(file), data);
+  }
+  expect(await s.current()).toBe(true);
+});
+
 test("#61 AC2: a report of two PDFs from before the checked list stays unknown when only one is built now", async () => {
   const s = await twoOutputs();
   await s.cli("check");
