@@ -187,13 +187,102 @@ test("#73: a cited bibliography over the read limit is reported as not read, nev
   await main(["check", "--json"], nested.io);
   expect(JSON.parse(nested.out.join("")).findings.filter((f: { code: string }) => f.code === "missing-input").map((f: { file: string }) => f.file)).toEqual(["/bib/refs.bib"]);
   // A file next to the project is not in it, whatever its size and however the path is written, even through the project's own folder.
-  for (const path of ["../refs", "./../refs", "sub/../../refs", "../paper/big", "link"]) {
-    const root = project({ "paper/paper.tex": tex(path), "paper/atex.toml": path === "link" ? `[snapshot]\nextra = [{ path = "../shared", as = "shared" }]\n` : "", "paper/sub/x.txt": "", "paper/big.bib": path.endsWith("big") ? big : "", "refs.bib": PAPER["refs.bib"], "shared/refs.bib": PAPER["refs.bib"] });
-    if (path === "link") symlinkSync(join(root, "shared", "refs.bib"), join(root, "paper", "link.bib"));
+  for (const path of ["../refs", "./../refs", "../paper/big"]) {
+    const root = project({ "paper/paper.tex": tex(path), "paper/atex.toml": "", "paper/sub/x.txt": "", "paper/big.bib": path.endsWith("big") ? big : "", "refs.bib": PAPER["refs.bib"] });
     const outside = cli(join(root, "paper"), checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
     await main(["check", "--json"], outside.io);
     expect([path, JSON.parse(outside.out.join("")).findings.map((f: { code: string }) => f.code)]).toEqual([path, expect.arrayContaining(["missing-input", "unknown-cite-key"])]);
-    if (path !== "link") expect(outside.err.join("")).not.toContain("skipped");
+    expect(outside.err.join("")).not.toContain("skipped");
+  }
+});
+
+test("#80: a bibliography is looked up among the sent files as TeX does, and read where it was found", async () => {
+  const bib = (key: string) => `@book{${key},\n title = {T}\n}\n`;
+  const big = `${bib("known")}${"%".repeat(8 << 20)}`;
+  const shared = '[snapshot]\nextra = [{ path = "../shared", as = "shared" }]\n';
+  const exclude = (path: string) => `${shared}exclude = ["${path}"]\n`;
+  const two = { "atex.toml": '[snapshot]\nextra = [{ path = "../zoo", as = "z" }, { path = "../shared", as = "a" }]\n', "../zoo/x.txt": "" };
+  const READ: string[] = [], MISSING = ["missing-input", "unknown-cite-key"], UNREAD = ["unused-bib-entry"];
+  // The argument of \bibliography, what is there, the findings with \cite{known}, the files listed as skipped, and a part of the message when the place is not certain.
+  const rows: [string, string, Record<string, string>, string[], string[]?, string?][] = [
+    ["a file", "refs", { "refs.bib": bib("known") }, READ],
+    ["a file without the key", "refs", { "refs.bib": bib("other") }, ["unknown-cite-key", "unused-bib-entry"]],
+    ["over the limit", "refs", { "refs.bib": big }, UNREAD, ["refs.bib"]],
+    ["nothing there", "refs", {}, MISSING],
+    ["a folder", "refs", { "refs.bib/x.txt": "" }, MISSING],
+    ["an absolute path", "/bib/refs", { "bib/refs.bib": bib("known") }, MISSING],
+    ["excluded, over the limit", "refs", { "refs.bib": big, "atex.toml": exclude("refs.bib") }, MISSING],
+    ["excluded, small", "refs", { "refs.bib": bib("known"), "atex.toml": exclude("refs.bib") }, MISSING],
+    ["excluded in .atexignore", "bib/refs", { "bib/refs.bib": big, ".atexignore": "bib/\n" }, MISSING],
+    ["a link into an extra", "link", { "../shared/refs.bib": bib("known"), LINK: "../shared/refs.bib" }, READ],
+    ["a large link into an extra", "link", { "../shared/refs.bib": big, LINK: "../shared/refs.bib" }, UNREAD, ["link.bib"]],
+    ["a link inside the project", "link", { "refs.bib": bib("known"), LINK: "refs.bib" }, READ],
+    ["in an extra", "refs", { "../shared/refs.bib": bib("known") }, READ],
+    ["in an extra, with more entries", "refs", { "../shared/refs.bib": bib("known") + bib("other") }, READ],
+    ["in an extra, without the key", "refs", { "../shared/refs.bib": bib("other") }, ["unknown-cite-key"]],
+    ["in an extra, over the limit", "refs", { "../shared/refs.bib": big }, UNREAD, ["ext/shared/refs.bib"]],
+    ["in a folder of an extra", "refs", { "../shared/a/b/refs.bib": bib("known") }, READ],
+    ["a path in a folder of an extra", "b/refs", { "../shared/a/b/refs.bib": bib("known") }, READ],
+    ["a path with ./ or // inside", "b/.//refs", { "../shared/a/b/refs.bib": bib("known") }, READ],
+    ["another folder of an extra", "c/refs", { "../shared/a/b/refs.bib": bib("known") }, MISSING],
+    ["another name in an extra", "refs", { "../shared/myrefs.bib": bib("known") }, MISSING],
+    ["the alias of an extra is no folder", "shared/refs", { "shared/refs.bib": bib("known"), "../shared/refs.bib": bib("known"), "atex.toml": exclude("shared/refs.bib").replace('["shared', '["/shared') }, MISSING],
+    ["a dotted path is not searched", "./refs", { "../shared/refs.bib": bib("known") }, MISSING],
+    ["a name and a dotted path", "refs,./refs", { "../shared/refs.bib": bib("known") }, ["missing-input"]],
+    ["the project's copy comes before that of an extra", "refs", { "refs.bib": bib("other"), "../shared/refs.bib": bib("known") }, ["unknown-cite-key", "unused-bib-entry"]],
+    ["the key only in the copy of the project", "refs", { "refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, READ],
+    ["the first extra that has it", "refs", { ...two, "../shared/b/refs.bib": bib("other"), "../zoo/refs.bib": bib("known") }, ["unknown-cite-key"]],
+    ["an unused copy over the limit", "refs", { ...two, "../shared/refs.bib": bib("known"), "../zoo/refs.bib": big }, READ],
+    ["an extra's own folder and one in it", "refs", { "../shared/a/refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, UNREAD, ["refs.bib"], "(ext/shared/a/refs.bib, ext/shared/refs.bib)"],
+    ["one of them by its path", "../ext/shared/refs", { "../shared/a/refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, ["unknown-cite-key"]],
+    ["a name that an earlier one moves", "index,refs", { "../shared/a/index.bib": bib("known"), "../shared/a/refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, UNREAD, ["refs.bib"], "such as ../ext/shared/a/refs.bib"],
+    ["a folder name that an extra has twice", "bib/refs", { "../shared/bib/refs.bib": bib("known"), "../shared/old/bib/refs.bib": bib("other") }, UNREAD, ["bib/refs.bib"], "(ext/"],
+    ["two folders of an extra, in an unknown order", "refs", { "../shared/a/refs.bib": bib("other"), "../shared/b/refs.bib": bib("known") }, UNREAD, ["refs.bib"], "(ext/"],
+    ["one of them by its folder", "a/refs", { "../shared/a/refs.bib": bib("other"), "../shared/b/refs.bib": bib("known") }, ["unknown-cite-key"]],
+    ["a folder and the one in it", "refs", { "../shared/a/refs.bib": bib("other"), "../shared/a/b/refs.bib": bib("known") }, UNREAD, ["refs.bib"], "(ext/"],
+    ["the exact name in a folder before another case at the top", "refs", { "../shared/a/refs.bib": bib("known"), "../shared/Refs.bib": bib("other") }, READ],
+    ["a hidden extra", "refs", { ...two, "atex.toml": two["atex.toml"].replace('"a"', '".a"'), "../shared/b/refs.bib": bib("known") }, READ],
+    ["a key in both, the shared file first", "link,refs", { "refs.bib": bib("known") + bib("other"), "../shared/refs.bib": bib("other"), LINK: "../shared/refs.bib" }, ["unused-bib-entry"]],
+    ["a key in both, the project's file first", "refs,link", { "refs.bib": bib("known") + bib("other"), "../shared/refs.bib": bib("other"), LINK: "../shared/refs.bib" }, ["unused-bib-entry"]],
+    ["a hidden folder of an extra", "refs", { "../shared/.old/refs.bib": bib("known") }, MISSING],
+    ["a path up to the extra", "../ext/shared/refs", { "../shared/refs.bib": bib("known") }, READ],
+    ["a container path", "/work/ext/shared/refs", { "../shared/refs.bib": bib("known") }, READ],
+    ["a container path with a dot", "/./work/ext/shared/refs", { "../shared/refs.bib": bib("known") }, READ],
+    ["a container path to nothing", "/work/refs", { "refs.bib": bib("known") }, MISSING],
+    ["into a folder and back", "a/../refs", { "refs.bib": bib("known"), "a/x.txt": "" }, UNREAD, ["a/../refs.bib"], "goes into a folder and back"],
+    ["the same and out of the project", "a/../../refs", { "a/x.txt": "", "../refs.bib": bib("known") }, UNREAD, ["a/../../refs.bib"], "goes into a folder and back"],
+    ["the same to nothing", "../ext/shared/a/./../refs", {}, UNREAD, ["../ext/shared/a/./../refs.bib"], "goes into a folder and back"],
+    ["the same from the root", "/work/../work/src/refs", { "refs.bib": bib("known") }, UNREAD, ["/work/../work/src/refs.bib"], "goes into a folder and back"],
+    ["up and out of the project", "../../refs", { "refs.bib": bib("known"), "../refs.bib": bib("known") }, MISSING],
+    ["spare entries in a folder named ext", "ext/refs", { "ext/refs.bib": bib("known") + bib("other") }, ["unused-bib-entry"]],
+    ["spare entries behind a link into an extra", "link", { "../shared/refs.bib": bib("known") + bib("other"), LINK: "../shared/refs.bib" }, READ],
+    ["another case of a letter outside ASCII", "Études", { "études.bib": bib("known") }, MISSING],
+    ["another case of the file name", "Refs", { "refs.bib": bib("known") }, READ],
+    ["another case in an extra", "Refs", { "../shared/a/refs.bib": bib("known") }, READ],
+    ["another case of the folder", "Bib/refs", { "bib/refs.bib": bib("known") }, MISSING],
+  ];
+  for (const [name, path, given, codes, skipped = [], unclear] of rows) {
+    const { LINK, ...files } = given;
+    const home = project(Object.fromEntries(Object.entries({ "atex.toml": shared, "../shared/x.txt": "", "paper.tex": `\\documentclass{article}\\begin{document}\\cite{known}\\bibliography{${path}}\\end{document}\n`, ...files }).map(([k, v]) => [join("paper", k), v])));
+    const root = join(home, "paper");
+    if (LINK) symlinkSync(join(root, LINK), join(root, "link.bib"));
+    const c = cli(root, checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS }));
+    await main(["check", "--json"], c.io);
+    const report = JSON.parse(c.out.join("")) as { findings: { code: string; message: string }[]; incomplete: string[] };
+    const found = report.findings.filter(f => ["missing-input", "unknown-cite-key", "unused-bib-entry"].includes(f.code));
+    expect([name, found.map(f => f.code)]).toEqual([name, codes]);
+    expect([name, report.incomplete.filter(f => f.endsWith(".bib"))]).toEqual([name, skipped]);
+    expect([name, c.err.join("").includes("skipped")]).toEqual([name, skipped.length > 0 && !unclear]);
+    if (unclear) expect(found[0]!.message).toContain(unclear);
+  }
+  // A bibliography replaced while the build ran, here in place and with the same size, is not the one the PDF was made from.
+  for (const later of ["knowm", "replaced"]) {
+    const root = project({ "paper.tex": "\\documentclass{article}\\begin{document}\\cite{known}\\bibliography{refs}\\end{document}\n", "refs.bib": bib("known") });
+    const run = checkRunner({ "log/paper.log": "", "check/paper.pdfinfo.txt": "Pages: 1\n", "check/paper.pdffonts.txt": PDFFONTS });
+    const c = cli(root, async (...args) => { const done = await run(...args); writeFileSync(join(root, "refs.bib"), bib(later)); return done; });
+    await main(["check", "--json"], c.io);
+    const report = JSON.parse(c.out.join("")) as { findings: { code: string }[]; incomplete: string[] };
+    expect([later, report.findings.map(f => f.code).filter(f => /bib|cite|input/.test(f)), report.incomplete.includes("refs.bib")]).toEqual([later, UNREAD, true]);
   }
 });
 
