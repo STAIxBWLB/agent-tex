@@ -7,6 +7,8 @@
 - `atex check` no longer reads a ChkTeX run that could not start (exit 1, usually a broken `.chktexrc`) as a clean result, and accepts a run that found errors (exit 3, as when `.chktexrc` promotes a warning with `-e`). Output it cannot use is listed under `incomplete` too and gives no findings: a `.chktexrc` with `-V` changes the format, and one with `-o` sends the output to a file. Remove both from its `CmdLine`.
 - The console's Build panel treats a blank or malformed source tree digest in the receipt or the check report as unknown, not as a different build.
 - `atex check` no longer reports a cited bibliography that is too large to read (over 8 MiB) as missing, or its keys as unknown; one finding says that it was not read.
+- `atex check` recognizes a ChkTeX output format set by the project by a mark that the environment image puts before each line in atex's own format. A project format without a newline could hide an error, and one with other values in front gave findings with a wrong file or line. With an image that has no mark yet, the previous check by the shape and text of each line stays.
+- Lines that ChkTeX wrote before it timed out are no longer reported as findings. One finding says that the run did not finish, and it is listed under `incomplete`.
 - A long finding message kept for the console is no longer cut inside a character.
 - `atex floats` and the float checks find the label of a figure or table in a paper without PDF links by its own counter, so a figure and a table with the same number on one page, or a figure on a page with a Roman number, keep their label and references.
 - A printed page number below 1 no longer stands in for the PDF page. It gave a wrong distance; the gap is now listed as `float-placement`.
