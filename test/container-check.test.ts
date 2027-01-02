@@ -51,6 +51,17 @@ describe.skipIf(!IMAGE)("atex check, render and compare in the container", () =>
     expect(codes(warn.json)).toEqual(["outside-page-box", "unused-bib-entry"]);
   }, LONG);
 
+  test("#80: a bibliography of an extra is found and read as TeX finds it", async () => {
+    const entry = (key: string) => `@book{${key}, author = {A. Author}, title = {Title}, publisher = {P}, year = {2020}}\n`;
+    const home = project({
+      "paper/paper.tex": "\\documentclass{article}\n\\begin{document}\nA~\\cite{one}, b~\\cite{two}, c~\\cite{three}.\n\\bibliographystyle{plain}\\bibliography{both,sub/./Deep}\n\\end{document}\n",
+      "paper/atex.toml": '[snapshot]\nextra = [{ path = "../shared", as = "shared" }]\n',
+      "paper/both.bib": entry("local"), "shared/both.bib": entry("one") + entry("two"), "shared/a/sub/deep.bib": entry("three") + entry("spare"),
+    });
+    const { code, json } = await atex(join(home, "paper"), ["check"]);
+    expect([code, json.findings.filter((f: { code: string }) => /cit|bib|input/.test(f.code)).map((f: { message: string }) => f.message)]).toEqual([0, ["bibliography entry local is never cited"]]);
+  }, LONG);
+
   test("AC4: over maxPages fails; with bodyEndLabel the references page does not count", async () => {
     const over = await atex(paper("[check]\nmaxPages = 2\nblocking = [\"page-limit\"]\n"), ["check"]);
     expect(over.code).toBe(1);

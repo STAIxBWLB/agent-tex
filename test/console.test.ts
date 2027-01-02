@@ -811,7 +811,15 @@ test("#73: an unknown tree digest hides neither another PDF nor two known trees 
     expect([old, "two and one", await s.current()]).toEqual([old, "two and one", null]);
     s.edit("check.json", data => { data.checked?.pop(); delete data.pages.notes; });
     expect([old, "one and one", await s.current()]).toEqual([old, "one and one", false]);
-    s.edit("check.json", data => { data.status = "build-failed"; });
+    // A result.json that says nothing is no result, and a page count that was not made can be another PDF's.
+    for (const damaged of ["{}", '{"status":"ok"}', "[]", "{"]) {
+      writeFileSync(s.last("result.json"), damaged);
+      expect([old, damaged, await s.current()]).toEqual([old, damaged, false]);
+    }
+    rmSync(s.last("result.json"));
+    s.edit("check.json", data => { data.incomplete = ["check/paper-notes.pdfinfo.txt"]; });
+    expect([old, "a page count missing", await s.current()]).toEqual([old, "a page count missing", old ? null : false]);
+    s.edit("check.json", data => { data.incomplete = []; data.status = "build-failed"; });
     expect([old, "failed check", await s.current()]).toEqual([old, "failed check", null]);
     s.edit("check.json", data => { data.status = "ok"; });
     s.edit("receipt.json", data => { data.outputs[0].sha256 = ""; });
