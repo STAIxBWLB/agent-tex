@@ -33,6 +33,6 @@
 | `float-only-page` | Review the page layout and `minTextChars` in `[floats]`. |
 | `expected-float-missing` | Add the missing float with its declared label or update `expected` in `[floats]`. |
 
-A finding whose message starts with `could not check: bibliography` means that atex did not read the `.bib` file. Follow the message: split a file over 8 MiB, restore read access, or name the folder when several have the file, then rerun `atex check`; do not add, remove or cite entries for it.
+A finding whose message starts with `could not check: bibliography` means that atex did not read the `.bib` file. Follow the message: split a file over 8 MiB, restore read access, or name the file by the path that the message gives, then rerun `atex check`; do not add, remove or cite entries for it.
 
 Any other finding whose message starts with `could not check` means a tool output was missing: rerun `atex check`, then report it with `atex env check` if it repeats.

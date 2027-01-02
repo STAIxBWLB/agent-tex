@@ -6,7 +6,7 @@ import { slideFindings } from "./slides.ts";
 // atex check (issue #5): a build with the check step, then host-side findings from the log, the raw PDF tool outputs and the sources.
 import { createHash } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys, stripComments } from "../bib.ts";
 import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
 import { readBounded, type Config } from "../config.ts";
@@ -108,40 +108,43 @@ const label = (name: string) => name.startsWith("src/") ? name.slice(4) : name;
 /**
  * Looks a bibliography path up among the sent files as TeX does in the container. An absolute path, or one that starts
  * with a dot, names one place. Any other is searched in the project, since latexmk puts the main file's folder first, and
- * then in each extra by name: its own folder, then the visible ones in it. An exact name anywhere in an extra comes before
- * one that differs in ASCII case, and a folder before the ones in it. The order of other folders is not known, so several
- * files mean that the one the build reads is among them.
+ * then in each extra by name, in its own folder and the visible ones in it. An exact name anywhere in an extra comes before
+ * one that differs in ASCII case. `sure` is false when state that only the container has decides between the files: BibTeX
+ * searches the folder of an earlier match first, and a folder of an earlier build may still be there.
  */
-function bibliographyFinder(names: Iterable<string>, mainDir: string): (path: string) => string[] {
+function bibliographyFinder(names: Iterable<string>, mainDir: string): (path: string) => { files: string[]; sure: boolean } {
   const fold = (name: string) => name.slice(0, name.lastIndexOf("/") + 1) + basename(name).replace(/[A-Z]/g, c => c.toLowerCase());
   const exact = new Set(names), folded = Map.groupBy(exact, fold), dirs = new Set<string>();
   for (const name of exact) for (let d = dirname(name); d !== "."; d = dirname(d)) dirs.add(d);
-  const resolved = (dir: string, path: string): string | null => {
-    const parts = dir ? dir.split("/") : [];
-    for (const part of path.split("/")) {
-      // The container has only the folders of sent files, and `x/..` needs the folder x.
-      if (part === "..") { if (!dirs.has(parts.join("/"))) return null; parts.pop(); }
-      else if (part && part !== ".") parts.push(part);
+  const search = (folders: string[], path: string): { files: string[]; sure: boolean } => {
+    const places = new Map<string, boolean>();
+    next: for (const folder of folders) {
+      const parts = folder ? folder.split("/") : [];
+      let sure = true;
+      for (const part of path.split("/")) {
+        if (part === "..") {
+          // `x/..` needs the folder x. The extras are unpacked anew for each build; the project's folders can outlive their files.
+          const at = parts.join("/");
+          if (!dirs.has(at)) { if (!at.startsWith("src/")) continue next; sure = false; }
+          parts.pop();
+        } else if (part && part !== ".") parts.push(part);
+      }
+      places.set(parts.join("/"), sure);
     }
-    return parts.join("/");
-  };
-  const search = (folders: string[], path: string): string[] => {
-    const places = [...new Set(folders.map(d => resolved(d, path)).filter(name => name !== null))];
-    const same = places.filter(name => exact.has(name));
-    const found = same.length ? same : places.flatMap(name => folded.get(fold(name)) ?? []);
-    const first = found.filter(name => found.every(other => other === name || dirname(other).startsWith(`${dirname(name)}/`)));
-    return first.length ? first : found;
+    const same = [...places.keys()].filter(name => exact.has(name));
+    const files = same.length ? same : [...places.keys()].flatMap(name => folded.get(fold(name)) ?? []);
+    return { files, sure: files.length < 2 && [...places].every(([name, sure]) => sure || !folded.has(fold(name))) };
   };
   return path => {
     // The image unpacks the files under /work.
-    if (isAbsolute(path)) { const inside = /^(?:\/+\.)*\/+work\/(.*)$/.exec(path); return inside ? search([""], inside[1]!) : []; }
+    if (isAbsolute(path)) { const inside = /^(?:\/+\.)*\/+work\/(.*)$/.exec(path); return inside ? search([""], inside[1]!) : { files: [], sure: true }; }
     const own = search([mainDir ? `src/${mainDir}` : "src"], path);
-    if (own.length || /^\.{1,2}\//.test(path)) return own;
+    if (own.files.length || /^\.{1,2}\//.test(path)) return own;
     for (const extra of [...dirs].filter(d => /^ext\/[^/]+$/.test(d)).sort()) {
       const found = search([...dirs].filter(d => d === extra || (d.startsWith(`${extra}/`) && !d.slice(extra.length).includes("/."))), path);
-      if (found.length) return found;
+      if (found.files.length) return found;
     }
-    return [];
+    return own;
   };
 }
 
@@ -308,7 +311,7 @@ export function analyze(input: CheckInput): CheckReport {
     const sources = [...read].filter(p => p.endsWith(".tex")).map(rel);
     if (!sources.includes(cfg.main)) sources.unshift(cfg.main);
     const cites: { key: string; file: string; line: number }[] = [];
-    const bibs = new Set<string>(), missing = new Set<string>(), unclear = new Set<string>();
+    const bibs = new Set<string>(), missing = new Set<string>(), unclear = new Map<string, string[]>();
     const keys = new Map<string, { file: string; line: number } | null>();
     const find = input.sent && bibliographyFinder(input.sent.keys(), mainDir);
     for (const file of sources) {
@@ -318,15 +321,15 @@ export function analyze(input: CheckInput): CheckReport {
       for (const b of bibFiles(tex)) {
         const path = isAbsolute(b) ? join(b) : rel(b);
         // Without the build's list, the project's reader decides, on the path as written.
-        const found = find ? find(b) : isAbsolute(b) || path.startsWith("../") || input.read(path) === null ? [] : [`src/${path}`];
-        if (found.length === 1) bibs.add(found[0]!); else (found.length ? unclear : missing).add(path);
+        const { files, sure } = find ? find(b) : { files: isAbsolute(b) || path.startsWith("../") || input.read(path) === null ? [] : [`src/${path}`], sure: true };
+        if (!sure) unclear.set(b, files); else if (files.length) bibs.add(files[0]!); else missing.add(path);
       }
       for (const k of bibitemKeys(tex)) keys.set(k, { file, line: lineOf(tex, `\\bibitem`, k) });
     }
     for (const file of missing) add({ code: "missing-input", file, line: null, message: `bibliography ${file} is not in the project, or .atexignore or [snapshot] exclude keeps it out of the build` });
     let unread = unclear.size > 0;
-    for (const file of unclear) {
-      add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} matches several files in the build, and which one it reads is not known, so citations were not compared with it; name the folder too, as in folder/${basename(file)}` });
+    for (const [file, files] of unclear) {
+      add({ code: "unused-bib-entry", file, line: null, message: `could not check: bibliography ${file} has no certain place in the build (found ${files.map(label).sort().join(", ")}), so citations were not compared with it; name the file by its path from the main file's folder, such as ${relative(join("src", mainDir), files.sort()[0]!)}` });
       incomplete.push(file);
       for (const n of names) input.partial?.add(n);
     }

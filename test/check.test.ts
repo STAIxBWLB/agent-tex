@@ -203,8 +203,8 @@ test("#80: a bibliography is looked up among the sent files as TeX does, and rea
   const exclude = (path: string) => `${shared}exclude = ["${path}"]\n`;
   const two = { "atex.toml": '[snapshot]\nextra = [{ path = "../zoo", as = "z" }, { path = "../shared", as = "a" }]\n', "../zoo/x.txt": "" };
   const READ: string[] = [], MISSING = ["missing-input", "unknown-cite-key"], UNREAD = ["unused-bib-entry"];
-  // The argument of \bibliography, what is there, the findings with \cite{known}, and the files listed as skipped.
-  const rows: [string, string, Record<string, string>, string[], string[]?][] = [
+  // The argument of \bibliography, what is there, the findings with \cite{known}, the files listed as skipped, and a part of the message when the place is not certain.
+  const rows: [string, string, Record<string, string>, string[], string[]?, string?][] = [
     ["a file", "refs", { "refs.bib": bib("known") }, READ],
     ["a file without the key", "refs", { "refs.bib": bib("other") }, ["unknown-cite-key", "unused-bib-entry"]],
     ["over the limit", "refs", { "refs.bib": big }, UNREAD, ["refs.bib"]],
@@ -233,10 +233,13 @@ test("#80: a bibliography is looked up among the sent files as TeX does, and rea
     ["the key only in the copy of the project", "refs", { "refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, READ],
     ["the first extra that has it", "refs", { ...two, "../shared/b/refs.bib": bib("other"), "../zoo/refs.bib": bib("known") }, ["unknown-cite-key"]],
     ["an unused copy over the limit", "refs", { ...two, "../shared/refs.bib": bib("known"), "../zoo/refs.bib": big }, READ],
-    ["the extra's own folder before the ones in it", "refs", { "../shared/a/refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, ["unknown-cite-key"]],
-    ["two folders of an extra, in an unknown order", "refs", { "../shared/a/refs.bib": bib("other"), "../shared/b/refs.bib": bib("known") }, UNREAD, ["refs.bib"]],
+    ["an extra's own folder and one in it", "refs", { "../shared/a/refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, UNREAD, ["refs.bib"], "found ext/shared/a/refs.bib, ext/shared/refs.bib"],
+    ["one of them by its path", "../ext/shared/refs", { "../shared/a/refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, ["unknown-cite-key"]],
+    ["a name that an earlier one moves", "index,refs", { "../shared/a/index.bib": bib("known"), "../shared/a/refs.bib": bib("known"), "../shared/refs.bib": bib("other") }, UNREAD, ["refs.bib"], "such as ../ext/shared/a/refs.bib"],
+    ["a folder name that an extra has twice", "bib/refs", { "../shared/bib/refs.bib": bib("known"), "../shared/old/bib/refs.bib": bib("other") }, UNREAD, ["bib/refs.bib"], "found ext/"],
+    ["two folders of an extra, in an unknown order", "refs", { "../shared/a/refs.bib": bib("other"), "../shared/b/refs.bib": bib("known") }, UNREAD, ["refs.bib"], "found ext/"],
     ["one of them by its folder", "a/refs", { "../shared/a/refs.bib": bib("other"), "../shared/b/refs.bib": bib("known") }, ["unknown-cite-key"]],
-    ["a folder before the one in it", "refs", { "../shared/a/refs.bib": bib("other"), "../shared/a/b/refs.bib": bib("known") }, ["unknown-cite-key"]],
+    ["a folder and the one in it", "refs", { "../shared/a/refs.bib": bib("other"), "../shared/a/b/refs.bib": bib("known") }, UNREAD, ["refs.bib"], "found ext/"],
     ["the exact name in a folder before another case at the top", "refs", { "../shared/a/refs.bib": bib("known"), "../shared/Refs.bib": bib("other") }, READ],
     ["a hidden extra", "refs", { ...two, "atex.toml": two["atex.toml"].replace('"a"', '".a"'), "../shared/b/refs.bib": bib("known") }, READ],
     ["a key in both, the shared file first", "link,refs", { "refs.bib": bib("known") + bib("other"), "../shared/refs.bib": bib("other"), LINK: "../shared/refs.bib" }, ["unused-bib-entry"]],
@@ -247,7 +250,9 @@ test("#80: a bibliography is looked up among the sent files as TeX does, and rea
     ["a container path with a dot", "/./work/ext/shared/refs", { "../shared/refs.bib": bib("known") }, READ],
     ["a container path to nothing", "/work/refs", { "refs.bib": bib("known") }, MISSING],
     ["up from a folder", "a/../refs", { "refs.bib": bib("known"), "a/x.txt": "" }, READ],
-    ["up from a folder that was not sent", "a/../refs", { "refs.bib": bib("known"), "../shared/refs.bib": bib("known") }, MISSING],
+    ["up from a folder that was not sent", "a/../refs", { "refs.bib": bib("known"), "../shared/refs.bib": bib("known") }, UNREAD, ["a/../refs.bib"], "such as refs.bib"],
+    ["up from a folder that was not sent, to nothing", "a/../refs", { "../shared/x/refs.bib": bib("known") }, MISSING],
+    ["up from a folder that the extra does not have", "../ext/shared/a/../refs", { "../shared/refs.bib": bib("known") }, MISSING],
     ["spare entries in a folder named ext", "ext/refs", { "ext/refs.bib": bib("known") + bib("other") }, ["unused-bib-entry"]],
     ["spare entries behind a link into an extra", "link", { "../shared/refs.bib": bib("known") + bib("other"), LINK: "../shared/refs.bib" }, READ],
     ["another case of a letter outside ASCII", "Études", { "études.bib": bib("known") }, MISSING],
@@ -255,7 +260,7 @@ test("#80: a bibliography is looked up among the sent files as TeX does, and rea
     ["another case in an extra", "Refs", { "../shared/a/refs.bib": bib("known") }, READ],
     ["another case of the folder", "Bib/refs", { "bib/refs.bib": bib("known") }, MISSING],
   ];
-  for (const [name, path, given, codes, skipped = []] of rows) {
+  for (const [name, path, given, codes, skipped = [], unclear] of rows) {
     const { LINK, ...files } = given;
     const home = project(Object.fromEntries(Object.entries({ "atex.toml": shared, "../shared/x.txt": "", "paper.tex": `\\documentclass{article}\\begin{document}\\cite{known}\\bibliography{${path}}\\end{document}\n`, ...files }).map(([k, v]) => [join("paper", k), v])));
     const root = join(home, "paper");
@@ -266,7 +271,8 @@ test("#80: a bibliography is looked up among the sent files as TeX does, and rea
     const found = report.findings.filter(f => ["missing-input", "unknown-cite-key", "unused-bib-entry"].includes(f.code));
     expect([name, found.map(f => f.code)]).toEqual([name, codes]);
     expect([name, report.incomplete.filter(f => f.endsWith(".bib"))]).toEqual([name, skipped]);
-    expect([name, c.err.join("").includes("skipped")]).toEqual([name, skipped.length > 0 && !name.includes("unknown order")]);
+    expect([name, c.err.join("").includes("skipped")]).toEqual([name, skipped.length > 0 && !unclear]);
+    if (unclear) expect(found[0]!.message).toContain(unclear);
   }
   // A bibliography replaced while the build ran, here in place and with the same size, is not the one the PDF was made from.
   for (const later of ["knowm", "replaced"]) {
