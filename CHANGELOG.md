@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-- Environment image `2026.10`, pinned in `src/image.ts`: `atex-run` with the link names and SyncTeX coordinates of #90. TeX Live is unchanged. After upgrading, run `atex env pull` once for the local runtime. For an SSH or Apple container executor, pull the image on that runtime (README, "Executors and caches").
+- Environment image `2026.10`, pinned in `src/image.ts`: `atex-run` with the link names and SyncTeX coordinates of #90. TeX Live is unchanged. After upgrading, run `atex env pull` once; it pulls the image into the first of `docker`, `podman` and `nerdctl` that is running. For another local runtime or an SSH or Apple container executor, pull the image on that runtime (README, "Executors and caches").
 - With hyperref's `destlabel` option, `atex floats` and the float checks find the PDF page and the references of a figure or table by its link. Before, an entry such as "Figure 1" in a list of figures could count as its first reference and give a wrong distance.
 - A figure or table that the text links to is no longer `float-unreferenced`, whatever command made the link, such as `\hyperref[label]{text}`. Links in a list of figures or tables do not count; with an environment image before `2026.9` they do.
-- `atex check` reads each source that the build sent once. With several variants, a file that changed during the check could be listed as skipped next to findings that came from its content. A `[venue]` locked file that the build sent is compared as it was sent.
+- `atex check` reads each source that the build sent once. With several variants, a file that changed during the check could be listed as skipped next to findings that came from its content. A `[venue]` locked file that the build sent is compared as it was sent, also when it is over 8 MiB; before, such a file was reported as modified even when it was not.
+- When the link data lacks the renamed target of a figure or table, `atex check` lists `float-placement` under `incomplete` and does not call it `float-unreferenced`. Its PDF page is unknown; before, the printed page number stood in for it, and `atex render --labels` could show another page.
+- The float checks read labels as TeX does. `\label` and `\ref` in `verbatim` no longer count, and those after a URL with a percent sign do. A label over two lines, with a comment inside or, for commands other than `\cref` and `\Cref`, with a comma is found under its name.
 - The links of a list of figures or tables are told apart also when a project's `latexmkrc` runs TeX with `-synctex=9`; before, no figure or table had a reference page then. The same holds for a label that is not ASCII with `destlabel`: its figure or table now has a PDF page and a reference page. Both need environment image `2026.10`.
 
 ## [0.6.0] - 2027-01-02

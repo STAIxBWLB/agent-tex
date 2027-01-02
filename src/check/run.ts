@@ -315,8 +315,8 @@ export function analyze(input: CheckInput): CheckReport {
       if (aux !== null) {
         const sources = input.texFiles && input.read ? floatSources(input.texFiles, input.read) : [];
         const floats = floatMap({ aux, bbox, links, sources });
-        // One referenced figure or table without a page, its own or the reference's, is enough: the distance check skips it.
-        if (floats.placement === "unsupported" || floats.rows.some(row => row.firstRefUnknown || row.refs.length && (row.firstRefPage === null || row.pdfPage === null))) {
+        // One referenced figure or table without a page, its own or the reference's, is enough: the distance check skips it. A link is a reference too.
+        if (floats.placement === "unsupported" || floats.rows.some(row => row.firstRefUnknown || (row.refs.length || floats.placement === "links" && row.firstRefPage !== null) && (row.firstRefPage === null || row.pdfPage === null))) {
           if (!incomplete.includes("float-placement")) incomplete.push("float-placement");
           input.partial?.add(n);
         }
@@ -422,9 +422,9 @@ export async function checkCommand(args: string[], json: boolean, io: BuildIo & 
       const inside = realpathSync(ctx.cfg.root) + sep;
       const readSent = sentReader(ctx.sent, unread);
       const bytes = projectBytes(ctx.cfg.root);
-      const digests = new Map(ctx.sent.filter(e => e.size <= SOURCE_MAX).map(e => [e.name, e.sha256]));
+      const digests = new Map(ctx.sent.map(e => [e.name, e.sha256]));
       const raw = (rel: string): LockedFile => {
-        // A file that the build sent counts as it was sent. One over the limit stays a gap, as for the other checks.
+        // A file that the build sent counts as it was sent, whatever its size: its digest is known.
         const sha256 = digests.get(`src/${rel}`);
         if (sha256) return { sha256 };
         const data = bytes(rel);
