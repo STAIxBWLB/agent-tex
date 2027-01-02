@@ -306,6 +306,17 @@ describe.skipIf(!IMAGE)("float mapping and rendering in the container (issue #15
     expect(await rows()).toEqual([["fig:one", null], ["fig:two", null], ["tab:one", null]]);
   }, LONG);
 
+  for (const engine of ["pdflatex", "xelatex", "lualatex"]) test(`#77: the links of a list of figures are no references (${engine})`, async () => {
+    const root = floatPaper("listed");
+    writeFileSync(join(root, "atex.toml"), `engine = "${engine}"\n`);
+    // fig:one has only a \\ref*, fig:two a link on page 2, and the lists on page 1 link to all.
+    const map = await atex(root, ["floats"]);
+    expect(map.json.rows.map((r: { label: string; pdfPage: number; firstRefPage: number | null }) => [r.label, r.pdfPage, r.firstRefPage])).toEqual([["fig:one", 4, null], ["fig:two", 4, 2], ["tab:one", 4, 2]]);
+    const report = await atex(root, ["check"]);
+    expect(report.json.incomplete).toContain("float-placement");
+    expect(report.json.findings.filter((f: { code: string }) => f.code === "float-far-from-reference").map((f: { message: string }) => f.message.split(" ")[0]).sort()).toEqual(["fig:two", "tab:one"]);
+  }, LONG);
+
   test("AC2: reports unreferenced, distant and post-body floats with their labels", async () => {
     const root = floatPaper("misplaced");
     writeFileSync(join(root, "atex.toml"), '[check]\nmaxPages = 20\nbodyEndLabel = "body-end"\n');

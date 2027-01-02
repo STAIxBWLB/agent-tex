@@ -4,6 +4,7 @@
 Usage: python3 image/test-atex-run.py
 """
 import contextlib
+import gzip
 import importlib.util
 import io
 import json
@@ -165,10 +166,11 @@ def qpdf_links_ok():
             "obj:1 0 R": {"value": {"/Type": "/Catalog", "/Names": "6 0 R"}},
             "obj:2 0 R": {"value": {"/D": ["5 0 R", "/Fit"]}},
             "obj:3 0 R": {"value": {"/S": "/GoTo", "/D": "u:target"}},
-            "obj:4 0 R": {"value": {"/Annots": "11 0 R"}},
+            "obj:4 0 R": {"value": {"/Annots": "11 0 R", "/Parent": "12 0 R"}},
             "obj:5 0 R": {"value": {}},
             "obj:6 0 R": {"value": {"/Dests": "9 0 R"}},
-            "obj:7 0 R": {"value": {"/Subtype": "/Link", "/Dest": "u:target"}},
+            "obj:7 0 R": {"value": {"/Subtype": "/Link", "/Dest": "u:target", "/Rect": [30, 700, 50, 712]}},
+            "obj:12 0 R": {"value": {"/MediaBox": [10, 0, 610, 800]}},
             "obj:8 0 R": {"value": {"/Subtype": "/Text", "/A": "3 0 R"}},
             "obj:9 0 R": {"value": {"/Names": "10 0 R", "/Kids": ["9 0 R"]}},
             "obj:10 0 R": {"value": ["u:target", "2 0 R"]},
@@ -194,9 +196,55 @@ def qpdf_links_ok():
         archive_out.seek(0)
         with tarfile.open(fileobj=archive_out) as archive:
             got = json.load(archive.extractfile("links/paper.json"))
-    ok = got == expected and {"path": "links/paper.json", "exitCode": 0} in result["tools"] \
+    spots = []
+    atex_run.qpdf_links(data, spots)
+    ok = got == expected and spots == [(30, 94, 12)] and {"path": "links/paper.json", "exitCode": 0} in result["tools"] \
         and [tool["path"] for tool in result["tools"] if "marked" in tool] == ["check/paper.chktex.txt"]
     print(f"{'ok  ' if ok else 'FAIL'} qpdf named destinations and GoTo annotations" + ("" if ok else f": {got!r}"))
+    return ok
+
+
+def list_links_ok():
+    """Tell the links of a list of figures from references by the file of the text around them (issue #77)."""
+    def box(tag, x, y, width, height, *text):  # in points, as SyncTeX writes a line: origin at the left end of the baseline
+        sp = [round(v * 65536 * 72.27 / 72) for v in (x, y, width, height)]
+        return [f"({tag},1:{sp[0]},{sp[1]}:{sp[2]},{sp[3]},0", *(f"x{t},1:{sp[0]},{sp[1]}" for t in text), ")"]
+    inputs = ["SyncTeX Version:1", "Input:1:/work/src/./p.tex", "Input:2:/work/src/./p.lof", "Input:3:/work/src/./p.mlf1", "Magnification:1000", "Unit:1", "X Offset:0", "Y Offset:0", "Content:"]
+    lines = [*inputs, "{1", "[1,1:0,0:0,0,0", *box(1, 0, 700, 600, 700), *box(2, 100, 110, 200, 10, 2, 1), *box(3, 100, 130, 200, 10, 3), *box(1, 100, 150, 200, 10, 1),
+             *box(1, 100, 170, 20, 10), *box(1, 100, 190, 200, 10, 1, 2), "]", "}1", "{2", *box(1, 100, 110, 200, 10, 1), "}2"]
+    # The middle of each link and its height: two lists, a line of text, a box of one word, a line from both, the page alone, no place, and page 2.
+    spots = [(150, 105, 10), (150, 125, 10), (150, 145, 10), (110, 165, 10), (150, 185, 10), (400, 400, 10), None, (150, 105, 10)]
+    pages = [1] * 7 + [2]
+    unknown = [None] * 8
+    cases = {
+        "marked": (lines, "INPUT p.lof", 1, [True, True, "ref", "ref", None, None, None, "ref"]),
+        "no list": (lines, "INPUT p.tex", 1, ["ref"] * 8),
+        "a list only written": (lines, "OUTPUT p.lof", 1, ["ref"] * 8),
+        "older than the .aux file": (lines, "INPUT ./p.lof", -1, unknown),
+        "no file": (None, "INPUT p.lof", 1, unknown),
+        "cut off": (lines[:12] + ["(1,1:x"], "INPUT p.lof", 1, unknown),
+        "magnified": ([line.replace(":1000", ":1200") for line in lines], "INPUT p.lof", 1, unknown),
+    }
+    ok = True
+    for label, (content, fls, age, want) in cases.items():
+        with tempfile.TemporaryDirectory() as work:
+            for name, text in (("p.fls", fls + "\n"), ("p.aux", "")):
+                with open(os.path.join(work, name), "w") as f:
+                    f.write(text)
+            if content is not None:
+                with gzip.open(os.path.join(work, "p.synctex.gz"), "wt") as f:
+                    f.write("\n".join(content) + "\n")
+                os.utime(os.path.join(work, "p.synctex.gz"), (1000 + age, 1000 + age))
+            os.utime(os.path.join(work, "p.aux"), (1000, 1000))
+            links = [{"page": page, "dest": "figure.1"} for page in pages]
+            with contextlib.redirect_stderr(io.StringIO()):
+                atex_run.mark_list_links(links, spots, work, "p")
+            got = [link.get("list", "ref") for link in links]
+        if got != want:
+            ok = False
+            print(f"FAIL list links, {label}: {got!r}")
+    if ok:
+        print("ok   links of a list of figures, by the file of the text around them")
     return ok
 
 
@@ -238,6 +286,7 @@ def main():
     failures += not sync_ok()
     failures += not beamer_sheet_ok()
     failures += not qpdf_links_ok()
+    failures += not list_links_ok()
     failures += not float_sheet_ok()
     atex_run.INPUT_ENTRIES_MAX = 2
     code, err = run(tar((".atex/job.json", JOB, "file"), ("src/a.tex", b"x", "file"), ("src/b.tex", b"x", "file")))

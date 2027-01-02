@@ -17,6 +17,7 @@
 - `float-after-body` and `float-only-page` are reported also when atex finds no page that refers to a figure or table; before, both were skipped then.
 - A printed page number below 1 no longer stands in for the PDF page. It gave a wrong distance; the gap is now listed as `float-placement`.
 - `atex check` and `atex floats` list and read the project's `.tex` files as the build sent them. A project that grew over `[snapshot] maxBytes` during the build got a PDF but no report, and a file added meanwhile was read as if it were in the PDF. `atex floats` now skips a source that changed during the build and names it on stderr, as `atex check` does. While a source is skipped, `atex check` reports no figure or table as `float-unreferenced`.
+- In a paper with PDF links, a link in the list of figures or tables no longer counts as the first reference to a figure or table. With only a `\ref*` in the text, `float-placement` is listed, and there is no distance finding. This needs environment image `2026.9`, which builds with SyncTeX to see which file the text around a link came from; the PDF does not change. The first check of a paper with such a list runs LaTeX once more.
 
 ## [0.5.0] - 2027-01-01
 
