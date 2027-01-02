@@ -255,6 +255,17 @@ describe.skipIf(!IMAGE)("float mapping and rendering in the container (issue #15
     expect(snapshot(linked)).toEqual(snapshot(plain));
   }, LONG);
 
+  test("#77: list entries are not references, and plain LaTeX labels are found by their own counter", async () => {
+    const lists = await atex(floatPaper("lists"), ["floats"]);
+    expect(lists.json.placement).toBe("links");
+    expect(lists.json.rows.map((r: { label: string; firstRefPage: number | null }) => [r.label, r.firstRefPage])).toEqual([["fig:bare", null], ["fig:linked", 1], ["tab:bare", null]]);
+    const root = floatPaper("lists");
+    const tex = join(root, "paper.tex");
+    writeFileSync(tex, readFileSync(tex, "utf8").replace("\\usepackage{hyperref}\n", "").replaceAll("\\ref*", "\\ref").replace("\\listoftables\n", "\\listoftables\\pagenumbering{roman}\n"));
+    const plain = await atex(root, ["floats"]);
+    expect(plain.json.rows.map((r: { label: string; page: number | null }) => [r.label, r.page])).toEqual([["fig:bare", null], ["fig:linked", null], ["tab:bare", null]]);
+  }, LONG);
+
   test("AC2: reports unreferenced, distant and post-body floats with their labels", async () => {
     const root = floatPaper("misplaced");
     writeFileSync(join(root, "atex.toml"), '[check]\nmaxPages = 20\nbodyEndLabel = "body-end"\n');

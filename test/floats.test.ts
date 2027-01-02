@@ -176,3 +176,86 @@ test("float commands reject Beamer before running a container or writing a PDF",
   expect(attempted).toBe(false);
   expect(readdirSync(root)).toEqual(["slides.tex"]);
 });
+
+/** Pages of text lines as pdftotext -bbox gives them; "|" leaves a wide gap, as between the number and the caption of a list entry. */
+const pagesHtml = (pages: string[][]) => pages.map(lines => `<page width="600" height="800">${lines.map((line, y) => {
+  let x = 10;
+  return line.split(" ").map(word => {
+    if (word === "|") { x += 20; return ""; }
+    const html = `<word xMin="${x}" yMin="${20 * y + 1}" xMax="${x + 5 * word.length}" yMax="${20 * y + 11}">${word}</word>`;
+    x += 5 * word.length + 3;
+    return html;
+  }).join("");
+}).join("")}</page>`).join("");
+type Entry = { kind: "figure" | "table"; number: string; page: string; label?: string; anchor?: string; target?: string; caption?: string };
+/** A list entry and a label per float: `anchor` is the target of the entry (hyperref), `target` that of the label. */
+const auxOf = (entries: Entry[], more = "") => entries.map(e => String.raw`\@writefile{${e.kind === "figure" ? "lof" : "lot"}}{\contentsline {${e.kind}}{\numberline {${e.number}}{\ignorespaces ${e.caption ?? "Caption"}}}{${e.page}}{${e.anchor ?? ""}}\protected@file@percent }`
+  + (e.label ? "\n" + String.raw`\newlabel{${e.label}}{{${e.number}}{${e.page}}{}{${e.target ?? ""}}{}}` : "")).join("\n") + `\n${more}`;
+
+test("#77 AC1-AC4: plain LaTeX labels are found by their own counter, and an ambiguous one is never guessed", () => {
+  const both = (target: boolean, page = "1"): Entry[] => [
+    { kind: "figure", number: "2", page, label: "fig:two", ...(target ? { target: "figure.2" } : {}) },
+    { kind: "table", number: "2", page, label: "tab:two", ...(target ? { target: "table.2" } : {}) },
+  ];
+  const labels = (aux: string) => floatMap({ aux, bbox: null, links: null, sources: [] }).rows.map(r => r.label);
+  const cases: [string, string, (string | null)[]][] = [
+    ["Figure 2 and Table 2 on one page", auxOf(both(true)), ["fig:two", "tab:two"]],
+    ["the same on a page with a Roman number", auxOf(both(true, "iv")), ["fig:two", "tab:two"]],
+    ["section 2 on the page too", auxOf(both(true), String.raw`\newlabel{sec:two}{{2}{1}{}{section.2}{}}`), ["fig:two", "tab:two"]],
+    ["a label on a later page than its figure", auxOf([{ kind: "figure", number: "2", page: "1" }], String.raw`\newlabel{fig:two}{{2}{2}{}{figure.2}{}}`), ["fig:two"]],
+    ["numbers by chapter", auxOf([{ kind: "figure", number: "1.1", page: "1", label: "fig:a", target: "figure.1.1" }, { kind: "table", number: "1.1", page: "1", label: "tab:a", target: "table.1.1" }]), ["fig:a", "tab:a"]],
+    ["no targets, two floats with the number and page", auxOf(both(false)), [null, null]],
+    ["no target and a Roman page", auxOf([both(false, "iv")[0]!]), [null]],
+    ["no target, alone with its number and page", auxOf([both(false)[0]!]), ["fig:two"]],
+    ["only a section has the number", auxOf([{ kind: "figure", number: "2", page: "1" }], String.raw`\newlabel{sec:two}{{2}{1}{}{section.2}{}}`), [null]],
+    ["two labels for one figure", auxOf([both(true)[0]!], String.raw`\newlabel{fig:other}{{2}{1}{}{figure.2}{}}`), [null]],
+    // The counter starts again: the page tells the two apart, and without different pages nothing does.
+    ["two figures 1", auxOf([{ kind: "figure", number: "1", page: "1", label: "fig:a", target: "figure.1" }, { kind: "figure", number: "1", page: "3", label: "fig:b", target: "figure.1" }]), ["fig:a", "fig:b"]],
+    ["two figures 1 on one page", auxOf([{ kind: "figure", number: "1", page: "1", label: "fig:a", target: "figure.1" }, { kind: "figure", number: "1", page: "1", label: "fig:b", target: "figure.1" }]), [null, null]],
+    ["two figures 1, one label", auxOf([{ kind: "figure", number: "1", page: "1" }, { kind: "figure", number: "1", page: "3", label: "fig:b", target: "figure.1" }]), [null, "fig:b"]],
+  ];
+  for (const [name, aux, expected] of cases) expect([name, labels(aux)]).toEqual([name, expected]);
+
+  // Through the check: the references are found, and a float whose PDF page is not known is listed as a gap.
+  const check = (aux: string, pages: string[][], source: string) => {
+    const files = new Map(Object.entries({ "aux/paper.aux": aux, "check/paper.bbox.html": pagesHtml(pages) }).map(([name, value]) => [name, new TextEncoder().encode(value)]));
+    const cfg = { root: "/unused", main: "paper.tex", variants: [], check: { ...DEFAULT_CHECK }, floats: { expected: ["fig:two"], maxDistance: 0, minTextChars: 0 } };
+    const report = analyze({ cfg, ok: true, log: "", files, read: () => source, texFiles: () => ["paper.tex"] });
+    return [report.incomplete.includes("float-placement"), report.findings.map(f => f.code).filter(c => /float/.test(c))];
+  };
+  const source = "\\label{fig:two}\\label{tab:two} Figure \\ref{fig:two}, Table \\ref{tab:two}";
+  const body = ["Figure 2 and Table 2 show it", "Figure 2: Caption", "Table 2: Caption"];
+  expect(check(auxOf(both(true)), [body], source)).toEqual([false, []]);
+  expect(check(auxOf(both(true)), [["Table 2 and Figures 1 and 2 show it", "Figure 2: Caption", "Table 2: Caption"]], source)).toEqual([true, []]);
+  expect(check(auxOf(both(true, "iv")), [body], source)).toEqual([true, []]);
+  for (const page of ["0", "-1", "9"]) expect([page, check(auxOf(both(true, page)), [body], source)]).toEqual([page, [true, []]]);
+});
+
+test("#77 AC5: the links of a list of figures or tables are not references", () => {
+  const entries: Entry[] = [
+    { kind: "figure", number: "1", page: "3", label: "fig:a", anchor: "figure.1", target: "figure.1", caption: "A caption that is long enough to wrap over two lines" },
+    { kind: "figure", number: "2", page: "3", label: "fig:b", anchor: "figure.2", target: "figure.2", caption: String.raw`Second with \textbf  {bold} text` },
+    { kind: "table", number: "1", page: "3", label: "tab:a", anchor: "table.1", target: "table.1", caption: String.raw`$\alpha $ decay` },
+  ];
+  const list = ["List of Figures", "1 | A caption that is long enough to wrap", "over two lines . . . | 3", "2 | Second with bold text . . . | 3", "List of Tables", "1 | α decay . . . | 3"];
+  const floats = ["Figure 1: A caption that is long enough to wrap over two lines", "Figure 2: Second with bold text", "Table 1: α decay"];
+  const at = (page: number, ...dests: string[]) => dests.map(dest => ({ page, dest }));
+  // The long entry has one link per line.
+  const listLinks = at(1, "figure.1", "figure.1", "figure.2", "table.1");
+  const first = (pages: string[][], links: { page: number; dest: string }[], home = 3, rows = entries) => {
+    const dests = { "figure.1": home, "figure.2": home, "table.1": home };
+    return floatMap({ aux: auxOf(rows), bbox: pagesHtml(pages), links: JSON.stringify({ links, dests }), sources: [] }).rows.map(r => r.firstRefPage);
+  };
+  const cases: [string, (number | null)[], string[][], { page: number; dest: string }[], number?, Entry[]?][] = [
+    ["only the list", [null, null, null], [list, ["Text"], floats], listLinks],
+    ["a reference after the list on its page", [null, 1, null], [[...list, "Intro text, Figure 2. See also 1."], ["Text"], floats], [...listLinks, ...at(1, "figure.2")]],
+    ["references on a later page", [2, null, 2], [list, ["As 1 and Table 1 show"], floats], [...listLinks, ...at(2, "figure.1", "table.1")]],
+    ["the list at the end", [1, null, null], [["Look at 1"], ["Text"], floats, list], [...at(1, "figure.1"), ...at(4, "figure.1", "figure.1", "figure.2", "table.1")]],
+    ["no list", [1, null, 1], [["Look at 1 and 1"], ["Text"], floats], at(1, "figure.1", "table.1")],
+    ["a list that prints the name", [null, null, null], [["Figure 1 | A caption that is long enough to wrap | 3", "Figure 2 | Second with bold text | 3", "Table 1 | α decay | 3"], ["Text"], floats], listLinks],
+    ["the list, the text and the floats on one page", [null, 1, null], [[...list, "See Figure 2. It is clear.", ...floats]], [...listLinks, ...at(1, "figure.2")], 1],
+    ["a caption word right after the number", [1, null, null], [["List of Figures", "1 | Overview . . . | 3", "Figure 1 shows the overview"], ["Text"], ["Figure 1: Overview"]], at(1, "figure.1", "figure.1"), 3,
+      [{ ...entries[0]!, caption: "Overview" }, entries[1]!, entries[2]!]],
+  ];
+  for (const [name, expected, pages, links, home, rows] of cases) expect([name, first(pages, links, home, rows)]).toEqual([name, expected]);
+});

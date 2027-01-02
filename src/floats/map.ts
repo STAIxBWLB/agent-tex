@@ -1,5 +1,5 @@
-import { bboxPages } from "../check/venue.ts";
-import { parseAux } from "./aux.ts";
+import { bboxPages, type PdfPage } from "../check/venue.ts";
+import { type AuxFloat, type AuxLabel, parseAux, type ParsedAux } from "./aux.ts";
 import { scanSourceRefs, type SourceLocation } from "./refs.ts";
 
 export type FloatRow = {
@@ -33,6 +33,55 @@ function refPagesForLinks(links: PdfLinks, anchor: string | null): number[] {
   return links.links.filter(l => normalizedDest(l.dest) === targetName).map(l => l.page);
 }
 
+/** The label of a float whose list entry has no target, as plain LaTeX writes it. An ambiguous one is left out, never guessed. */
+function plainLabel(f: AuxFloat, { floats, labels }: ParsedAux): string | null {
+  // The target of the label names the float's own counter, as in figure.2, so the page does not matter.
+  const named = labels.filter(l => l.anchor === `${f.kind}.${f.number}`);
+  if (named.length === 1 && floats.filter(other => other.kind === f.kind && other.number === f.number).length === 1) return named[0]!.name;
+  if (f.page === null) return null;
+  const here = (x: AuxFloat | AuxLabel) => x.number === f.number && x.page === f.page;
+  const near = labels.filter(l => here(l) && (!l.anchor || l.anchor.startsWith(`${f.kind}.`)));
+  if (near.length !== 1) return null;
+  // Without a target, the label can belong to a float of the other kind too.
+  return floats.filter(other => here(other) && (!near[0]!.anchor || other.kind === f.kind)).length === 1 ? near[0]!.name : null;
+}
+
+type Word = { text: string; first: boolean };
+const pageWords = (page: PdfPage): Word[] => page.lines.flatMap(line => line.split(/\s+/).filter(Boolean).map((text, i) => ({ text, first: i === 0 })));
+const bare = (text: string) => text.normalize("NFKC").toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+const NAMES = { figure: new Set(["figure", "fig"]), table: new Set(["table"]) };
+
+/** Whether the words from `at` start the float's caption. Math and macros in it print differently, so half of its first words is enough. */
+function startsCaption(f: AuxFloat, words: Word[], at: number): boolean {
+  const head = f.caption.split(" ").map(bare).filter(Boolean).slice(0, 6);
+  const shown = words.slice(at, at + head.length + 3).map(w => bare(w.text));
+  let from = 0, found = 0;
+  for (const word of head) {
+    const i = shown.indexOf(word, from);
+    // Only a symbol may stand before the first word: in "Figure 1 shows the overview" the caption "Overview" does not start.
+    if (i < 0 || (!found && shown.slice(0, i).some(w => w.length > 1))) continue;
+    found++; from = i + 1;
+  }
+  return found > 0 && found * 2 >= head.length;
+}
+
+/** Whether the page shows the float's entry of a list of figures or tables: a line with its number, then its caption. */
+function listed(f: AuxFloat, page: PdfPage, own: boolean): boolean {
+  const words = pageWords(page);
+  return words.some((w, i) => {
+    if (!w.first) return false;
+    // Some classes print "Figure 1" in the list. On the float's own page that is its caption.
+    const at = !own && NAMES[f.kind].has(bare(w.text)) ? i + 1 : i;
+    return bare(words[at]?.text ?? "") === bare(f.number) && startsCaption(f, words, at + 1);
+  });
+}
+
+/** Whether the text of the page refers to the float by name, as in "Figure 1", apart from its caption and its list entry. */
+function mentioned(f: AuxFloat, page: PdfPage): boolean {
+  const words = pageWords(page);
+  return words.some((w, i) => NAMES[f.kind].has(bare(w.text)) && bare(words[i + 1]?.text ?? "") === bare(f.number) && !startsCaption(f, words, i + 2));
+}
+
 /** Build the paper float index from the captured aux file, PDF evidence and exact snapshot sources. */
 export function floatMap(input: FloatMapInput): FloatMap {
   const parsed = parseAux(input.aux);
@@ -42,19 +91,23 @@ export function floatMap(input: FloatMapInput): FloatMap {
   const usableLinkAnchor = links !== null && parsed.floats.some(f => f.anchor !== null && destinationPage(links, f.anchor) !== null);
   const pages = parsedPages.length > 0 ? parsedPages : null;
   const placement: FloatMap["placement"] = usableLinkAnchor ? "links" : pages ? "text" : "unsupported";
-  const rows: FloatRow[] = parsed.floats.map(f => {
-    let label = f.anchor ? parsed.labels.find(l => l.anchor === f.anchor)?.name ?? null : null;
-    if (!f.anchor && f.page !== null && parsed.floats.filter(other => other.number === f.number && other.page === f.page).length === 1) {
-      // A section or table can have the same number on the same page; its label names its own counter.
-      const candidates = parsed.labels.filter(l => l.number === f.number && l.page === f.page && (!l.anchor || l.anchor.startsWith(`${f.kind}.`)));
-      if (candidates.length === 1) label = candidates[0]!.name;
+  const anchorOf = (f: AuxFloat, label: string | null) => f.anchor ?? parsed.labels.find(l => l.name === label)?.anchor ?? null;
+  const labelOf = (f: AuxFloat) => f.anchor ? parsed.labels.find(l => l.anchor === f.anchor)?.name ?? null : plainLabel(f, parsed);
+  // The links of a list of figures or tables have the same targets as references, so the text of their page tells them apart.
+  const lists = { figure: new Set<number>(), table: new Set<number>() };
+  if (placement === "links" && links && pages) for (const f of parsed.floats) {
+    const anchor = anchorOf(f, labelOf(f));
+    for (const page of refPagesForLinks(links, anchor)) {
+      if (!lists[f.kind].has(page) && pages[page - 1] && listed(f, pages[page - 1]!, page === destinationPage(links, anchor!))) lists[f.kind].add(page);
     }
-    const labelAux = label ? parsed.labels.find(l => l.name === label) : undefined;
+  }
+  const rows: FloatRow[] = parsed.floats.map(f => {
+    const label = labelOf(f);
     const source = label ? scanned.labels.get(label) ?? null : null;
     const refs = label ? scanned.refs.get(label) ?? [] : [];
-    const anchor = f.anchor ?? labelAux?.anchor ?? null;
+    const anchor = anchorOf(f, label);
     let refPages: number[] = [];
-    if (placement === "links" && links) refPages = refPagesForLinks(links, anchor);
+    if (placement === "links" && links) refPages = refPagesForLinks(links, anchor).filter(page => !lists[f.kind].has(page) || mentioned(f, pages![page - 1]!));
     else if (pages) {
       const pattern = f.kind === "figure" ? new RegExp(`\\b(?:figure|fig\\.)\\s*${escapeRegExp(f.number)}\\b`, "i") : new RegExp(`\\btable\\s*${escapeRegExp(f.number)}\\b`, "i");
       pages.forEach((p, i) => {
@@ -66,8 +119,10 @@ export function floatMap(input: FloatMapInput): FloatMap {
         }
       });
     }
+    // A printed page outside the PDF, or below 1, says nothing about the PDF page.
+    const printed = f.page !== null && f.page >= 1 && !(pages && f.page > pages.length) ? f.page : null;
     return { kind: f.kind, number: f.number, label, caption: f.caption, page: f.page,
-      pdfPage: anchor && links ? destinationPage(links, anchor) ?? (f.page !== null && pages && f.page > pages.length ? null : f.page) : (f.page !== null && pages && f.page > pages.length ? null : f.page),
+      pdfPage: anchor && links ? destinationPage(links, anchor) ?? printed : printed,
       refs, firstRefPage: refPages.reduce<number | null>((min, page) => min === null ? page : Math.min(min, page), null), source };
   });
   return { rows, placement: placement === "text" && rows.some(row => row.refs.length) && !rows.some(row => row.firstRefPage !== null) ? "unsupported" : placement };

@@ -1,0 +1,19 @@
+\documentclass{article}
+\usepackage{hyperref}
+\begin{document}
+\listoffigures
+\listoftables
+Figure~\ref{fig:linked} has a link. The plain number \ref*{fig:bare} has none, and neither has \ref*{tab:bare}.
+\clearpage
+More text.
+\clearpage
+\begin{figure}[h]
+\caption[A caption for the list that is long enough to wrap over more than one line of the page, as some captions do]{Bare}\label{fig:bare}
+\end{figure}
+\begin{figure}[h]
+\caption{With \textbf{bold} text}\label{fig:linked}
+\end{figure}
+\begin{table}[h]
+\caption{$\alpha$ decay}\label{tab:bare}
+\end{table}
+\end{document}
