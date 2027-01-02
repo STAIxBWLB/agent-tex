@@ -9,6 +9,7 @@ import { sha256, tar } from "../src/protocol.ts";
 import { DOC, env, project } from "./helpers.ts";
 import { parseAux } from "../src/floats/aux.ts";
 import { floatMap } from "../src/floats/map.ts";
+import { scanSourceRefs } from "../src/floats/refs.ts";
 
 const AUX = String.raw`\relax
 \@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces Overview}}{2}{figure.1}\contentsline {figure}{\numberline {2}{\ignorespaces Old style}}{4}{}}
@@ -226,4 +227,13 @@ test("#77 AC1-AC4: plain LaTeX labels are found by their own counter, and an amb
   expect(check(auxOf(both(true)), [["Table 2 and Figures 1 and 2 show it", "Figure 2: Caption", "Table 2: Caption"]], source)).toEqual([true, []]);
   expect(check(auxOf(both(true, "iv")), [body], source)).toEqual([true, []]);
   for (const page of ["0", "-1", "9"]) expect([page, check(auxOf(both(true, page)), [body], source)]).toEqual([page, [true, []]]);
+});
+
+test("#77: a comment after an escaped percent is still a comment", () => {
+  const refs = (source: string) => (scanSourceRefs([["paper.tex", source]]).refs.get("x") ?? []).map(r => r.line);
+  const cases: [string, number[]][] = [
+    [String.raw`5\% of it. % See \ref{x}.`, []], [String.raw`5\% of it, see \ref{x}.`, [1]], [String.raw`a\\% \ref{x}`, []], [String.raw`a\\\% \ref{x}`, [1]],
+    [String.raw`5\% and 6\% % \ref{x}` + "\n\\ref{x}", [2]],
+  ];
+  for (const [source, lines] of cases) expect([source, refs(source)]).toEqual([source, lines]);
 });
