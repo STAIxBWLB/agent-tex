@@ -95,6 +95,9 @@ describe.skipIf(!IMAGE)("ChkTeX exit codes in the image (issue #72)", () => {
     const root = project({
       "clean.tex": "\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n",
       "warning.tex": "\\documentclass{article}\n\\begin{document}\nSee \\ref{a}.\n\\end{document}\n",
+      // Bad on purpose: one file that sets off most of the rules.
+      "rules/rules.tex": readFileSync(join(import.meta.dir, "fixtures/chktex-rules.tex"), "utf8"),
+      "rules/.chktexrc": "UserWarn { text. }\nUserWarnRegex { spaces }\n",
       "broken/clean.tex": "Text.\n",
       "broken/.chktexrc": "CmdLine {\n",
       "format/warning.tex": "See \\ref{a}.\n",
@@ -106,19 +109,24 @@ describe.skipIf(!IMAGE)("ChkTeX exit codes in the image (issue #72)", () => {
     });
     // The temporary folder is private to the host user, and the image runs as its own user; an unreadable input exits 0.
     for (const entry of [".", ...readdirSync(root, { recursive: true })]) chmodSync(join(root, String(entry)), 0o755);
+    let out = "";
     const run = async (dir: string, ...args: string[]) => {
       const p = Bun.spawn([CLI, "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--cpus", "1", "--memory", "512m", "--pids-limit", "64", "-v", `${root}:/w:ro`, "-w", dir, "--entrypoint", "chktex", IMAGE!, "-q", "-I", "-f", "%f:%l:%c:%n:%m\n", ...args], { stdout: "pipe", stderr: "pipe" });
-      const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
-      return { code, output: out.trim() !== "", readable: chktexReadable(out, code), rule: out.split(":")[3] };
+      const [text, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+      out = text;
+      return { code, output: out.trim() !== "", readable: chktexReadable(out, code) };
     };
-    expect(await run("/w", "clean.tex")).toEqual({ code: 0, output: false, readable: true, rule: undefined });
-    expect(await run("/w", "absent.tex")).toEqual({ code: 0, output: false, readable: true, rule: undefined });
-    expect(await run("/w", "warning.tex")).toEqual({ code: 2, output: true, readable: true, rule: "2" });
-    expect(await run("/w", "-e2", "warning.tex")).toEqual({ code: 3, output: true, readable: true, rule: "2" });
+    expect(await run("/w", "clean.tex")).toEqual({ code: 0, output: false, readable: true });
+    expect(await run("/w", "absent.tex")).toEqual({ code: 0, output: false, readable: true });
+    expect(await run("/w", "warning.tex")).toEqual({ code: 2, output: true, readable: true });
+    expect(await run("/w", "-e2", "warning.tex")).toEqual({ code: 3, output: true, readable: true });
+    // The texts atex expects for the rules are the ones this ChkTeX prints.
+    expect(await run("/w/rules", "-wall", "rules.tex")).toEqual({ code: 2, output: true, readable: true });
+    expect(new Set(out.split("\n").map(line => line.split(":")[3]).filter(Boolean)).size).toBeGreaterThan(38);
     // A -V in the project's .chktexrc wins over the format atex asks for.
     expect(await run("/w/format", "warning.tex")).toMatchObject({ code: 3, output: true, readable: false });
-    // The length is 1 and stands where the rule number belongs: only .chktexrc shows that this is not atex's format.
-    expect(await run("/w/layout", "warning.tex")).toEqual({ code: 2, output: true, readable: true, rule: "1" });
+    // The same shape as atex's format, with the length where the rule number belongs.
+    expect(await run("/w/layout", "warning.tex")).toEqual({ code: 2, output: true, readable: false });
     expect(await run("/w/file", "warning.tex")).toMatchObject({ code: 2, output: false, readable: false });
     expect(await run("/w/broken", "clean.tex")).toMatchObject({ code: 1, output: false });
   }, 120_000);

@@ -92,22 +92,71 @@ export const CHKTEX_RULES = new Set([2, 3, 9, 10, 11, 15, 16, 17, 18, 19, 25, 26
 
 const CHKTEX_LINE = /^(.+?):(\d+):(\d+):(\d+):(.*)$/;
 
-/**
- * Whether the project's .chktexrc takes the output away from atex. -V selects another format over atex's -f, and with an
- * OutFormat of the project its lines can look exactly like atex's with another number in the rule's place. -o sends the
- * lines to a file. Both work only in CmdLine, so the text before it does not count; neither can be undone by a flag.
- */
-export function chktexRedirected(rc: string): boolean {
-  const options = rc.replace(/^\s*#.*$/gm, "").split(/CmdLine/).slice(1).join(" ");
-  return /(?<![\w-])-[^\s-]*[Vo]|--(?:pi|o)/.test(options);
-}
+// What ChkTeX 1.7.9 prints for its rules 1 to 49, in order; * stands for the part that varies.
+const CHKTEX_TEXTS = [
+  "Command terminated with space.",
+  "Non-breaking space (`~') should have been used.",
+  "You should enclose the previous parenthesis with `{}'.",
+  "Italic correction (`\\/') found in non-italic buffer.",
+  "Italic correction (`\\/') found more than once.",
+  "No italic correction (`\\/') found.",
+  "Accent command `*' needs use of `*'.",
+  "Wrong length of dash may have been used.",
+  "`*' expected, found `*'.",
+  "Solo `*' found.",
+  "You should use * to achieve an ellipsis.",
+  "Interword spacing (`\\ ') should perhaps be used.",
+  "Intersentence spacing (`\\@') should perhaps be used.",
+  "Could not find argument for command.",
+  "No match found for `*'.",
+  "Mathmode still on at end of LaTeX file.",
+  "Number of `*' doesn't match the number of `*'!",
+  "Use either `` or '' as an alternative to `\"'.",
+  "Use \"'\" (ASCII 39) instead  of \"*\" (ASCII 180).",
+  "User-specified pattern found: *.",
+  "This command might not be intended.",
+  "Comment displayed.",
+  "Either * or * will look better.",
+  "Delete this space to maintain correct pagereferences.",
+  "You might wish to put this between a pair of `{}'",
+  "You ought to remove spaces in front of punctuation.",
+  "Could not execute LaTeX command.",
+  "Don't use \\/ in front of small punctuation.",
+  "$\\times$ may look prettier here.",
+  "Multiple spaces detected in input.",
+  "This text may be ignored.",
+  "Use ` to begin quotation, not '.",
+  "Use ' to end quotation, not `.",
+  "Don't mix quotes.",
+  "You should perhaps use `\\*' instead.",
+  "You should put a space * parenthesis.",
+  "You should avoid spaces * parenthesis.",
+  "You should not use punctuation * quotes.",
+  "Double space found.",
+  "You should put punctuation * math mode.",
+  "You ought to not use primitive TeX in LaTeX code.",
+  "You should remove spaces in front of `*'",
+  "`*' is normally not followed by `*'.",
+  "User Regex: *.",
+  "Use \\[ ... \\] instead of $$ ... $$.",
+  "Use \\( ... \\) instead of $ ... $.",
+  "`*' expected, found `*' (ConTeXt).",
+  "No match found for `*' (ConTeXt).",
+  "Expected math mode to be * here.",
+].map(t => new RegExp(`^${t.split("*").map(s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`));
 
-/** Whether the output is in the format atex asks for. */
+/**
+ * Whether the output is what atex asked for. A project's .chktexrc can pick another format (-V wins over atex's -f) or send
+ * the lines to a file (-o). Its format can have atex's shape with the length in the rule's place, so each number must fit its text.
+ */
 export function chktexReadable(text: string, exit: number | undefined): boolean {
-  const first = text.split("\n").find(l => l.trim());
+  const lines = text.split("\n").filter(l => l.trim());
   // Exit 2 and 3 mean that ChkTeX printed at least one warning or error.
-  if (first === undefined) return exit !== 2 && exit !== 3;
-  return CHKTEX_LINE.test(first);
+  if (!lines.length) return exit !== 2 && exit !== 3;
+  return lines.every(line => {
+    const m = CHKTEX_LINE.exec(line);
+    return !!m && !!CHKTEX_TEXTS[Number(m[4]) - 1]?.test(m[5]!.trim());
+  });
 }
 
 export function parseChktex(text: string, limit = 500): ChktexWarning[] {

@@ -213,24 +213,17 @@ test("AC3: a chktex that timed out or is missing is reported, never read as no w
   expect(promoted.incomplete).toEqual([]);
   expect(promoted.findings.filter(f => f.code === "chktex")).toMatchObject([{ code: "chktex", severity: "blocking", line: 4 }]);
   // With -V1 in .chktexrc ChkTeX prints another format, which atex cannot read: no clean check.
-  for (const [exit, text] of [[2, ""], [3, ""], [3, "Error 2 in paper.tex line 4: Non-breaking space (`~') should have been used.\nSee \\ref{a}.\n   ^\n"], [0, "Message 9 in paper.tex line 4\n"]] as const) {
+  for (const [exit, text] of [[2, ""], [3, ""], [3, "Error 2 in paper.tex line 4: Non-breaking space (`~') should have been used.\nSee \\ref{a}.\n   ^\n"], [0, "Message 9 in paper.tex line 4\n"],
+    // The project's own format in atex's shape: the error's length, not the rule, stands before the text.
+    [3, "paper.tex:4:1:1:Non-breaking space (`~') should have been used.\n"],
+    [2, "paper.tex:4:1:2:Wrong length of dash may have been used.\n"],
+    [3, "paper.tex:4:1:1:Error 2: Non-breaking space (`~') should have been used.\n"],
+    [3, "paper.tex:3:1:2:Non-breaking space (`~') should have been used.\npaper.tex:4:1:1:Non-breaking space (`~') should have been used.\n"]] as const) {
     out.set("check/paper.chktex.txt", enc.encode(text));
     expect(run(exit)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
+    // Nothing in it is taken for a finding.
+    expect(run(exit).findings.filter(f => f.code === "chktex")).toHaveLength(1);
     expect(run(exit).findings[0]!.message).toContain("is unreadable; correct the project's .chktexrc");
-  }
-  // A .chktexrc that picks its own format or a file decides, whatever the lines look like: 2 may be a length here.
-  out.set("check/paper.chktex.txt", enc.encode("paper.tex:4:1:2:Wrong length of dash may have been used.\n"));
-  const withRc = (rc: string, main = "paper.tex", at = ".chktexrc") => analyze({
-    ok: true, requireEvidence: true, log: "", files: out, tools: tools(3), cfg: { ...cfg({ blocking: ["chktex"] }), main }, read: p => p === at ? rc : null,
-  }).findings.filter(f => f.code === "chktex").map(f => f.message);
-  for (const options of ["-V1", "-e2V1", "-e2 -V 1", "\"-V1\"", "--pipeverb=1", "--pipe=1", "-oside", "-qo side", "--output=side"]) {
-    const found = withRc(`OutFormat = { "x" "%f:%l:%c:%d:%m!n" }\nCmdLine { ${options} }\n`);
-    expect(found).toHaveLength(1);
-    expect(found[0]).toContain("is not usable, because .chktexrc sets -V or -o; correct the project's .chktexrc");
-  }
-  expect(withRc("CmdLine { -V1 }", "doc/paper.tex", "doc/.chktexrc")[0]).toContain("doc/.chktexrc sets -V or -o");
-  for (const rc of ["CmdLine { -e2 -n1 --nowarn=22 }", "# CmdLine { -V1 }\n  # -o side\nCmdLine { -v1 }", "Silent { -Vx }\n", "CmdLine { -n1 }\nWipeArg { \\non-Verbose }"]) {
-    expect(withRc(rc)).toEqual(["warning 2: Wrong length of dash may have been used."]);
   }
   out.set("check/paper.chktex.txt", new Uint8Array());
   expect(run(124)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
