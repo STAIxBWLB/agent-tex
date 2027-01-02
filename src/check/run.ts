@@ -5,7 +5,7 @@ import { DEFAULT_FLOATS, floatFindings, type FloatChecks } from "./floats.ts";
 import { slideFindings } from "./slides.ts";
 // atex check (issue #5): a build with the check step, then host-side findings from the log, the raw PDF tool outputs and the sources.
 import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { bibFiles, bibitemKeys, bibKeys, citeKeys, stripComments } from "../bib.ts";
 import { build, fail, type AfterBuild, type BuildIo } from "../build.ts";
@@ -92,7 +92,9 @@ export function sentReader(entries: Entry[], unread: Set<string>): (name: string
     const entry = sent.get(name);
     if (!entry) return null;
     try {
-      const data = entry.size <= SOURCE_MAX ? readEntry(entry) : null;
+      // The digest decides, so a file that an editor saved again unchanged, as a new file, is still the one that was sent.
+      const { dev, ino } = lstatSync(entry.path);
+      const data = entry.size <= SOURCE_MAX ? readEntry({ ...entry, dev, ino }) : null;
       if (data && createHash("sha256").update(data).digest("hex") === entry.sha256) return dec.decode(data);
     } catch { /* named in unread */ }
     unread.add(label(name));

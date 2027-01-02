@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CHECK } from "../src/check/codes.ts";
 import { DEFAULT_FLOATS, floatFindings } from "../src/check/floats.ts";
@@ -161,8 +161,9 @@ test("#84: the float checks use the sources that the build sent, whatever change
     "check/paper.pdffonts.txt": "--- --- --- --- --- --- --- ---\n", "check/paper.bbox.html": '<page width="100" height="100"></page>'.repeat(5),
     "links/paper.json": JSON.stringify({ links: [{ page: 1, dest: "figure.1" }], dests: { "figure.1": 2, "figure.2": 4, "table.1": 3 } }),
   };
-  const run = async (args: string[], change: (root: string) => void) => {
+  const run = async (args: string[], change: (root: string) => void, before: (root: string) => void = () => {}) => {
     const root = project({ "paper.tex": doc, "body.tex": body, "atex.toml": '[snapshot]\nmaxBytes = 2000\n[check]\nblocking = []\n[venue]\nlockedFiles = []\n' });
+    before(root);
     const runner: Runner = async (_argv, consume) => {
       await consume(async () => {});
       change(root);
@@ -202,6 +203,12 @@ test("#84: the float checks use the sources that the build sent, whatever change
   const changed = await run(["floats"], put("body.tex", "\\ref{fig:old}\n"));
   expect([changed.code, changed.out.rows.map((r: { refs: unknown[] }) => r.refs.length)]).toEqual([0, [0, 0, 0]]);
   expect(changed.err).toContain("atex floats: the source checks skipped body.tex");
+  // The sent content decides, not the file: one saved again unchanged, and a link replaced while its old target stays.
+  const saved = await run(["floats"], root => { writeFileSync(join(root, "body.new"), body); renameSync(join(root, "body.new"), join(root, "body.tex")); });
+  expect([refs(saved), saved.err]).toEqual([[{ file: "body.tex", line: 1 }], ""]);
+  const relinked = await run(["floats"], root => { rmSync(join(root, "body.tex")); put("body.tex", "no reference\n")(root); },
+    root => { renameSync(join(root, "body.tex"), join(root, "body.inc")); symlinkSync("body.inc", join(root, "body.tex")); });
+  expect([refs(relinked), relinked.err]).toEqual([[{ file: "body.tex", line: 1 }], ""]);
   // The reference may be in the skipped file, so its absence is no finding.
   const unsure = await run(["check"], put("body.tex", "Now \\ref{fig:overview}.\n"));
   expect([unsure.code, unreferenced(unsure), unsure.out.incomplete]).toEqual([0, [], ["body.tex"]]);
