@@ -14,7 +14,7 @@ import { CHECK_FINDINGS_MAX, CHECK_MESSAGE_MAX } from "../console/state.ts";
 import { scan } from "../snapshot.ts";
 import { parseLog, type Diagnostic } from "../log/parse.ts";
 import { renderCheck, renderWarning } from "../output.ts";
-import { jobnames } from "../protocol.ts";
+import { jobnames, type Result } from "../protocol.ts";
 import type { CheckCode } from "./codes.ts";
 import { bboxPages, layoutOverrides, lockedFileFindings, pdfVenueFindings } from "./venue.ts";
 import { chktexReadable, flsInputs, labelPage, outsidePageBox, parseChktex, parsePdffonts, parsePdfinfo } from "./pdf.ts";
@@ -50,11 +50,14 @@ const SOURCE_MAX = 8 << 20;
 const GENERATED = /\.(aux|bbl|toc|lof|lot|ind|idx|gls|glo|nav|snm|out|bcf|run\.xml|vrb|brf|blg|fls|xdv)$/;
 const dec = new TextDecoder();
 
+// ChkTeX exits 2 after warnings and 3 after errors it found; 1 means it could not run.
+const CHKTEX_RAN = new Set([0, 2, 3]);
+
 export interface CheckInput {
   cfg: Pick<Config, "root" | "main" | "variants" | "check" | "slides"> & { floats?: FloatChecks };
   ok: boolean;
   /** Exit codes of the container tools, from result.json. */
-  tools?: { path: string; exitCode: number }[];
+  tools?: Result["tools"];
   files: Map<string, Uint8Array>;
   log: string;
   /** A real build: a missing or unreadable tool output is reported, never read as a clean result. */
@@ -157,11 +160,11 @@ export function analyze(input: CheckInput): CheckReport {
   const evidence = (n: string, variant: string | null, entry: string, valid: (t: string) => boolean, codes: CheckCode[], tool = true) => {
     if (!input.ok || !input.requireEvidence) return;
     const t = text(entry);
-    const exit = input.tools?.find(x => x.path === entry)?.exitCode;
-    // ChkTeX exits 2 after warnings and 3 after errors it found; 1 means it could not run. Every other tool must exit 0.
+    const run = input.tools?.find(x => x.path === entry), exit = run?.exitCode;
+    // Every tool but ChkTeX must exit 0.
     const chktex = entry.endsWith(".chktex.txt");
-    const toolFailed = !tool ? false : exit === undefined ? true : chktex ? ![0, 2, 3].includes(exit) : exit !== 0;
-    if (t !== null && !toolFailed && valid(t) && (!chktex || chktexReadable(t, exit))) return;
+    const toolFailed = !tool ? false : exit === undefined ? true : chktex ? !CHKTEX_RAN.has(exit) : exit !== 0;
+    if (t !== null && !toolFailed && valid(t) && (!chktex || chktexReadable(t, exit, run?.marked))) return;
     if (!incomplete.includes(entry)) incomplete.push(entry);
     // ChkTeX reads the sources all variants share, and runs once.
     for (const name of chktex ? names : [n]) input.partial?.add(name);
@@ -255,8 +258,9 @@ export function analyze(input: CheckInput): CheckReport {
     }
     const chktex = `check/${n}.chktex.txt`;
     const lines = text(chktex) ?? "";
-    // Lines in another format are not findings: a number in the rule's place can be anything.
-    if (chktexReadable(lines, input.tools?.find(x => x.path === chktex)?.exitCode)) for (const c of parseChktex(lines)) {
+    const ran = input.tools?.find(x => x.path === chktex);
+    // Lines in another format are not findings, and neither are those of a run that did not finish: both are listed as a gap above.
+    if ((ran ? CHKTEX_RAN.has(ran.exitCode) : !input.requireEvidence) && chktexReadable(lines, ran?.exitCode, ran?.marked)) for (const c of parseChktex(lines)) {
       add({ code: "chktex", file: rel(c.file), line: c.line, message: `warning ${c.number}: ${c.message}` });
     }
   }

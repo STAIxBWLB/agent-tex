@@ -276,6 +276,12 @@ test("AC3: a chktex that timed out or is missing is reported, never read as no w
     expect(run(exit).findings.filter(f => f.code === "chktex")).toHaveLength(1);
     expect(run(exit).findings[0]!.message).toContain("is unreadable; correct the project's .chktexrc");
   }
+  // Lines written before a timeout, or without a record of the run, are not findings (issue #78).
+  out.set("check/paper.chktex.txt", enc.encode("paper.tex:4:1:2:Non-breaking space (`~') should have been used.\n"));
+  for (const exit of [1, 124, 127]) {
+    expect(run(exit)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
+    expect(run(exit).findings.filter(f => f.code === "chktex").map(f => f.line)).toEqual([null]);
+  }
   out.set("check/paper.chktex.txt", new Uint8Array());
   expect(run(124)).toMatchObject({ status: "failed", incomplete: ["check/paper.chktex.txt"] });
   expect(run(124).findings[0]!.message).toContain("timed out");
@@ -287,4 +293,39 @@ test("AC3: a chktex that timed out or is missing is reported, never read as no w
     expect(r.incomplete).toContain("check/paper.chktex.txt");
     expect(r.findings.find(f => f.code === "chktex")!.message).toContain("reported no exit code");
   }
+});
+
+test("#78: marked ChkTeX output is read by its mark, and a project's own format is listed as a gap for every PDF", () => {
+  const space = "Non-breaking space (`~') should have been used.";
+  const run = (text: string, exit: number, marked: boolean | undefined) => {
+    const partial = new Set<string>();
+    const names = ["paper-main", "paper-notes"];
+    const out: Record<string, string> = { "check/paper-main.chktex.txt": text };
+    for (const n of names) Object.assign(out, { [`check/${n}.pdfinfo.txt`]: "Pages: 1\n", [`check/${n}.pdffonts.txt`]: PDFFONTS, [`check/${n}.bbox.html`]: '<page width="1" height="1">', [`aux/${n}.aux`]: "\\relax\n" });
+    const tools = Object.keys(out).map(path => ({ path, exitCode: path.endsWith("chktex.txt") ? exit : 0, ...(path.endsWith("chktex.txt") && marked !== undefined ? { marked } : {}) }));
+    const variants = ["main", "notes"].map(name => ({ name })) as CheckInput["cfg"]["variants"];
+    const r = analyze({ ok: true, requireEvidence: true, log: "", partial, files: files(out), tools, cfg: { ...cfg(), variants } });
+    return { gap: r.incomplete.includes("check/paper-main.chktex.txt"), partial: [...partial], lines: r.findings.filter(f => f.code === "chktex" && f.line !== null).map(f => [f.file, f.line, f.message]) };
+  };
+  const read = { gap: false, partial: [], lines: [["paper.tex", 4, `warning 2: ${space}`]] };
+  const clean = { gap: false, partial: [], lines: [] };
+  const gap = { gap: true, partial: ["paper-main", "paper-notes"], lines: [] };
+  const cases: [string, string, number, boolean | undefined, object][] = [
+    ["atex's format", `atex-chktex:paper.tex:4:1:2:${space}\n`, 2, true, read],
+    ["a promoted warning", `atex-chktex:paper.tex:4:1:2:${space}\n`, 3, true, read],
+    // With the mark the text of a rule is free: a later ChkTeX can word it in another way.
+    ["another wording", "atex-chktex:paper.tex:4:1:2:New words.\n", 2, true, { ...read, lines: [["paper.tex", 4, "warning 2: New words."]] }],
+    ["nothing to report", "", 0, true, clean],
+    ["two diagnostics run together", `paper.tex:4:1:2:${space}paper.tex:1:14:20:User-specified pattern found: TODO.`, 3, true, gap],
+    ["the severity first", `Warning:paper.tex:4:1:2:${space}\n`, 2, true, gap],
+    ["line and column swapped", `paper.tex:1:4:2:${space}\n`, 2, true, gap],
+    ["atex's own shape without the mark", `paper.tex:4:1:2:${space}\n`, 2, true, gap],
+    ["one line without the mark", `atex-chktex:paper.tex:4:1:2:${space}\npaper.tex:5:1:2:${space}\n`, 2, true, gap],
+    ["the mark alone", "atex-chktex:\n", 2, true, gap],
+    ["the output in a file", "", 2, true, gap],
+    ["a timeout after some lines", `atex-chktex:paper.tex:4:1:2:${space}\n`, 124, true, gap],
+    ["an image without the mark", `paper.tex:4:1:2:${space}\n`, 2, undefined, read],
+    ["an image without the mark, another format", `Warning 2 in paper.tex line 4: ${space}\n`, 2, undefined, gap],
+  ];
+  for (const [name, text, exit, marked, expected] of cases) expect([name, run(text, exit, marked)]).toEqual([name, expected] as never);
 });

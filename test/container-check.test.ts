@@ -4,7 +4,7 @@ import { chmodSync, cpSync, copyFileSync, existsSync, readdirSync, readFileSync,
 import { join } from "node:path";
 import { build, projectId } from "../src/build.ts";
 import { main, type Io } from "../src/cli.ts";
-import { chktexReadable } from "../src/check/pdf.ts";
+import { CHKTEX_MARK, chktexReadable, parseChktex } from "../src/check/pdf.ts";
 import { createPlugin } from "../src/console/plugin.ts";
 import { exec } from "../src/env.ts";
 import { sha256 } from "../src/protocol.ts";
@@ -110,11 +110,12 @@ describe.skipIf(!IMAGE)("ChkTeX exit codes in the image (issue #72)", () => {
     // The temporary folder is private to the host user, and the image runs as its own user; an unreadable input exits 0.
     for (const entry of [".", ...readdirSync(root, { recursive: true })]) chmodSync(join(root, String(entry)), 0o755);
     let out = "";
+    let mark = "";
     const run = async (dir: string, ...args: string[]) => {
-      const p = Bun.spawn([CLI, "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--cpus", "1", "--memory", "512m", "--pids-limit", "64", "-v", `${root}:/w:ro`, "-w", dir, "--entrypoint", "chktex", IMAGE!, "-q", "-I", "-f", "%f:%l:%c:%n:%m\n", ...args], { stdout: "pipe", stderr: "pipe" });
+      const p = Bun.spawn([CLI, "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--cpus", "1", "--memory", "512m", "--pids-limit", "64", "-v", `${root}:/w:ro`, "-w", dir, "--entrypoint", "chktex", IMAGE!, "-q", "-I", "-f", `${mark}%f:%l:%c:%n:%m\n`, ...args], { stdout: "pipe", stderr: "pipe" });
       const [text, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
       out = text;
-      return { code, output: out.trim() !== "", readable: chktexReadable(out, code) };
+      return { code, output: out.trim() !== "", readable: chktexReadable(out, code, mark !== "") };
     };
     expect(await run("/w", "clean.tex")).toEqual({ code: 0, output: false, readable: true });
     expect(await run("/w", "absent.tex")).toEqual({ code: 0, output: false, readable: true });
@@ -123,6 +124,13 @@ describe.skipIf(!IMAGE)("ChkTeX exit codes in the image (issue #72)", () => {
     // The texts atex expects for the rules are the ones this ChkTeX prints.
     expect(await run("/w/rules", "-wall", "rules.tex")).toEqual({ code: 2, output: true, readable: true });
     expect(new Set(out.split("\n").map(line => line.split(":")[3]).filter(Boolean)).size).toBeGreaterThan(38);
+    // With the mark the same run gives the same findings (issue #78).
+    const unmarked = parseChktex(out);
+    mark = CHKTEX_MARK;
+    expect(await run("/w/rules", "-wall", "rules.tex")).toEqual({ code: 2, output: true, readable: true });
+    expect(parseChktex(out)).toEqual(unmarked);
+    expect(await run("/w/format", "warning.tex")).toMatchObject({ code: 3, output: true, readable: false });
+    mark = "";
     // A -V in the project's .chktexrc wins over the format atex asks for.
     expect(await run("/w/format", "warning.tex")).toMatchObject({ code: 3, output: true, readable: false });
     // The same shape as atex's format, with the length where the rule number belongs.
@@ -130,6 +138,25 @@ describe.skipIf(!IMAGE)("ChkTeX exit codes in the image (issue #72)", () => {
     expect(await run("/w/file", "warning.tex")).toMatchObject({ code: 2, output: false, readable: false });
     expect(await run("/w/broken", "clean.tex")).toMatchObject({ code: 1, output: false });
   }, 120_000);
+
+  test("#78: a project's own ChkTeX format is a gap for every PDF and gives no findings; without one the findings stay", async () => {
+    const tex = "\\documentclass{article}\n\\begin{document}\nSee \\ref{a}. TODO\\label{a}\n\\end{document}\n";
+    const own = (format: string) => `UserWarn { TODO }\nCmdLine { -nall -w20 -e2 -V1 }\nOutFormat = { "x" "${format}" }\n`;
+    const check = async (rc: string) => {
+      const root = project({ "paper.tex": tex, ".chktexrc": rc, "atex.toml": '[check]\nblocking = []\n[[variants]]\nname = "one"\n[[variants]]\nname = "two"\n' });
+      const state = env(root);
+      const { json } = await atex(root, ["check"], state);
+      const kept = JSON.parse(readFileSync(join(state.XDG_STATE_HOME!, "atex", "projects", projectId(root), "last", "check.json"), "utf8"));
+      return {
+        gap: json.incomplete.includes("check/paper-one.chktex.txt"), complete: kept.checked.map((c: { complete: boolean }) => c.complete),
+        rules: json.findings.filter((f: { code: string; line: number | null }) => f.code === "chktex" && f.line !== null).map((f: { file: string; line: number; message: string }) => [f.file, f.line, f.message.split(":")[0]]),
+      };
+    };
+    const read = { gap: false, complete: [true, true], rules: [["paper.tex", 3, "warning 2"]] };
+    expect(await check("")).toEqual(read);
+    expect(await check("CmdLine { -e2 }\n")).toEqual(read);
+    for (const format of ["%f:%l:%c:%n:%m", "%k:%f:%l:%c:%n:%m!n", "%f:%c:%l:%n:%m!n"]) expect([format, await check(own(format))]).toEqual([format, { gap: true, complete: [false, false], rules: [] }]);
+  }, LONG);
 });
 
 describe.skipIf(!IMAGE)("the console's check state over several real PDFs (issue #61)", () => {

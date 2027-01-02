@@ -91,8 +91,10 @@ export interface ChktexWarning { file: string; line: number; column: number; num
 export const CHKTEX_RULES = new Set([2, 3, 9, 10, 11, 15, 16, 17, 18, 19, 25, 26, 27, 32, 33, 34, 35, 37, 38, 39, 40, 42, 45, 46]);
 
 const CHKTEX_LINE = /^(.+?):(\d+):(\d+):(\d+):(.*)$/;
+// The same text as CHKTEX_MARK in image/atex-run.py.
+export const CHKTEX_MARK = "atex-chktex:";
 
-// What ChkTeX 1.7.9 prints for its rules 1 to 49, in order; * stands for the part that varies.
+// What ChkTeX 1.7.9 prints for its rules 1 to 49, in order; * stands for the part that varies. Only for images without the mark.
 const CHKTEX_TEXTS = [
   "Command terminated with space.",
   "Non-breaking space (`~') should have been used.",
@@ -147,12 +149,14 @@ const CHKTEX_TEXTS = [
 
 /**
  * Whether the output is what atex asked for. A project's .chktexrc can pick another format (-V wins over atex's -f) or send
- * the lines to a file (-o). Its format can have atex's shape with the length in the rule's place, so each number must fit its text.
+ * the lines to a file (-o). In output of an image that marks atex's format, a line without the mark is in another one. Without
+ * marks the shape has to do: a project's format can have atex's shape with the length in the rule's place, so each number must fit its text.
  */
-export function chktexReadable(text: string, exit: number | undefined): boolean {
+export function chktexReadable(text: string, exit: number | undefined, marked = false): boolean {
   const lines = text.split("\n").filter(l => l.trim());
   // Exit 2 and 3 mean that ChkTeX printed at least one warning or error.
   if (!lines.length) return exit !== 2 && exit !== 3;
+  if (marked) return lines.every(line => line.startsWith(CHKTEX_MARK) && CHKTEX_LINE.test(line.slice(CHKTEX_MARK.length)));
   return lines.every(line => {
     const m = CHKTEX_LINE.exec(line);
     return !!m && !!CHKTEX_TEXTS[Number(m[4]) - 1]?.test(m[5]!.trim());
@@ -162,7 +166,7 @@ export function chktexReadable(text: string, exit: number | undefined): boolean 
 export function parseChktex(text: string, limit = 500): ChktexWarning[] {
   const out: ChktexWarning[] = [];
   for (const line of text.split("\n")) {
-    const m = CHKTEX_LINE.exec(line);
+    const m = CHKTEX_LINE.exec(line.startsWith(CHKTEX_MARK) ? line.slice(CHKTEX_MARK.length) : line);
     if (!m || !CHKTEX_RULES.has(Number(m[4]))) continue;
     out.push({ file: m[1]!.replace(/^\.\//, ""), line: Number(m[2]), column: Number(m[3]), number: Number(m[4]), message: m[5]!.trim() });
     if (out.length >= limit) break;
