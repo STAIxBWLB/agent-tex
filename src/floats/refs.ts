@@ -6,11 +6,11 @@ export type SourceScan = { labels: Map<string, SourceLocation>; refs: Map<string
 function withoutComments(source: string): string {
   // Any other escaped character, such as a literal \%, is kept and does not start a comment. TeX skips spaces after \verb and \verb*; a star after a space is a delimiter.
   // A percent sign in a URL is no comment.
-  return source.replace(/\\begin[ \t]*\{(verbatim\*?)\}[\s\S]*?\\end[ \t]*\{\1\}|\\(?:url|nolinkurl|path|href[ \t]*(?:\[[^\]\n\r]*\])?)[ \t]*\{[^{}\n\r]*\}|\\verb(?:\*|(?![A-Za-z*]))[ \t]*(\S)[^\n\r]*?\2|\\string[ \t]*\\(?:[A-Za-z]+|[^\n\r])|\\[\s\S]|%[^\n\r]*/g, match => match.length === 2 && match[0] === "\\" ? match : match.replace(/[^\n\r]/g, match[0] === "%" ? "\0" : " "));
+  return source.replace(/\\begin(?:\s|%[^\n\r]*)*\{(verbatim\*?)\}[\s\S]*?\\end\{\1\}|\\(?:url|nolinkurl|path|href\s*(?:\[[^\]\n\r]*\])?)\s*\{[^{}\n\r]*\}|\\(?:url|nolinkurl|path)\s*([|!"])[^\n\r]*?\2|\\verb(?:\*|(?![A-Za-z*]))[ \t]*(\S)[^\n\r]*?\3|\\string[ \t]*\\(?:[A-Za-z]+|[^\n\r])|\\[\s\S]|%[^\n\r]*/g, match => match.length === 2 && match[0] === "\\" ? match : match.replace(/[^\n\r]/g, match[0] === "%" ? "\0" : " "));
 }
-/** A label as TeX reads it: a comment takes its line break and the indentation after it along, and other blanks are one space. */
+/** A label as TeX reads it: a comment takes its line break and the indentation after it along, and other blanks are one space, also at the ends. */
 function labelText(value: string): string {
-  return value.replace(/\0+(?:\r\n?|\n)?[ \t]*/g, "").replace(/\s+/g, " ").trim();
+  return value.replace(/\0+(?:\r\n?|\n)?[ \t]*/g, "").replace(/\s+/g, " ");
 }
 function readArg(s: string, start: number): { value: string; end: number } | null {
   while (/[\s\0]/.test(s[start] ?? "")) start++;
@@ -44,11 +44,12 @@ export function scanSourceRefs(sources: Iterable<[string, string]>): SourceScan 
       if (!arg) continue;
       if (m[1] === "label") {
         const key = labelText(arg.value);
-        if (key && !key.endsWith("@cref")) labels.set(key, { file, line });
+        if (key.trim() && !key.endsWith("@cref")) labels.set(key, { file, line });
         continue;
       }
       // Only cleveref's commands take a list; for the others a comma belongs to the label.
-      for (const name of (/^cref$/i.test(m[1]!) ? arg.value.split(",") : [arg.value]).map(labelText).filter(Boolean)) {
+      for (const name of /^cref$/i.test(m[1]!) ? arg.value.split(",").map(x => labelText(x).trim()) : [labelText(arg.value)]) {
+        if (!name.trim()) continue;
         const list = refs.get(name) ?? [];
         list.push({ file, line });
         refs.set(name, list);

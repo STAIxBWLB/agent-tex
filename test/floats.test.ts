@@ -233,8 +233,8 @@ test("#84: the float checks use the sources that the build sent, whatever change
   expect([await lockedCodes(body), await lockedCodes("later\n")]).toEqual([[], ["locked-file-modified"]]);
   // #94: the same over the read limit, where only a source is listed as skipped.
   const large = "%".repeat((8 << 20) + 1), copy = "template\n";
-  for (const [name, gaps] of [["style.sty", []], ["part.tex", ["part.tex"]]] as const) for (const [sent, codes] of [[large, ["locked-file-modified"]], [copy, []]] as const) {
-    const toml = `lockedFiles = ["${name}"]\nlockedSha256 = { "${name}" = "${await sha256(encode.encode(copy))}" }\n`;
+  for (const [name, gaps] of [["style.sty", []], ["part.tex", ["part.tex"]]] as const) for (const [sent, recorded, codes] of [[large, copy, ["locked-file-modified"]], [copy, copy, []], [large, large, []]] as const) {
+    const toml = `lockedFiles = ["${name}"]\nlockedSha256 = { "${name}" = "${await sha256(encode.encode(recorded))}" }\n`;
     const r = await run(["check"], put(name, copy), undefined, { [name]: sent }, toml, 20 << 20);
     expect([name, sent.length, r.out.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "locked-file-modified"), r.out.incomplete.filter((x: string) => x === name)]).toEqual([name, sent.length, codes, sent === large ? [...gaps] : []]);
   }
@@ -401,14 +401,14 @@ test("#90: with destlabel the destinations have the names of the labels", () => 
   // Without the link data, the text search does not stand in for it.
   expect(floatMap({ aux, bbox, links: null, sources: [["paper.tex", "\\ref*{fig:overview}"]] })).toMatchObject({ placement: "unsupported", rows: [{ firstRefPage: null }, {}, {}] });
   // The image leaves out a destination that it cannot read; the entry on page 1 is still no reference.
-  expect(rows([], { "Doc-Start": 1 })).toEqual(["links", "fig:overview", 2, null]);
+  expect(rows([], { "Doc-Start": 1 })).toEqual(["links", "fig:overview", null, null]);
 });
 
 test("#94: a renamed destination that the link data lacks is a gap, and its figure is not called unreferenced", () => {
   const aux = AUX.replace(/figure\.1\}\{\}\}/, "$&\n\\hyper@newdestlabel{figure.1}{fig:overview}");
   expect(aux).not.toBe(AUX);
-  const check = (source: string, links: unknown[], dests: Record<string, number>) => {
-    const files = new Map(Object.entries({ "aux/paper.aux": aux, "links/paper.json": JSON.stringify({ links, dests }) }).map(([name, value]) => [name, new TextEncoder().encode(value)]));
+  const check = (source: string, links: unknown[] | null, dests: Record<string, number> = {}) => {
+    const files = new Map(Object.entries({ "aux/paper.aux": aux, ...(links ? { "links/paper.json": JSON.stringify({ links, dests }) } : {}) }).map(([name, value]) => [name, new TextEncoder().encode(value)]));
     const cfg = { root: "/unused", main: "paper.tex", variants: [], check: { ...DEFAULT_CHECK }, floats: DEFAULT_FLOATS };
     const report = analyze({ cfg, ok: true, log: "", files, read: () => source, texFiles: ["paper.tex"] });
     return [report.incomplete.includes("float-placement"), report.findings.some(f => f.code === "float-unreferenced" && f.message.startsWith("fig:overview"))];
@@ -417,8 +417,11 @@ test("#94: a renamed destination that the link data lacks is a gap, and its figu
   for (const source of ["\\hyperref[fig:overview]{it}", "\\ref{fig:overview}", "none"]) expect([source, check(source, [], others)]).toEqual([source, [true, false]]);
   // With the destination there, the absence of a link is an answer.
   expect(check("none", [], { ...others, "fig:overview": 2 })).toEqual([false, true]);
-  // A known link is one, whether or not its destination is there.
-  expect(check("none", [{ page: 2, dest: "fig:overview" }], others)).toEqual([false, false]);
+  // A known link is a reference, but without the destination the distance is not known.
+  expect(check("none", [{ page: 2, dest: "fig:overview" }], others)).toEqual([true, false]);
+  // Without any link data, a link to it may exist as well.
+  expect(check("\\hyperref[fig:overview]{it}", null)).toEqual([true, false]);
+  expect(check("none", [{ page: 2, dest: "fig:overview" }], { ...others, "fig:overview": 2 })).toEqual([false, false]);
 });
 
 test("#94: labels are read as TeX reads them", () => {
@@ -440,6 +443,16 @@ test("#94: labels are read as TeX reads them", () => {
   break} \ref%
   {star}`;
   const { labels, refs } = scanSourceRefs([["paper.tex", source]]);
+  // Other ways to write the same.
+  const more = scanSourceRefs([["paper.tex", String.raw`\begin
+  {verbatim} \label{v} \end {verbatim} \label{v} \end{verbatim} \begin% note
+ {verbatim*}
+\label{v} \end{verbatim*}
+\url|a%b| \label{bar} \url !a%b! \label{bang} \path"a%b" \label{quote} \url
+  {a%b} \label{split} \label{plot
+} \ref{plot
+} \label{ lead} \ref{lead}`]]);
+  expect([[...more.labels.keys()], [...more.refs.keys()]]).toEqual([["bar", "bang", "quote", "split", "plot ", " lead"], ["plot ", "lead"]]);
   expect([...labels].map(([name, at]) => [name, at.line])).toEqual([["star", 5], ["url", 6], ["href", 6], ["path", 6], ["line break", 7], ["comment", 8], ["two spaces", 9], ["a,b", 9], ["after", 9]]);
   expect([...refs].map(([name, at]) => [name, at.map(r => r.line)])).toEqual([["a,b", [11, 11]], ["comment", [11]], ["after", [11, 13]], ["line break", [13]], ["star", [15]]]);
   // A comment does not start a verbatim block, and one that does not end hides nothing.

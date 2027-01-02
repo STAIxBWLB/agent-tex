@@ -5,7 +5,7 @@ import { scanSourceRefs, type SourceLocation } from "./refs.ts";
 export type FloatRow = {
   kind: "figure" | "table"; number: string; label: string | null; caption: string;
   page: number | null; pdfPage: number | null; refs: SourceLocation[]; firstRefPage: number | null;
-  /** Set when the first page is not known: an earlier link may be a reference too, or the link data lacks the float's renamed target. */
+  /** Set when the first page is not known: an earlier link may be a reference too, or the links to the float's renamed target are not known. */
   firstRefUnknown?: true;
   source: SourceLocation | null;
 };
@@ -84,10 +84,11 @@ export function floatMap(input: FloatMapInput): FloatMap {
     const printed = f.page !== null && f.page >= 1 && !(pages && f.page > pages.length) ? f.page : null;
     const linked = placement === "links" && links ? firstLinkedPage(links, dest) : refPages[0] ?? null;
     // TeX writes the target of each float, linked or not. The image leaves out a name it cannot read, and then also the links to it.
-    const lost = placement === "links" && links && dest && parsed.renamed.has(anchor!) && destinationPage(links, dest) === null;
+    const lost = dest !== null && parsed.renamed.has(anchor!) && !(links && destinationPage(links, dest) !== null);
     const first = linked === null && lost ? "unknown" : linked;
     return { kind: f.kind, number: f.number, label, caption: f.caption, page: f.page,
-      pdfPage: dest && links ? destinationPage(links, dest) ?? printed : printed,
+      // The printed page can be another page of the PDF, so it does not stand in for a target that the link data should have.
+      pdfPage: dest && links ? destinationPage(links, dest) ?? (lost ? null : printed) : printed,
       refs, firstRefPage: first === "unknown" ? null : first, ...(first === "unknown" ? { firstRefUnknown: true as const } : {}), source };
   });
   return { rows, placement: placement === "text" && rows.some(row => row.refs.length) && !rows.some(row => row.firstRefPage !== null) ? "unsupported" : placement };
