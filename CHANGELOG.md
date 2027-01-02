@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Environment image `2026.10`, pinned in `src/image.ts`: `atex-run` with the link names and SyncTeX coordinates of #90. TeX Live is unchanged. After upgrading, run `atex env pull` once for the local runtime. For an SSH or Apple container executor, pull the image on that runtime (README, "Executors and caches").
 - With hyperref's `destlabel` option, `atex floats` and the float checks find the PDF page and the references of a figure or table by its link. Before, an entry such as "Figure 1" in a list of figures could count as its first reference and give a wrong distance.
 - A figure or table that the text links to is no longer `float-unreferenced`, whatever command made the link, such as `\hyperref[label]{text}`. Links in a list of figures or tables do not count; with an environment image before `2026.9` they do.
 - `atex check` reads each source that the build sent once. With several variants, a file that changed during the check could be listed as skipped next to findings that came from its content. A `[venue]` locked file that the build sent is compared as it was sent.

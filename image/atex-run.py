@@ -520,7 +520,7 @@ def qpdf_links(data, spots=None):
         return None
 
     def text_name(raw):
-        # TeX writes a label that is not ASCII as UTF-8 bytes. qpdf takes them for PDFDocEncoding when each byte has a character there ("u:"), and shows them in hexadecimal otherwise.
+        # TeX writes a label that is not ASCII as UTF-8 bytes. qpdf shows them in hexadecimal ("b:"), or as PDFDocEncoding text ("u:") when each byte has a character there and few are not ASCII.
         kind, text = (raw[:2], raw[2:]) if isinstance(raw, str) else ("", "")
         try:
             if kind == "b:":
