@@ -311,7 +311,7 @@ export function analyze(input: CheckInput): CheckReport {
           if (!incomplete.includes("float-placement")) incomplete.push("float-placement");
           input.partial?.add(n);
         }
-        for (const finding of floatFindings(floats, floatConfig, aux, bbox, conf.bodyEndLabel)) add({ ...finding, variant });
+        for (const finding of floatFindings(floats, floatConfig, aux, bbox, conf.bodyEndLabel, (input.unread?.size ?? 0) > 0)) add({ ...finding, variant });
       }
     }
     const chktex = `check/${n}.chktex.txt`;

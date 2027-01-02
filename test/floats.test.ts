@@ -185,10 +185,11 @@ test("#84: the float checks use the sources that the build sent, whatever change
   expect([report.err, report.code, unreferenced(report)]).toEqual(["", 0, ["fig:old", "tab:results"]]);
   const table = await run(["floats"], grown);
   expect([table.code, refs(table), table.err]).toEqual([0, [{ file: "body.tex", line: 1 }], ""]);
-  // render goes on to its own build, which refuses the larger project: the selection itself does not stop.
-  const first = { done: false };
-  const render = await run(["render", "--labels", "fig:overview"], root => { if (!first.done) grown(root); first.done = true; });
-  expect(render.err).toContain("snapshot is over 2000 bytes");
+  // render goes on to its own build, which refuses the larger project: the selection itself does not stop, and can say that it found no page.
+  const render = await run(["render", "--labels", "fig:overview"], grown);
+  expect([render.code, render.out, render.err.includes("snapshot is over 2000 bytes")]).toEqual([2, null, true]);
+  const unknown = await run(["render", "--labels", "fig:none"], grown);
+  expect([unknown.code, unknown.err.includes("no known PDF page")]).toEqual([1, true]);
 
   // A new file that refers to the other floats.
   const added = put("new.tex", "\\ref{fig:old} \\ref{tab:results} \\vspace{-2em}\n");
@@ -201,6 +202,9 @@ test("#84: the float checks use the sources that the build sent, whatever change
   const changed = await run(["floats"], put("body.tex", "\\ref{fig:old}\n"));
   expect([changed.code, changed.out.rows.map((r: { refs: unknown[] }) => r.refs.length)]).toEqual([0, [0, 0, 0]]);
   expect(changed.err).toContain("atex floats: the source checks skipped body.tex");
+  // The reference may be in the skipped file, so its absence is no finding.
+  const unsure = await run(["check"], put("body.tex", "Now \\ref{fig:overview}.\n"));
+  expect([unsure.code, unreferenced(unsure), unsure.out.incomplete]).toEqual([0, [], ["body.tex"]]);
 });
 
 test("legacy aux handles the two-field label, the three-field list entry and nested caption groups", () => {
